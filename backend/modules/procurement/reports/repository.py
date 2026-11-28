@@ -201,3 +201,28 @@ def supplier_monthly_summary(tenant_id, store_id, from_month, to_month, source="
         ORDER BY MonthOfStatistics
     """
     return _run(sql, (tenant_id, store_id, f"{from_month}-01", f"{to_month}-01"))
+
+
+def daily_series_summary(tenant_id, dates):
+    """Per store x day x series sales for a handful of dates (one query).
+
+    Series SA is the stock-adjustment (stock correction) series: it is
+    returned like any other series and split out by the service.
+    """
+    marks = ",".join("?" for _ in dates)
+    sql = f"""
+        SELECT
+            store_id,
+            CAST(TransactionDate AS DATE)                AS ReportDate,
+            RTRIM(SeriesName)                            AS SeriesName,
+            SUM(Transactionamount)                       AS Amount,
+            SUM(CostOfSales)                             AS Cost,
+            SUM(Quantity)                                AS Qty,
+            COUNT(DISTINCT BillNumber)                   AS Bills
+        FROM sync.ProductSaleInformation
+        WHERE tenant_id = ?
+          AND CAST(TransactionDate AS DATE) IN ({marks})
+          AND TransactionValidity = 0
+        GROUP BY store_id, CAST(TransactionDate AS DATE), RTRIM(SeriesName)
+    """
+    return _run(sql, (tenant_id, *dates))

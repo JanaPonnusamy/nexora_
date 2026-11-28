@@ -10,6 +10,7 @@ tenant-scoped like the rest of the API.
 import logging
 import os
 import re
+import threading
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File
@@ -19,9 +20,9 @@ from modules.procurement.pm_schemas import DontConsiderUpdate
 
 from config.database import get_connection
 from dependencies.auth import get_current_user
-from dependencies.store_scope import has_unrestricted_scope
-from modules.legacy_order import auto_order_entry, database, evening_order, morning_order, order_export, order_reason, repository, rulebook_order, service, supplier_match_review, supplier_order_mail, supplier_portal, supplier_stock_harvest, supplier_whatsapp, sync_engine
-from modules.legacy_order.schemas import CompareModeRequest, PmOrderRequest, AssignSupplierRequest, AutoAssignRequest, CompareTodayRequest, EveningScheduleRequest, OrderDefaultsRequest, OrderEngineRequest, OrderModeRequest, ComparePreviousOrderRequest, CompareSupplierRequest, EmergencyRepairRequest, ExportOrderRequest, ExportPendingOrderRequest, JobStarted, OrderProcessRequest, RestoreBackupOrderRequest, SkipProductRequest, SupplierPortalRequest, SupplierHarvestRequest, SupplierMatchConfirmRequest, SupplierWhatsAppContactRequest, SupplierWhatsAppSentRequest, StockUpdateRequest, StockUpdateAllRequest, StockUpdateAllStarted, SupplierCodeRequest, SyncRequest, UpdateOrderQtyRequest, UpdateQtyCheckRequest, UpdateRemarksRequest, WorkflowActionRequest, OrderAutomationRequest, MessageSettingRequest, AddPendingOrderItemRequest, AddPendingOrderItemsRequest, ClearPendingOrderItemsRequest, CompleteGapReviewRequest, MorningScheduleRequest
+from dependencies.store_scope import has_unrestricted_scope, require_super_admin
+from modules.legacy_order import auto_order_entry, database, evening_order, morning_order, saturday_order, order_export, order_reason, repository, rulebook_order, service, supplier_match_review, supplier_export_settings, supplier_order_mail, supplier_portal, supplier_stock_harvest, supplier_whatsapp, sync_engine
+from modules.legacy_order.schemas import CompareModeRequest, PmOrderRequest, AssignSupplierRequest, AutoAssignRequest, CompareTodayRequest, EveningScheduleRequest, OrderDefaultsRequest, OrderEngineRequest, OrderModeRequest, ComparePreviousOrderRequest, CompareSupplierRequest, EmergencyRepairRequest, ExportOrderRequest, ExportPendingOrderRequest, JobStarted, OrderProcessRequest, RestoreBackupOrderRequest, SkipProductRequest, SupplierPortalRequest, SupplierHarvestRequest, SupplierMatchConfirmRequest, SupplierWhatsAppContactRequest, SupplierWhatsAppSentRequest, StockUpdateRequest, StockUpdateAllRequest, StockUpdateAllStarted, SupplierCodeRequest, SupplierExportSettingRequest, SyncRequest, UpdateOrderQtyRequest, UpdateQtyCheckRequest, UpdateRemarksRequest, WorkflowActionRequest, OrderAutomationRequest, MessageSettingRequest, AddPendingOrderItemRequest, AddPendingOrderItemsRequest, ClearPendingOrderItemsRequest, CompleteGapReviewRequest, MorningScheduleRequest, SaturdayScheduleRequest
 
 
 def _header_value(value) -> str:
@@ -105,6 +106,7 @@ _PM_WRITE_PATHS = (
     # unlocks Purchase Entry Complete.
     re.compile(r"^/api/legacy-order/orders/[^/]+/gap-review/pending(/bulk|/clear)?$"),
     re.compile(r"^/api/legacy-order/orders/[^/]+/gap-review/complete$"),
+    re.compile(r"^/api/legacy-order/orders/[^/]+/daily-summary/sent$"),  # PM app: day summary sent from the PM's WhatsApp
 )
 # DELETE paths a PM may call on their own store (remove one pending item).
 _PM_DELETE_PATHS = (
@@ -331,6 +333,9 @@ def order_cache_drain_writeback(store_name: str):
     return writeback.drain(path)
 
 
+_cache_build_lock = threading.Lock()
+
+
 @router.get("/order-cache/{store_name}/view")
 def order_cache_view(store_name: str, have: Optional[str] = None):
     """Read-only: the store's local order cache content if one exists yet
@@ -353,6 +358,18 @@ def order_cache_view(store_name: str, have: Optional[str] = None):
         if meta is not None and reader.stamp_of(meta) == have:
             return {"available": True, "unchanged": True, "stamp": have, "meta": meta}
     data = reader.read_cache(store_name, builder.cache_path)
+    if data is None and os.environ.get("LEGACY_ORDER_CACHE_ENABLED") == "1":
+        # No file yet (cache switched on after the last order, or a store whose
+        # order never ran here): build it once on first open instead of making
+        # every viewer -- superadmin included -- wait for the next Order Process.
+        with _cache_build_lock:
+            data = reader.read_cache(store_name, builder.cache_path)
+            if data is None:
+                try:
+                    builder.build_cache_for_store(store_name)
+                    data = reader.read_cache(store_name, builder.cache_path)
+                except Exception:
+                    logging.getLogger(__name__).exception("order cache on-demand build failed for %s", store_name)
     if data is None:
         return {"available": False}
     return {"available": True, **data}
@@ -568,6 +585,7 @@ def start_order_process(
     try:
         job_id = service.start_order_process(
             payload.store_name, payload.min_days, payload.max_days, payload.mode,
+            notify_group=payload.notify_group,
             confirmed=payload.confirmed,
             confirmed_order_id=payload.confirmed_order_id,
             confirmed_count=payload.confirmed_count,
@@ -687,6 +705,114 @@ def set_evening_schedule(payload: EveningScheduleRequest, current_user: dict = D
     try:
         return evening_order.set_schedule(payload.enabled, payload.run_at, payload.stores,
                                           current_user.get("username") or current_user.get("sub"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/schedule/saturday")
+def get_saturday_schedule(current_user: dict = Depends(require_admin)):
+    try:
+        return saturday_order.get_schedule()
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.put("/schedule/saturday")
+def set_saturday_schedule(payload: SaturdayScheduleRequest, current_user: dict = Depends(require_admin)):
+    try:
+        return saturday_order.set_schedule(payload.enabled, payload.run_at, payload.until, payload.stores,
+                                           payload.days, current_user.get("username") or current_user.get("sub"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/schedule/saturday/run")
+def run_saturday_order_now(current_user: dict = Depends(require_admin)):
+    """Run the Saturday regular order now (counts as today's run)."""
+    try:
+        return saturday_order.run_now()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/orders/{store_name}/daily-summary.png")
+def daily_summary_image(store_name: str, product_type: str = "all", current_user: dict = Depends(get_current_user)):
+    """End-of-day summary image (orders, suppliers, skipped, open ...)."""
+    from fastapi.responses import Response
+    from modules.legacy_order import daily_summary
+
+    try:
+        return Response(daily_summary.render(daily_summary.collect(store_name, product_type)), media_type="image/png")
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/orders/{store_name}/daily-summary/status")
+def daily_summary_status(store_name: str, product_type: str = "all", current_user: dict = Depends(get_current_user)):
+    from modules.legacy_order import daily_summary
+
+    try:
+        return daily_summary.status(store_name, product_type)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/orders/{store_name}/daily-summary/sent")
+def daily_summary_sent(store_name: str, payload: dict, current_user: dict = Depends(require_admin_or_store_pm)):
+    from modules.legacy_order import daily_summary
+
+    try:
+        return daily_summary.mark_sent(store_name, (payload or {}).get("product_type"), current_user.get("username"))
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/orders/{store_name}/order-notice/preview")
+def order_notice_preview(store_name: str, current_user: dict = Depends(require_admin)):
+    """The ORDER_GENERATED summary image for the store's current order (PNG),
+    exactly what the WhatsApp group receives."""
+    from fastapi.responses import Response
+    from modules.legacy_order import order_notice
+
+    try:
+        return Response(order_notice.render(order_notice.collect(store_name)), media_type="image/png")
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/orders/{store_name}/order-notice/send")
+def order_notice_send(store_name: str, current_user: dict = Depends(require_admin)):
+    """Send the current order's summary image to the store's linked group now
+    (also when ORDER_GENERATED is switched off -- a test send)."""
+    from modules.legacy_order import order_notice
+
+    try:
+        return order_notice.send(store_name, None, force=True)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/order-notice/settings")
+def order_notice_settings(current_user: dict = Depends(require_admin)):
+    """Movement thresholds (bills in 90 days) for the order summary image."""
+    from modules.legacy_order import order_notice
+
+    try:
+        return order_notice.get_settings()
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.put("/order-notice/settings")
+def save_order_notice_settings(payload: dict, current_user: dict = Depends(require_admin)):
+    from modules.legacy_order import order_notice
+
+    try:
+        return order_notice.save_settings(payload or {}, actor=current_user.get("username"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except database.LegacyDatabaseUnavailable as exc:
@@ -1098,10 +1224,11 @@ def assign_supplier(
 
 def _export_decor(store_name, payload):
     """Title / bills-footer options for export_order (None when unused)."""
-    if not (payload.image_header or payload.excel_header or payload.bills_days):
+    if not (payload.image_header or payload.excel_header or payload.bills_days or payload.images):
         return None
     decor = {"excel_title": payload.excel_header}
-    if payload.image_header or payload.excel_header:
+    # Every image export carries the header: store, supplier, order date + time.
+    if payload.image_header or payload.excel_header or payload.images:
         decor["title"] = True
         decor["org_name"] = (payload.org_name or "").strip() or supplier_whatsapp.organization_name(store_name)
     if payload.bills_days and payload.bills_days > 0:
@@ -1301,9 +1428,12 @@ def export_order(
             raise HTTPException(status_code=404, detail="Store not found")
         result = order_export.export_order(
             store_name, payload.supplier_code, payload.supplier_name,
-            payload.mode, payload.split_size,
+            payload.mode,
+            # Mailed orders go 20 products per file unless the operator chose a size.
+            (payload.split_size if payload.split_size > 0 else order_export.MAIL_SPLIT_SIZE) if payload.email_supplier else payload.split_size,
             current_user.get("username") or current_user.get("sub"),
-            columns=payload.columns, file_format=payload.file_format, order_no=payload.order_no,
+            columns=order_export.MAIL_EXPORT_COLUMNS if payload.email_supplier else payload.columns,
+            file_format=payload.file_format, order_no=payload.order_no,
             product_codes=payload.product_codes, all_products=payload.all_products,
             images=payload.images, only_codes=payload.only_codes, name_suffix=payload.name_suffix,
             decor=_export_decor(store_name, payload), remarks=payload.remarks,
@@ -1337,11 +1467,47 @@ def export_order(
     return Response(content=result.content, media_type=result.media_type, headers=headers)
 
 
+# ---- Supplier export settings (per store + supplier) ----
+
+@router.get("/export-settings")
+def export_settings_list(current_user: dict = Depends(require_super_admin)):
+    return {"settings": supplier_export_settings.list_all(), "columns": supplier_export_settings.column_catalog()}
+
+
+@router.get("/export-settings/effective")
+def export_settings_effective(store_name: str, supplier_code: str):
+    """The saved setting an export for this store + supplier will use (null =
+    none: the export goes out with the operator's own choices)."""
+    return {"setting": supplier_export_settings.get_effective(store_name, supplier_code)}
+
+
+@router.put("/export-settings")
+def export_settings_save(payload: SupplierExportSettingRequest, current_user: dict = Depends(require_super_admin)):
+    try:
+        return supplier_export_settings.save(
+            payload.store_name, payload.supplier_code, payload.rows_per_file, payload.file_format,
+            [c.model_dump() for c in payload.columns], current_user.get("username") or current_user.get("sub"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/export-settings")
+def export_settings_delete(store_name: str, supplier_code: str, current_user: dict = Depends(require_super_admin)):
+    supplier_export_settings.delete(store_name, supplier_code)
+    return {"deleted": True}
+
+
 @router.get("/orders/{store_name}/supplier-mail/status")
 def supplier_mail_status(store_name: str, supplier_code: str):
     """Can this supplier's order be mailed (tenant mailbox set up + the
     supplier has a mail id)? {ready, to, reason}."""
     return supplier_order_mail.mail_status(store_name, supplier_code)
+
+
+@router.post("/orders/{store_name}/supplier-mail/test")
+def supplier_mail_test(store_name: str, current_user: dict = Depends(require_super_admin)):
+    """Super admin: SMTP self-test to the tenant's OWN mailbox (never a supplier)."""
+    return supplier_order_mail.send_test(store_name, current_user.get("username") or current_user.get("sub"))
 
 
 @router.post("/orders/{store_name}/export-pending")
@@ -1484,7 +1650,9 @@ def restore_backup_order(
 # ---- Qty Check screen (port of Form1's "Qty Check" process) ----
 
 @router.get("/qty-check/{store_name}")
-def qty_check_rows(store_name: str):
+def qty_check_rows(store_name: str, current_user: dict = Depends(get_current_user)):
+    """Every PM sees every product (owner ruling 2026-11-27); the app presets
+    its Pharma / Non-Pharma filter from the user's default (user_prefs)."""
     try:
         return repository.qty_check_rows(store_name)
     except database.LegacyDatabaseUnavailable as exc:
@@ -1718,6 +1886,10 @@ def pm_start_order(store_name: str, payload: PmOrderRequest,
                 actor=current_user.get("username"),
             )
             return {"queued": True, **queued}
+        # Owner ruling 2026-11-27: only the super admin starts an order directly; a PM's
+        # submit exists only to feed the silent automated order.
+        if not has_unrestricted_scope(current_user):
+            raise HTTPException(status_code=403, detail="Order start is not enabled for this store.")
         return {"queued": False, "job_id": service.start_pm_order(
             store_name, payload.last_bill, payload.last_grn, payload.order_type, payload.confirmed)}
     except (service.PreviousOrderNotFinalized, service.QtyCheckConfirmationRequired,

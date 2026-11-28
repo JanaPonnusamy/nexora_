@@ -40,10 +40,15 @@ _SQL_PATH = os.path.join(os.path.dirname(__file__), "sql", "0016_auto_order_entr
 _schema_ready = False
 _schema_lock = threading.Lock()
 
+# Owner ruling 2026-11-27: a PM's submit only queues; the order itself runs in the
+# background 5-10 minutes later (never earlier, whatever the store row says).
+SILENT_MIN_DELAY_SECONDS = 300
+SILENT_MAX_DELAY_SECONDS = 600
+
 CHECKPOINT_POLL_SECONDS = 20
 CHECKPOINT_MAX_WAIT_SECONDS = 600  # on top of the random settle delay
 
-MESSAGE_TYPES = ("ORDER_GENERATED", "STOCK_LIST", "TIME_LIST", "STOCK_READY", "ENTRY_READY")
+MESSAGE_TYPES = ("ORDER_GENERATED", "STOCK_LIST", "TIME_LIST", "STOCK_READY", "ENTRY_READY", "DAILY_SUMMARY")
 
 
 def _ensure_schema():
@@ -75,7 +80,7 @@ def get_automation(store_name):
         ).fetchone()
     if not row:
         return {"store_name": store_name, "automated_order_enabled": False, "production_mode": False,
-                "min_delay_seconds": 60, "max_delay_seconds": 420, "updated_at": None, "updated_by": None}
+                "min_delay_seconds": 300, "max_delay_seconds": 600, "updated_at": None, "updated_by": None}
     return {
         "store_name": store_name,
         "automated_order_enabled": bool(row.AutomatedOrderEnabled),
@@ -235,34 +240,6 @@ def _row_to_queue(row):
     }
 
 
-def _notify_order_generated(store_name, header):
-    """Best-effort HO WhatsApp notice; never raises into the worker thread."""
-    try:
-        setting = get_message_setting(store_name, "ORDER_GENERATED")
-        if not setting["enabled"] or not setting["targets"]:
-            return
-        automation = get_automation(store_name)
-        order_no = (header or {}).get("order_no")
-        order_id = (header or {}).get("order_id")
-        text = f"Order generated for {store_name} - Order #{order_no or '?'} ({order_id or ''})."
-        if not automation["production_mode"]:
-            logger.info("[AUTO_ORDER_ENTRY] test mode, not sending: %s -> %s", store_name, text)
-            return
-        from modules.legacy_order import database as _db
-        from modules.whatsapp import service as whatsapp_service
-        profile_id = os.getenv("WHATSAPP_HO_PROFILE_ID", "")
-        if not profile_id:
-            logger.warning("[AUTO_ORDER_ENTRY] WHATSAPP_HO_PROFILE_ID not set; cannot send %s", store_name)
-            return
-        for target in setting["targets"]:
-            try:
-                whatsapp_service.send_message(profile_id, target["name"], text)
-            except Exception:
-                logger.exception("[AUTO_ORDER_ENTRY] WhatsApp send failed for %s -> %s", store_name, target)
-    except Exception:
-        logger.exception("[AUTO_ORDER_ENTRY] notify failed for %s", store_name)
-
-
 def _wait_for_checkpoint(store_name, last_bill, last_grn, deadline):
     """Poll check_order_checkpoint until ok or the deadline passes. Never
     raises -- a timed-out checkpoint still lets start_pm_order run (which
@@ -298,7 +275,8 @@ def _worker(queue_id, store_name, last_bill, last_grn, order_type, confirmed, de
             time.sleep(5)
         if job and job["status"] == "completed":
             _update_queue_row(queue_id, Status="DONE", FinishedAt=datetime.datetime.now())
-            _notify_order_generated(store_name, (job.get("result") or {}).get("header"))
+            # The ORDER_GENERATED summary image is sent by the order job itself
+            # (order_notice via service._push_to_mirrors), production mode only.
         else:
             error = (job or {}).get("error") or "Order process did not finish."
             _update_queue_row(queue_id, Status="FAILED", FinishedAt=datetime.datetime.now(), Error=str(error))
@@ -335,7 +313,9 @@ def queue_auto_order(store_name, last_bill, last_grn, order_type, confirmed, act
         raise ValueError("Enter the store's last bill and last GRN.")
     validate_pm_order_upfront(store_name, order_type, confirmed)
     automation = get_automation(store_name)
-    delay_seconds = random.uniform(automation["min_delay_seconds"], automation["max_delay_seconds"])
+    low = max(SILENT_MIN_DELAY_SECONDS, automation["min_delay_seconds"])
+    high = max(SILENT_MAX_DELAY_SECONDS, automation["max_delay_seconds"], low)
+    delay_seconds = random.uniform(low, high)
     run_at = datetime.datetime.now() + datetime.timedelta(seconds=delay_seconds)
     queue_id = _insert_queue_row(store_name, last_bill, last_grn, order_type, confirmed, run_at, actor)
     threading.Thread(

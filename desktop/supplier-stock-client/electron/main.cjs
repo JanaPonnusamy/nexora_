@@ -247,6 +247,20 @@ ipcMain.handle('dev:maximizeViewport', (event) => {
   if (win) win.maximize();
 });
 
+// A new order is ready: bring the app to the front (restore if minimized)
+// and flash the taskbar button until the PM looks at it.
+ipcMain.handle('window:attention', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.setAlwaysOnTop(true);
+  win.focus();
+  win.setAlwaysOnTop(false);
+  win.flashFrame(true);
+  win.once('focus', () => win.flashFrame(false));
+});
+
 ipcMain.handle('theme:setPreference', (event, { preference, resolvedTheme }) => {
   const nextPreference = ['light', 'dark', 'system'].includes(preference) ? preference : 'dark';
   nativeTheme.themeSource = nextPreference;

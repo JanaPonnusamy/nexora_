@@ -31,6 +31,8 @@ const IPC_CHANNELS = Object.freeze({
   // ported from supplier-stock-client's orderCache:read/write.
   ORDER_CACHE_READ: 'orderCache:read',
   ORDER_CACHE_WRITE: 'orderCache:write',
+  // A new order is ready: bring the window to the front (orderReadyWatch.js).
+  WINDOW_ATTENTION: 'window:attention',
 });
 
 module.exports = { IPC_CHANNELS };

@@ -6,10 +6,12 @@ single tenant + store and (where applicable) a date range. No writes.
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 
 from dependencies.auth import get_current_user
-from dependencies.store_scope import assert_store_access
+from dependencies.store_scope import assert_store_access, assert_tenant_access
+from modules.procurement.reports.excel_exporter import ExcelExporter
 from modules.reports import service
 from modules.reports.schemas import ReportResult
 
@@ -63,6 +65,137 @@ def non_moving_totals(
     return service.non_moving_totals(tenant_id, store_id, sales_age, grn_age)
 
 
+@router.get("/supplier-overview")
+def supplier_overview(
+    tenant_id: str = Query(...),
+    store_id: Optional[str] = Query(None, description="Omit for every store of the tenant"),
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    nm_days: int = Query(90, ge=1, le=720),
+    expiry_days: int = Query(90, ge=1, le=720),
+    current_user: dict = Depends(get_current_user),
+):
+    """Supplier-wise stock, sales, margin on sale and stock aging (non-moving,
+    expiring soon, already expired)."""
+    if store_id:
+        assert_store_access(current_user, tenant_id, store_id)
+    else:
+        assert_tenant_access(current_user, tenant_id)
+    return service.supplier_overview(tenant_id, store_id, from_date, to_date, nm_days, expiry_days)
+
+
+@router.get("/supplier-overview/export.xlsx")
+def supplier_overview_excel(
+    tenant_id: str = Query(...),
+    store_id: Optional[str] = Query(None),
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    nm_days: int = Query(90, ge=1, le=720),
+    expiry_days: int = Query(90, ge=1, le=720),
+    current_user: dict = Depends(get_current_user),
+):
+    if store_id:
+        assert_store_access(current_user, tenant_id, store_id)
+    else:
+        assert_tenant_access(current_user, tenant_id)
+    p = service.supplier_overview(tenant_id, store_id, from_date, to_date, nm_days, expiry_days)
+    rows = [{
+        "Supplier": r["Supplier"], "Items": r["Items"], "Stock Value": r["StockValue"],
+        "Sales": r["Sales"], "Margin": r["Margin"], "Margin % on Sale": r["MarginPercent"],
+        f"Non-Moving ({nm_days}d)": r["NonMovingValue"], "NM %": r["NonMovingPercent"],
+        f"Expiring in {expiry_days}d": r["ExpiringValue"], "Expiring %": r["ExpiringPercent"],
+        "Already Expired": r["ExpiredValue"], "Expired %": r["ExpiredPercent"],
+        "At-Risk Total": r["AtRiskValue"], "At-Risk %": r["AtRiskPercent"],
+        "Stock : Sales (days)": r["StockToSalesDays"],
+        "Supplier Outstanding": r["Outstanding"], "Pending Invoices": r["PendingInvoices"],
+        "Paid-up Stock": r["PaidUpStock"],
+    } for r in p["rows"]]
+    t = p["totals"]
+    rows.append({"Supplier": "TOTAL", "Items": t["Items"], "Stock Value": t["StockValue"], "Sales": t["Sales"],
+                 "Margin": t["Margin"], "Margin % on Sale": t["MarginPercent"],
+                 f"Non-Moving ({nm_days}d)": t["NonMovingValue"], "NM %": t["NonMovingPercent"],
+                 f"Expiring in {expiry_days}d": t["ExpiringValue"], "Expiring %": t["ExpiringPercent"],
+                 "Already Expired": t["ExpiredValue"], "Expired %": t["ExpiredPercent"],
+                 "At-Risk Total": t["AtRiskValue"], "At-Risk %": t["AtRiskPercent"],
+                 "Supplier Outstanding": t["Outstanding"], "Pending Invoices": t["PendingInvoices"],
+                 "Paid-up Stock": t["PaidUpStock"]})
+    content = ExcelExporter.build_workbook(rows, "Supplier Overview")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="Supplier_Overview_{from_date}_{to_date}.xlsx"'},
+    )
+
+
+def _sss_scope_guard(current_user, tenant_id, store_id, scope):
+    if scope not in ("store", "whole", "both"):
+        raise HTTPException(status_code=400, detail="scope must be store, whole or both")
+    if scope == "store":
+        if not store_id:
+            raise HTTPException(status_code=400, detail="store_id is required for store scope")
+        assert_store_access(current_user, tenant_id, store_id)
+    else:
+        assert_tenant_access(current_user, tenant_id)
+
+
+@router.get("/supplier-stock-sales")
+def supplier_stock_sales(
+    tenant_id: str = Query(...),
+    store_id: Optional[str] = Query(None),
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    scope: str = Query("whole", description="store | whole | both"),
+    mode: str = Query("abstract", description="abstract | details"),
+    current_user: dict = Depends(get_current_user),
+):
+    """Supplier-wise stock value, sales, margin and share of sales. Rows are
+    fully ranked; the Others grouping (top 30, <=1% of sales) is applied by the
+    caller so the 'show all' toggle needs no re-query."""
+    _sss_scope_guard(current_user, tenant_id, store_id, scope)
+    return service.supplier_stock_sales(tenant_id, store_id, from_date, to_date, scope, mode)
+
+
+@router.get("/supplier-stock-sales/export.xlsx")
+def supplier_stock_sales_excel(
+    tenant_id: str = Query(...),
+    store_id: Optional[str] = Query(None),
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    scope: str = Query("whole"),
+    mode: str = Query("abstract"),
+    show_all: bool = Query(False),
+    current_user: dict = Depends(get_current_user),
+):
+    _sss_scope_guard(current_user, tenant_id, store_id, scope)
+    p = service.supplier_stock_sales(tenant_id, store_id, from_date, to_date, scope, mode)
+    rows = []
+
+    def line(view, r, indent=False):
+        out = {"View": view["label"]} if len(p["views"]) > 1 else {}
+        out.update({
+            "Supplier": ("    " if indent else "") + r["Supplier"], "Stock Value": r["StockValue"],
+            "Sales": r["Sales"], "Margin": r["Margin"], "Margin %": r["MarginPercent"],
+            "Sales Contribution %": r["SalesShare"],
+        })
+        rows.append(out)
+
+    for view in p["views"]:
+        for r in service.group_others(view["rows"], p["top_n"], show_all):
+            line(view, r)
+            if mode == "details":
+                for s in r.get("stores", []):
+                    line(view, s, indent=True)
+                for m in r.get("members", []):
+                    line(view, m, indent=True)
+        line(view, view["totals"])
+    content = ExcelExporter.build_workbook(rows, "Supplier Stock & Sales")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="Supplier_Stock_Sales_{from_date}_{to_date}.xlsx"'},
+    )
+
+
 @router.get("/{report_key}", response_model=ReportResult)
 def run_report(
     report_key: str,
@@ -73,10 +206,11 @@ def run_report(
     dwell_days: Optional[int] = Query(None),
     supplier_code: Optional[str] = Query(None),
     division_code: Optional[str] = Query(None),
+    live: bool = Query(False, description="True = never substitute sample rows"),
     current_user: dict = Depends(get_current_user),
 ):
     assert_store_access(current_user, tenant_id, store_id)
     return service.run(
         report_key, tenant_id, store_id, from_date, to_date,
-        dwell_days, supplier_code, division_code,
+        dwell_days, supplier_code, division_code, live_only=live,
     )

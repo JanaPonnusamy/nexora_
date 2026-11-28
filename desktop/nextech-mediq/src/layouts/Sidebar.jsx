@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { BrandLockup } from '../components/BrandLockup.jsx';
 import { Icon } from '../ui/icons.jsx';
-import { Icon3D } from '../ui/icons3d.jsx';
+import { Icon3D, has3DIcon } from '../ui/icons3d.jsx';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { visibleNavGroups } from '../navigation/access.js';
 import { isNavItemEnabled, statusLabel } from '../navigation/navConfig.js';
@@ -17,6 +17,12 @@ export function Sidebar({ collapsed, onToggle }) {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
   const groups = visibleNavGroups(user);
+
+  // Keep the current page's link in view: deep routes sit below the fold of a long, scrolling sidebar.
+  useEffect(() => {
+    const link = document.querySelector('.ntm-sidebar__link.is-active');
+    if (link && link.scrollIntoView) link.scrollIntoView({ block: 'nearest' });
+  }, [pathname]);
 
   // Initialize ONCE from persisted storage (falling back to "all open").
   // Must not be recomputed on route changes — that was the bug: an
@@ -124,7 +130,7 @@ export function Sidebar({ collapsed, onToggle }) {
                       : `${group.label} ▸ ${item.label}`;
                     const inner = (
                       <>
-                        {single
+                        {single || has3DIcon(item.icon)
                           ? <Icon3D name={item.icon || group.icon} size={collapsed ? 24 : 22} />
                           : <Icon name={item.icon || group.icon} />}
                         {!collapsed ? <span className="ntm-sidebar__label">{item.label}</span> : null}

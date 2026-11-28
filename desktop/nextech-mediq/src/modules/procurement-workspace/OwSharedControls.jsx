@@ -25,8 +25,8 @@ export const OW_EXPORT_COLUMN_DEFS = [
   { key: 'category', label: 'Category', required: false },
   { key: 'subLocation', label: 'Sub Location', required: false },
   { key: 'rack', label: 'Rack', required: false },
-  { key: 'supplierProductCode', label: 'Supplier Code', required: false },
-  { key: 'supplierProductName', label: 'Supplier Name', required: false }
+  { key: 'supplierProductCode', label: 'Supplier Product Code', required: false },
+  { key: 'supplierProductName', label: 'Supplier Product Name', required: false }
 ];
 
 // Ordered list of column keys for a grid (saved order first, then any new base
@@ -401,7 +401,7 @@ export function OwSupplierPicker({ suppliers, value, onChange }) {
 
 // Export options popover: split-count + scope, anchored to the Export button.
 export function OwExportCard({
-  anchorRef, splitCount, setSplitCount, exporting, scopeLabel, onExport, onClose,
+  anchorRef, splitCount, setSplitCount, splitDefault = 0, exporting, scopeLabel, onExport, onClose,
   exportSettings, onUpdateExportSettings,
   // Pending has no supplier to assign to and no per-column customization (its
   // export always carries the grid's own fixed column set) -- these two
@@ -468,7 +468,7 @@ export function OwExportCard({
         <label className="ow-export-field">
           <span>Rows per file</span>
           <input
-            type="number" min="0" step="1" value={splitCount || ''} placeholder="0 = single file"
+            type="number" min="0" step="1" value={splitCount || splitDefault || ''} placeholder="0 = single file"
             onChange={(e) => setSplitCount(Math.max(0, Number(e.target.value) || 0))}
             aria-label="Rows per file (0 for a single file)"
           />

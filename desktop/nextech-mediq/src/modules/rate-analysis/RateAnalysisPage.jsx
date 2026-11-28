@@ -345,29 +345,40 @@ function NmwVarianceTab() {
 
       {source === 'nmw' && (
         <>
-          <div className="trp-bar rta-bar">
-            <label className="trp-field rta-grow rta-typeahead">Search NMW products (pick from the list, or press Enter to add as typed)
-              <input className="rta-cell" value={searchText} onChange={(e) => setSearchText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addPendingName(); } }} placeholder="Type at least 2 letters, e.g. OMEE" autoComplete="off" />
+          <div className="rta-search-bar">
+            <div className="rta-search-box rta-typeahead">
+              <svg className="rta-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input className="rta-search-input" value={searchText} onChange={(e) => setSearchText(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addPendingName(); } }}
+                placeholder="Search NMW products - e.g. OMEE, PANTOCID…" autoComplete="off" />
+              {searchText && (
+                <button type="button" className="rta-search-clear" aria-label="Clear" onClick={() => { setSearchText(''); setSuggestions([]); }}>✕</button>
+              )}
               {searchText.trim().length >= 2 && (
-                <div className="rta-suggest">
-                  {suggestLoading && <div className="rta-suggest-row rta-suggest-empty">Searching NMW…</div>}
-                  {!suggestLoading && suggestions.length === 0 && <div className="rta-suggest-row rta-suggest-empty">No NMW product matches "{searchText.trim()}"</div>}
+                <div className="rta-suggest rta-suggest-modern">
+                  {suggestLoading && <div className="rta-suggest-row rta-suggest-empty"><span className="rta-spinner" /> Searching NMW…</div>}
+                  {!suggestLoading && suggestions.length === 0 && (
+                    <div className="rta-suggest-row rta-suggest-empty">No NMW product matches "{searchText.trim()}"</div>
+                  )}
                   {!suggestLoading && suggestions.map((name) => (
-                    <button key={name} type="button" className="rta-suggest-row" onClick={() => addPendingName(name)}>{name}</button>
+                    <button key={name} type="button" className="rta-suggest-row rta-suggest-row-modern" onClick={() => addPendingName(name)}>
+                      <span className="rta-suggest-dot" />
+                      <span>{name}</span>
+                      <span className="rta-suggest-add">+ Add</span>
+                    </button>
                   ))}
                 </div>
               )}
-            </label>
-            <NumField label="Source window (days)" value={days} onChange={setDays} max={365} />
-            <div className="trp-actions">
-              <button type="button" className="ntm-button ntm-button--primary" disabled={picking || (!pendingNames.length && !searchText.trim())} onClick={searchNmw}>
-                {picking ? 'Searching NMW…' : `Submit & fetch (${pendingNames.length + (searchText.trim() ? 1 : 0)})`}
-              </button>
             </div>
+            <NumField label="Source window (days)" value={days} onChange={setDays} max={365} />
+            <button type="button" className="ntm-button ntm-button--primary rta-search-submit" disabled={picking || (!pendingNames.length && !searchText.trim())} onClick={searchNmw}>
+              {picking ? 'Searching NMW…' : `Fetch benchmarks ${pendingNames.length + (searchText.trim() ? 1 : 0) ? `(${pendingNames.length + (searchText.trim() ? 1 : 0)})` : ''}`}
+            </button>
           </div>
           {pendingNames.length > 0 && (
-            <div className="rta-chips">
+            <div className="rta-chips rta-pending-chips">
               {pendingNames.map((n) => (
                 <button key={n} type="button" className="rta-chip active" title="Remove" onClick={() => removePendingName(n)}>{n} ✕</button>
               ))}
@@ -377,29 +388,53 @@ function NmwVarianceTab() {
       )}
 
       {picker && (
-        <div className="trp-tablewrap rta-match">
-          <table className="trp-table">
-            <thead><tr><th className="trp-left">Reference name</th><th className="trp-left">NMW variant found (select the real one(s))</th></tr></thead>
-            <tbody>
-              {picker.results.map((r) => (
-                <tr key={r.query}>
-                  <td className="trp-left">{r.query}</td>
-                  <td className="trp-left">
-                    {r.variants.length === 0 && <span className="rta-warn">no NMW purchase in the last {picker.window_days} days</span>}
+        <div className="rta-benchmark-list">
+          {picker.results.map((r) => {
+            const lowestCost = r.variants.length
+              ? Math.min(...r.variants.map((v) => v.min_cost).filter((c) => c != null))
+              : null;
+            return (
+              <div key={r.query} className="rta-benchmark-group">
+                <div className="rta-benchmark-ref">
+                  <span className="rta-benchmark-ref-label">Reference</span>
+                  <span className="rta-benchmark-ref-name">{r.query}</span>
+                  {r.variants.length > 0 && <span className="rta-benchmark-count">{r.variants.length} NMW match{r.variants.length > 1 ? 'es' : ''}</span>}
+                </div>
+                {r.variants.length === 0 && (
+                  <div className="rta-benchmark-empty">No NMW purchase in the last {picker.window_days} days</div>
+                )}
+                {r.variants.length > 0 && (
+                  <div className="rta-variant-cards">
                     {r.variants.map((v, idx) => {
                       const key = `${r.query}|${idx}`;
+                      const isBest = v.min_cost === lowestCost && r.variants.length > 1;
+                      const isChosen = !!selected[key];
                       return (
-                        <label key={key} className="rta-picker-row">
-                          <input type="checkbox" checked={!!selected[key]} onChange={() => toggle(r.query, idx, v)} />
-                          <span>{v.product_name} · MRP {v.mrp ?? '-'} · unit {v.sale_unit || v.purchase_unit || '?'} · cost {v.min_cost}–{v.max_cost} ({v.line_count} lines)</span>
-                        </label>
+                        <button
+                          key={key}
+                          type="button"
+                          className={`rta-variant-card${isChosen ? ' chosen' : ''}${isBest ? ' best' : ''}`}
+                          onClick={() => toggle(r.query, idx, v)}
+                        >
+                          <div className="rta-variant-card-top">
+                            <span className="rta-variant-check" aria-hidden="true">{isChosen ? '✓' : ''}</span>
+                            <span className="rta-variant-name">{v.product_name}</span>
+                            {isBest && <span className="rta-best-badge">Best rate</span>}
+                          </div>
+                          <div className="rta-variant-badges">
+                            <span className="rta-badge">MRP {v.mrp ?? '-'}</span>
+                            <span className="rta-badge">Unit {v.sale_unit || v.purchase_unit || '?'}</span>
+                            <span className={`rta-badge rta-badge-cost${isBest ? ' best' : ''}`}>Cost {v.min_cost}–{v.max_cost}</span>
+                            <span className="rta-badge rta-badge-muted">{v.line_count} line{v.line_count > 1 ? 's' : ''}</span>
+                          </div>
+                        </button>
                       );
                     })}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 

@@ -4,11 +4,10 @@
 // store's cache through the store-user-readable GET .../order-cache/{store}/view
 // and keeps a local copy (electron main.cjs orderCache:write) whenever HO's
 // stamp changes, so the newest order's cache always lands on the PC where
-// that store's PM is signed in. Super-admin sessions are skipped here: they
-// are not tied to one store (the Procurement workspace still syncs whichever
-// store it opens, on demand). The copy is what orderCacheLocal.jsx serves
+// that store's PM is signed in. Super-admin sessions keep a copy of every
+// active store (allStores). The copy is what orderCacheLocal.jsx serves
 // By Supplier / Live Stock / compare from.
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from './api/client.js';
 import { createOrderCache } from './orderCacheLocal.jsx';
 
@@ -30,10 +29,20 @@ function pmStoreCodes(session) {
   return [...new Set(codes)];
 }
 
-export function useOrderCacheSync(session, enabled) {
+// allStores: a super-admin PC (e.g. the DELL that opens SMG / SMF / SMA) is not
+// tied to one store, so it keeps a copy of every active store's cache instead.
+export function useOrderCacheSync(session, enabled, allStores = false) {
   currentSession = session;
   const token = session?.token || session?.accessToken || session?.access_token;
-  const stores = enabled ? pmStoreCodes(session).join(',') : '';
+  const [adminStores, setAdminStores] = useState('');
+  useEffect(() => {
+    if (!allStores || !token) { setAdminStores(''); return; }
+    api.legacyStores(session, true)
+      .then((r) => setAdminStores((Array.isArray(r) ? r : r?.stores || []).map((s) => String(s.store_name || '').trim().toUpperCase()).filter(Boolean).join(',')))
+      .catch(() => setAdminStores(''));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allStores, token]);
+  const stores = allStores ? adminStores : (enabled ? pmStoreCodes(session).join(',') : '');
   useEffect(() => {
     if (!token || !stores || !window.nexoraDesktop?.orderCache) return undefined;
     let stopped = false;

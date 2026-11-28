@@ -128,3 +128,103 @@ def store_analysis_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+METRICS = ("Sales", "Purchase", "GP", "GPPercent", "ClosingStock", "PendingAmount", "AvgDailySales")
+
+
+@router.get("/matrix")
+def matrix(
+    tenant_id: str = Query(...),
+    from_month: str = Query(...),
+    to_month: str = Query(...),
+    source: str = Query("NEXORA"),
+    current_user: dict = Depends(get_current_user),
+):
+    assert_tenant_access(current_user, tenant_id)
+    return report_service.matrix(tenant_id, from_month, to_month, source)
+
+
+@router.get("/matrix/export.xlsx")
+def matrix_excel(
+    tenant_id: str = Query(...),
+    from_month: str = Query(...),
+    to_month: str = Query(...),
+    metric: str = Query("Sales"),
+    source: str = Query("NEXORA"),
+    current_user: dict = Depends(get_current_user),
+):
+    assert_tenant_access(current_user, tenant_id)
+    if metric not in METRICS:
+        metric = "Sales"
+    payload = report_service.matrix(tenant_id, from_month, to_month, source)
+    rows = []
+    for s in payload["stores"]:
+        if s.get("Status") != "Success":
+            continue
+        row = {"Store": s["Store"], "Code": s["StoreCode"]}
+        for c in s["Months"]:
+            row[c["Month"]] = c[metric]
+        row.update({"Total Sales": s["TotalSales"], "Avg Monthly Sales": s["AvgMonthlySales"],
+                    "Trend %": s["TrendPercent"], "Share %": s.get("SharePercent", 0)})
+        rows.append(row)
+    total = {"Store": "TOTAL", "Code": ""}
+    for t in payload["totals"]:
+        total[t["Month"]] = t[metric]
+    total["Total Sales"] = payload["summary"]["TotalSales"]
+    rows.append(total)
+    content = ExcelExporter.build_workbook(rows, f"Monthly {metric}")
+    filename = f"Monthly_{metric}_Matrix_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/daily-summary")
+def daily_summary(
+    tenant_id: str = Query(...),
+    date: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+):
+    """Previous-day (default) sales per store, split by bill series, plus the
+    stock-correction (series SA) value. Final after 09:30."""
+    assert_tenant_access(current_user, tenant_id)
+    return report_service.daily_summary(tenant_id, date)
+
+
+@router.get("/daily-summary/export.xlsx")
+def daily_summary_excel(
+    tenant_id: str = Query(...),
+    date: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+):
+    assert_tenant_access(current_user, tenant_id)
+    p = report_service.daily_summary(tenant_id, date)
+    rows = []
+    for s in p["stores"]:
+        row = {"Store": s["Store"], "Code": s["StoreCode"]}
+        for k in p["series"]:
+            row[f"Series {k}"] = s["Series"].get(k, {}).get("Amount", 0)
+        row.update({
+            "Total Sales": s["Sales"], "Bills": s["Bills"], "GP": s["GP"], "GP %": s["GPPercent"],
+            "vs Prev Day %": s["VsPrevPercent"], "vs Same Day Last Week %": s["VsWeekPercent"],
+            "Stock Correction Value": s["Correction"]["Value"],
+            "Stock Correction Cost": s["Correction"]["Cost"],
+            "Stock Correction Qty": s["Correction"]["Qty"],
+        })
+        rows.append(row)
+    total = {"Store": "TOTAL", "Code": ""}
+    for k in p["series"]:
+        total[f"Series {k}"] = p["series_totals"][k]["Amount"]
+    total.update({"Total Sales": p["summary"]["Sales"], "Bills": p["summary"]["Bills"],
+                  "GP": p["summary"]["GP"], "GP %": p["summary"]["GPPercent"],
+                  "Stock Correction Value": p["summary"]["CorrectionValue"]})
+    rows.append(total)
+    content = ExcelExporter.build_workbook(rows, "Daily Summary")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="Daily_Summary_{p["date"]}.xlsx"'},
+    )

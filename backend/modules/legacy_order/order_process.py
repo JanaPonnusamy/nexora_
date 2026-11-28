@@ -605,7 +605,58 @@ def _sync_agent_source_stock(source_store, on_progress=None):
     ).start()
 
 
-def refresh_warehouse_stock(store, source_store_name, on_progress=None):
+# Push Stock (the button) must hand the stores the warehouse's stock AS OF NOW,
+# not the copy left by its last scheduled sync: the order process reads the
+# last-known copy and syncs in the background (it must never wait), but a push
+# that did the same wrote yesterday's/earlier stock and the fresh sync landed
+# a minute later, unpushed (SHP 2026-11-27: pushed 97 products/978 units at
+# 08:54:48, central became 99/1189 at 08:56:05). SMA/SMF/SMG pushing together
+# share one sync: they queue on a per-source lock, and a sync that finished
+# within the last minute is reused.
+_WAREHOUSE_PUSH_SYNC_REUSE_SECONDS = 60
+_WAREHOUSE_PUSH_LOCKS = {}
+_WAREHOUSE_PUSH_LAST_SYNC = {}
+_WAREHOUSE_PUSH_LOCKS_GUARD = threading.Lock()
+
+
+def _sync_agent_source_stock_and_wait(source_store, on_progress=None):
+    """Live-sync an AGENT source's Products/Batches and RETURN only when the
+    central copy is current (or the device sync failed/timed out -- then the
+    last-known copy is read and the progress message says so)."""
+    def report(msg):
+        if on_progress:
+            on_progress(msg)
+
+    store_name = source_store["store_name"]
+    with _WAREHOUSE_PUSH_LOCKS_GUARD:
+        lock = _WAREHOUSE_PUSH_LOCKS.setdefault(store_name, threading.Lock())
+    report(f"Waiting for {store_name}'s live stock sync...")
+    with lock:
+        if time.time() - _WAREHOUSE_PUSH_LAST_SYNC.get(store_name, 0) < _WAREHOUSE_PUSH_SYNC_REUSE_SECONDS:
+            report(f"{store_name} was synced moments ago by another store's push; reusing it.")
+            return
+        store_id = database.platform_store_id(store_name)
+        if not store_id:
+            report(f"{store_name} has no platform store_id; reading last-known stock.")
+            return
+        # A background sync started by an order process may be mid-flight.
+        deadline = time.time() + 900
+        while time.time() < deadline:
+            with _WAREHOUSE_STOCK_SYNC_IN_PROGRESS_LOCK:
+                if store_name not in _WAREHOUSE_STOCK_SYNC_IN_PROGRESS:
+                    _WAREHOUSE_STOCK_SYNC_IN_PROGRESS.add(store_name)
+                    break
+            time.sleep(3)
+        else:
+            report(f"{store_name}'s earlier sync is still running; reading last-known stock.")
+            return
+        _sync_agent_source_stock_blocking(store_name, store_id, on_progress=report)
+        _WAREHOUSE_PUSH_LAST_SYNC[store_name] = time.time()
+        with _WAREHOUSE_STOCK_ROWS_CACHE_LOCK:
+            _WAREHOUSE_STOCK_ROWS_CACHE.pop(store_name, None)
+
+
+def refresh_warehouse_stock(store, source_store_name, on_progress=None, wait_for_sync=False):
     """Pull ``source_store_name``'s (e.g. NMW) live branch stock into this
     store's SupplierStock rows (central OrderNMC.SupplierStock, filed under
     this store's own Ho_code), then bridge SupplierProductMatch via
@@ -616,6 +667,10 @@ def refresh_warehouse_stock(store, source_store_name, on_progress=None):
     run_order_process, which calls this automatically before every retail
     order generation so NMW's stock is never stale by the time a store's
     supplier-stock screen is checked.
+
+    ``wait_for_sync`` (Push Stock button): block until the source's live sync
+    has landed, so the stores get its stock as of now. The order process
+    leaves it False -- it reads the last-known copy and never waits.
 
     Returns (inserted, matched) row counts. Raises on failure -- the caller
     (run_order_process) wraps this in its own try/except so a stale/
@@ -641,7 +696,10 @@ def refresh_warehouse_stock(store, source_store_name, on_progress=None):
     # configured for it) -- so ask its device to sync now, for ANY tenant's
     # agent-synced warehouse, before reading the central copy.
     if (source_store.get("connection_type") or "").upper() == "AGENT":
-        _sync_agent_source_stock(source_store, on_progress)
+        if wait_for_sync:
+            _sync_agent_source_stock_and_wait(source_store, on_progress)
+        else:
+            _sync_agent_source_stock(source_store, on_progress)
         # Shared read: SMA/SMF/SMG all pull the SAME SHP rows, so one cached
         # read per source per cycle is reused across every store's refresh
         # instead of each one re-querying the central copy independently.

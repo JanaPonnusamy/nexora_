@@ -1,6 +1,5 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import emptyIllustration from '../../assets/ai/empty-state.webp';
 import { findNavItemByPath } from '../../navigation/navConfig.js';
 import { PAGE_GUIDES } from '../../help/pageGuides.js';
 
@@ -14,7 +13,7 @@ export function EmptyState({ title = 'Nothing to show', description, action, hin
 
   return (
     <div className="ntm-state ntm-state--empty">
-      <img className="ntm-state__art" src={emptyIllustration} alt="" width="88" height="88" />
+      <span className="ntm-state__art" aria-hidden="true" />
       <strong>{title}</strong>
       {description ? <p>{description}</p> : null}
       {action ? <div className="ntm-state__action">{action}</div> : null}

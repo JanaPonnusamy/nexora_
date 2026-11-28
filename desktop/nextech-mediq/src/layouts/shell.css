@@ -1066,6 +1066,7 @@
   border-radius: 14px;
   border: 1px solid rgba(34, 195, 214, 0.25);
   background-color: #08142a;
+  background-image: var(--ntm-art-banner);
   background-size: cover;
   background-position: right center;
   box-shadow: 0 14px 34px rgba(4, 12, 28, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
@@ -1288,9 +1289,11 @@
 
 .ntm-state__art {
   display: block;
-  width: 88px;
-  filter: drop-shadow(0 8px 16px rgba(4, 12, 28, 0.3));
-  height: auto;
+  width: 96px;
+  height: 96px;
+  border-radius: 22px;
+  background: var(--ntm-art-empty) center/cover no-repeat;
+  box-shadow: 0 10px 22px rgba(4, 12, 28, 0.28);
   margin-bottom: 8px;
 }
 

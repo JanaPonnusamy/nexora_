@@ -1,6 +1,26 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
+
+// Fit-to-width: on a window narrower than the design width the whole UI is
+// scaled down proportionally, so a small window shows the same layout as a
+// large one (same columns, same panels) instead of reflowing or scrolling.
+// Wider windows stay at 100%. webFrame is allowed in the sandboxed preload.
+const DESIGN_WIDTH = 1536;
+const MIN_ZOOM = 0.75;
+
+function fitToWidth() {
+  try {
+    const zoom = webFrame.getZoomFactor();
+    const deviceWidth = window.innerWidth * zoom;
+    const next = Math.min(1, Math.max(MIN_ZOOM, deviceWidth / DESIGN_WIDTH));
+    if (Math.abs(next - zoom) > 0.01) webFrame.setZoomFactor(next);
+  } catch {
+    // Zoom is cosmetic; never let it break the preload.
+  }
+}
+window.addEventListener('DOMContentLoaded', fitToWidth);
+window.addEventListener('resize', fitToWidth);
 
 // Inlined, not required from ../ipc/channels.cjs: a sandboxed preload
 // (webPreferences.sandbox: true) runs in Electron's restricted preload
@@ -25,6 +45,7 @@ const IPC_CHANNELS = Object.freeze({
   EXPORT_CHOOSE_FOLDER: 'export:chooseFolder',
   ORDER_CACHE_READ: 'orderCache:read',
   ORDER_CACHE_WRITE: 'orderCache:write',
+  WINDOW_ATTENTION: 'window:attention',
 });
 
 // Only these specific, named functions are exposed to the renderer.
@@ -61,6 +82,34 @@ contextBridge.exposeInMainWorld('nexoraDesktop', {
     ipcRenderer.invoke(IPC_CHANNELS.EXPORT_WRITE_FILE, { absolutePath, contentBase64 }),
   openExportPath: (absolutePath) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_OPEN_PATH, { absolutePath }),
   chooseExportFolder: (defaultPath) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_CHOOSE_FOLDER, { defaultPath }),
+  requestAttention: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_ATTENTION),
+  // The signed-in user's own WhatsApp (electron/main/whatsapp.cjs), same bridge as the Stock Client.
+  whatsapp: {
+    setUser: (username) => ipcRenderer.invoke('wa:setUser', username),
+    status: () => ipcRenderer.invoke('wa:status'),
+    enable: () => ipcRenderer.invoke('wa:enable'),
+    disable: () => ipcRenderer.invoke('wa:disable'),
+    show: () => ipcRenderer.invoke('wa:show'),
+    unlink: () => ipcRenderer.invoke('wa:unlink'),
+    send: (payload) => ipcRenderer.invoke('wa:send', payload),
+    log: () => ipcRenderer.invoke('wa:log'),
+    chats: (opts) => ipcRenderer.invoke('wa:chats', opts),
+    readFiles: (paths) => ipcRenderer.invoke('wa:readFiles', paths),
+  },
+  // Supplier-portal Web panel (electron/main/webPanel.cjs): per-store portal
+  // sessions + saved logins (the password goes in, never comes back out).
+  web: {
+    partitionFor: (store) => {
+      const code = String(store || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+      return code ? `persist:web-panel-${code}` : 'persist:web-panel';
+    },
+    logins: (store) => ipcRenderer.invoke('web:logins', { store }),
+    saveLogin: (payload) => ipcRenderer.invoke('web:saveLogin', payload),
+    clearLogin: (store, url) => ipcRenderer.invoke('web:clearLogin', { store, url }),
+    syncLogins: (store, items, fresh) => ipcRenderer.invoke('web:syncLogins', { store, items, fresh }),
+    chromeBookmarks: () => ipcRenderer.invoke('web:chromeBookmarks'),
+    openExternal: (url) => ipcRenderer.invoke('web:openExternal', { url }),
+  },
   orderCache: {
     read: (store) => ipcRenderer.invoke(IPC_CHANNELS.ORDER_CACHE_READ, store),
     write: (store, data) => ipcRenderer.invoke(IPC_CHANNELS.ORDER_CACHE_WRITE, store, data),

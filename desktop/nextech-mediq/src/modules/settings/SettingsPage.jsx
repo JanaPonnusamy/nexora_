@@ -1,3 +1,4 @@
+import './settings.css';
 import React, { useEffect, useState } from 'react';
 import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { useAuth } from '../../contexts/AuthContext.jsx';
@@ -50,7 +51,7 @@ export function SettingsPage() {
 
   return (
     <PageLayout title="Settings">
-      <div className="ntm-card-grid">
+      <div className="ntm-card-grid ntm-settings__top">
         <article className="ntm-card">
           <h2>Session</h2>
           <p className="ntm-metric ntm-metric--text">{name}</p>
@@ -61,6 +62,8 @@ export function SettingsPage() {
           <p className="ntm-card__hint">{platform || 'NexTech MediQ Workspace'}</p>
         </article>
       </div>
+      <div className="ntm-settings__cols">
+      <div className="ntm-settings__col">
       <h2 className="ntm-section-title">Connection</h2>
       <div className="ntm-card ntm-form">
         <p className="ntm-form__hint">
@@ -98,9 +101,6 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <h2 className="ntm-section-title">Supplier Mail Import</h2>
-      <TenantMailSettings tenantId={tenantId} tenantName={tenant?.tenant_name?.trim()} />
-
       <h2 className="ntm-section-title">Theme</h2>
       <div className="ntm-theme-grid">
         {THEME_IDS.map((id) => {
@@ -125,6 +125,12 @@ export function SettingsPage() {
             </button>
           );
         })}
+      </div>
+      </div>
+      <div className="ntm-settings__col">
+      <h2 className="ntm-section-title">Supplier Mail Import</h2>
+      <TenantMailSettings tenantId={tenantId} tenantName={tenant?.tenant_name?.trim()} />
+      </div>
       </div>
     </PageLayout>
   );

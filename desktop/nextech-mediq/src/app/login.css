@@ -49,7 +49,7 @@
   padding: 56px 56px 48px;
   background:
     linear-gradient(100deg, rgba(5, 12, 26, 0.88) 0%, rgba(8, 20, 42, 0.62) 45%, rgba(8, 20, 42, 0.05) 100%),
-    url('../assets/ai/login-hero.webp') 70% center/cover no-repeat;
+    var(--ntm-art-hero) 70% center/cover no-repeat;
   color: #eef4fb;
   overflow: hidden;
 }
@@ -424,4 +424,30 @@
   .ntm-login__brandpane {
     padding: 40px 48px;
   }
+}
+
+/* Dark themes: the sign-in surface follows the workspace theme instead of
+   staying white. Light themes keep the enterprise-light palette above. */
+:root[data-theme='midnight-glass'] .ntm-login,
+:root[data-theme='ocean-blue'] .ntm-login,
+:root[data-theme='graphite-pro'] .ntm-login {
+  --login-bg: var(--ntm-deep-navy, #0c1728);
+  --login-card: var(--ntm-panel, #162944);
+  --login-navy: var(--ntm-text-primary);
+  --login-text: var(--ntm-text-primary);
+  --login-text-muted: var(--ntm-text-muted);
+  --login-border: var(--ntm-border);
+  --login-primary: var(--ntm-accent);
+}
+:root[data-theme='midnight-glass'] .ntm-login__stage,
+:root[data-theme='ocean-blue'] .ntm-login__stage,
+:root[data-theme='graphite-pro'] .ntm-login__stage {
+  background: var(--ntm-elevated);
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.45);
+}
+:root[data-theme='midnight-glass'] .ntm-login input,
+:root[data-theme='ocean-blue'] .ntm-login input,
+:root[data-theme='graphite-pro'] .ntm-login input {
+  background: var(--ntm-table-bg);
+  color: var(--ntm-text-primary);
 }

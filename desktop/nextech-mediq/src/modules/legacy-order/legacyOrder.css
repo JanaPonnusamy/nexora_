@@ -145,7 +145,24 @@
 .lgo-left { text-align: left; }
 
 .lgo-check-col { width: 32px; }
-.lgo-status-col { min-width: 220px; white-space: normal; }
+.lgo-status-col { width: 240px; min-width: 240px; max-width: 240px; white-space: nowrap; overflow: hidden; }
+.lgo-status-btn {
+  max-width: 100%;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.lgo-status-card { width: min(560px, 90vw); }
+.lgo-status-card-body {
+  padding: 14px 16px;
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 .lgo-group td {
   background: var(--ntm-elevated);
@@ -222,7 +239,7 @@
   height: 6px;
 }
 .lgo-status .lgo-msg {
-  max-width: 220px;
+  max-width: 230px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

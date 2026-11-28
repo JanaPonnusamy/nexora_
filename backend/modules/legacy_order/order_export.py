@@ -17,7 +17,7 @@ import io
 import logging
 import zipfile
 
-from modules.legacy_order import repository
+from modules.legacy_order import repository, supplier_export_settings
 
 logger = logging.getLogger(__name__)
 
@@ -628,10 +628,15 @@ _EXPORT_COLUMN_MAP = {
     "sub_location": ("SubLocation", lambda r: r.get("SubLocation") or ""),
     "rack": ("Rack", lambda r: r.get("Rack") or ""),
     "remarks": ("Remarks", lambda r: r.get("ExportRemark") or ""),
-    "supplier_product_code": ("Supplier Code", lambda r: r.get("SupplierProductCode") or ""),
-    "supplier_product_name": ("Supplier Name", lambda r: r.get("SupplierProductName") or ""),
+    "supplier_product_code": ("Supplier ProductCode", lambda r: r.get("SupplierProductCode") or ""),
+    "supplier_product_name": ("Supplier ProductName", lambda r: r.get("SupplierProductName") or ""),
 }
 _EXPORT_REQUIRED_COLUMNS = ("product_code", "product_name", "order_qty")
+# The order mailed to a supplier always carries every column, supplier product
+# code and name included (owner 2026-11-27); remarks join when any row has one.
+# ...and goes out as one Excel file per 20 products ("Part N of M").
+MAIL_SPLIT_SIZE = 20
+MAIL_EXPORT_COLUMNS = tuple(k for k in _EXPORT_COLUMN_MAP if k != "remarks")
 
 # Export remark (owner 2026-11-04): a short per-product note from the
 # Procurement grid -- the offer the final qty matches ("9+1") or what the
@@ -686,6 +691,27 @@ _VB_COLUMN_ORDER = ("product_name", "order_qty", "remarks", "sale_unit", "mrp", 
                     "discount", "category", "sub_location", "rack",
                     "supplier_product_code", "supplier_product_name")
 _VB_HEADER = {"product_code": "Productcode", "discount": "Discound"}
+
+
+def _layout_saved(rows, saved, ext, with_remarks=False):
+    """A supplier's saved export setting: its columns in its order, each under
+    its own header label (blank label = the default header). Product code /
+    name / order qty are always kept. .xls keeps the legacy leading S.No."""
+    labels = {c["key"]: c.get("label") or "" for c in saved}
+    keys = [c["key"] for c in saved if c["key"] in _EXPORT_COLUMN_MAP]
+    for req in reversed(_EXPORT_REQUIRED_COLUMNS):
+        if req not in keys:
+            keys.insert(0, req)
+    if with_remarks:
+        keys = _with_remarks_column(keys)
+    def head(k):
+        return labels.get(k) or _VB_HEADER.get(k, _EXPORT_COLUMN_MAP[k][0]) if ext == "xls" else labels.get(k) or _EXPORT_COLUMN_MAP[k][0]
+    headers = [head(k) for k in keys]
+    table = [[_EXPORT_COLUMN_MAP[k][1](row) for k in keys] for row in rows]
+    if ext == "xls":
+        headers = ["S.No."] + headers
+        table = [[i] + line for i, line in enumerate(table, start=1)]
+    return headers, table
 
 
 def _layout_custom_vb(rows, columns, with_remarks=False):
@@ -775,7 +801,10 @@ def _package(base_name, ext, chunks, layout, images, decor=None):
                           writer(*layout(chunk), title=sheet_title, tail=sheet_tail if idx == len(chunks) else None)))
     if images:
         all_rows = [r for chunk in chunks for r in chunk]
-        files.extend(_render_images(*layout(all_rows), base_name, title=decor.get("title"),
+        # Same split as the Excel files: one image per file part when rows per
+        # file is set; the default 20 products per image otherwise.
+        per_image = len(chunks[0]) if len(chunks) > 1 else _PRODUCTS_PER_IMAGE
+        files.extend(_render_images(*layout(all_rows), base_name, per_image=per_image, title=decor.get("title"),
                                     tail=_footer_sections(decor.get("footer"), for_image=True)))
 
     if len(files) == 1:
@@ -801,6 +830,19 @@ def export_pending_order(store_name, split_size, columns=None, file_format="xlsx
     date_part = datetime.date.today().strftime("%d%m%Y")  # ddmmyyyy -- see export_order
     order_part = order_no if order_no else date_part
     base_name = _safe_file_name(f"Pending {date_part} {order_part}")
+
+    # A saved per store + supplier setting (Export Settings page) wins over the
+    # request: rows per file, file format, and the columns with their headers.
+    saved_cols = None
+    setting = supplier_export_settings.get_effective(store_name, supplier_code)
+    if setting:
+        if setting["rows_per_file"] is not None:
+            split_size = setting["rows_per_file"]
+        if setting["file_format"]:
+            file_format = setting["file_format"]
+        if setting["columns"]:
+            saved_cols = setting["columns"]
+            columns = [c["key"] for c in saved_cols]
 
     # Rows-per-file split (legacy VB "split size"): the desktop client unpacks
     # the resulting .zip into separate "Part n of m" files in the order folder.
@@ -887,10 +929,15 @@ def export_order(store_name, supplier_code, supplier_name, mode, split_size, act
     for r in rows:
         r["Category"] = _predict_category(r.get("SubLocation"), r.get("ProductName"), r.get("UnitDescription"))
 
-    if has_rack:
-        rows.sort(key=lambda r: (0 if (r.get("Rack") or "").strip() else 1, (r.get("Rack") or "").strip(), r.get("ProductName") or ""))
-    else:
-        rows.sort(key=lambda r: r.get("ProductName") or "")
+    # Order by the store's SubLocation (blank last), then rack (Live Stock) and
+    # name -- BEFORE the split, so every "Part N of M" file is a contiguous run
+    # of shelves for whoever picks the order (owner 2026-11-27).
+    def _shelf_order(r):
+        loc = (r.get("SubLocation") or "").strip().upper()
+        rack = (r.get("Rack") or "").strip().upper() if has_rack else ""
+        return (0 if loc else 1, loc, 0 if rack else 1, rack, (r.get("ProductName") or "").upper())
+
+    rows.sort(key=_shelf_order)
 
     assigned_count = len(rows)
 
@@ -916,7 +963,7 @@ def export_order(store_name, supplier_code, supplier_name, mode, split_size, act
 
     if decor and decor.get("title") is True:
         # Default title: organisation, supplier, then store/date/order/count.
-        meta = [store_name, datetime.date.today().strftime("%d-%m-%Y")]
+        meta = [f"Store: {store_name}", datetime.datetime.now().strftime("%d-%m-%Y %I:%M %p")]
         if order_no:
             meta.append(f"Order No {order_no}")
         meta.append(f"{assigned_count} product{'' if assigned_count == 1 else 's'}")
@@ -924,7 +971,9 @@ def export_order(store_name, supplier_code, supplier_name, mode, split_size, act
                                               "  ·  ".join(meta)) if t])
 
     ext = file_format if file_format in ("xlsx", "xls", "csv") else "xls"
-    if columns is None:
+    if saved_cols:
+        layout = lambda chunk: _layout_saved(chunk, saved_cols, ext, with_remarks)
+    elif columns is None:
         layout = lambda chunk: _layout_fixed(chunk, has_rack, with_remarks)
     elif ext == "xls":
         layout = lambda chunk: _layout_custom_vb(chunk, columns, with_remarks)

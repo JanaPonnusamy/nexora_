@@ -540,6 +540,10 @@
    would otherwise ring just that one cell oddly. */
 .ow-screen tbody td:focus { outline: none; }
 .ow-empty { padding: 1.2rem; text-align: center; color: var(--nx-text-muted); }
+/* nonMovingStock.css gives .ow-empty display:flex for its own page; on a grid
+   <td> that collapses the colSpan cell into the first (S.NO) column, so the
+   loading / empty message got squeezed there. Keep it a real table cell. */
+td.ow-empty { display: table-cell; }
 /* LoadingState's own card chrome (dashed border, background, left-aligned
    flex row — meant for a page-level empty state) doesn't fit floating alone
    inside a table cell; strip it to a centered inline row here only. */
@@ -888,6 +892,12 @@
 .pw-screen tbody tr.pw-row--assigned > td { background: rgba(22, 163, 74, 0.08); }
 .pw-screen tbody tr.pw-row--skipped > td { color: var(--nx-text-muted); }
 .pw-screen tbody tr.pw-row--skipped > td .pw-prod-name { text-decoration: line-through; text-decoration-color: var(--nx-rule-strong); }
+/* Current supplier's rate is worse than another in-stock supplier for this
+   product (same "switch" verdict the ▲X% badge uses) -- a full-row flag so a
+   bad buy is obvious without hovering the badge. */
+.pw-screen tbody tr.pw-row--cheaper-elsewhere > td { background: var(--nx-danger-sunk); }
+.pw-screen tbody tr.pw-row--cheaper-elsewhere > td:first-child { box-shadow: inset 3px 0 0 var(--nx-danger); }
+.pw-screen tbody tr.pw-row--cheaper-elsewhere .pw-prod-name { color: var(--nx-danger-ink); }
 .pw-state-cell { overflow: visible !important; }
 .pw-state-wrap { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .pw-pill {
@@ -1503,7 +1513,8 @@ button.pw-site-chip:disabled { cursor: default; }
    available when the key hints hide, and popovers stay on-screen. */
 .pw-topbar-end, .pw-filter-end { display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px 10px; margin-left: auto; min-width: 0; max-width: 100%; }
 .pw-filter-end .pw-keys { margin-left: 0; padding-right: 10px; border-right: 1px solid var(--nx-rule); }
-.pw-filter-actions { flex: 0 0 auto; }
+/* wrap, never clip: the Export & Mail button sits at the end of this row */
+.pw-filter-actions { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
 .pw-esc-skip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--nx-text-soft); white-space: nowrap; padding-right: 10px; border-right: 1px solid var(--nx-rule); }
 .pw-screen .pw-esc-skip .pw-skip-mode { width: auto; min-height: 0; height: 24px; padding: 0 4px; }
 .pw-settings.pw-settings--panes { flex-wrap: wrap; max-width: calc(100vw - 32px); overflow: auto; }

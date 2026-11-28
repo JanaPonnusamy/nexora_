@@ -371,6 +371,50 @@ def list_stock(tenant_id, supplier_code, store_id=None, search="", only_availabl
     return rows[:STOCK_LIST_LIMIT], truncated
 
 
+def enquiry_supplier_stock(tenant_id, terms, limit=60):
+    """Customer Enquiry: live SupplierStock rows (every supplier, every store
+    of the tenant) whose supplier product name contains ALL ``terms``.
+    In-stock rows first, then cheapest PTR."""
+    terms = [t for t in (terms or []) if t]
+    if not terms:
+        return []
+    db = _ordernmc()
+    where = " AND ".join(["s.supplierproductname LIKE '%' + ? + '%'"] * len(terms))
+    return _fetch(
+        f"""
+        SELECT TOP {int(limit)}
+            CAST(st.store_id AS VARCHAR(36)) AS store_id,
+            st.store_code,
+            st.store_name,
+            s.suppliercode COLLATE DATABASE_DEFAULT AS supplier_code,
+            ISNULL(os.Suppliername, '') AS supplier_name,
+            s.supplierproductcode COLLATE DATABASE_DEFAULT AS supplier_product_code,
+            s.supplierproductname COLLATE DATABASE_DEFAULT AS supplier_product_name,
+            s.packing COLLATE DATABASE_DEFAULT AS packing,
+            s.stock,
+            s.ptr,
+            s.mrp,
+            s.free,
+            s.sch AS scheme,
+            CAST(s.StoreProductCode AS VARCHAR(50)) AS product_code,
+            s.transactiondate AS imported_at
+        FROM {db}.dbo.SupplierStock s
+        JOIN dbo.stores st
+          ON st.store_code = s.storename COLLATE DATABASE_DEFAULT
+         AND st.tenant_id = ?
+        OUTER APPLY (
+            SELECT TOP 1 RTRIM(o.Suppliername COLLATE DATABASE_DEFAULT) AS Suppliername
+            FROM {db}.dbo.OrderSuppliers o
+            WHERE o.StoreName COLLATE DATABASE_DEFAULT = s.storename COLLATE DATABASE_DEFAULT
+              AND o.suppliercode COLLATE DATABASE_DEFAULT = s.suppliercode COLLATE DATABASE_DEFAULT
+        ) os
+        WHERE {where}
+        ORDER BY CASE WHEN ISNULL(s.stock, 0) > 0 THEN 0 ELSE 1 END, s.ptr
+        """,
+        (tenant_id, *terms),
+    )
+
+
 def _warehouse_search_clause(search):
     """Shared LIKE predicate + its 3 bound params, reused by both the counts
     and products queries below so their `base` CTEs stay identical."""

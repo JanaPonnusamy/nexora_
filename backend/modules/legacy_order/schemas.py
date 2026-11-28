@@ -1,6 +1,6 @@
 from typing import List, Optional, Union
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 class SyncRequest(BaseModel):
@@ -10,6 +10,10 @@ class SyncRequest(BaseModel):
 
 class OrderProcessRequest(BaseModel):
     store_name: str
+    # Send the summary image to the store's WhatsApp group when the order is
+    # done (PM orders: yes). Untick for an HO / warehouse order. Orders with
+    # min_days >= the HO threshold never send (order_notice.HO_MIN_DAYS).
+    notify_group: bool = True
     # LEGACY (ported VB.NET SQL) or RULEBOOK (Procurement rule book); None =
     # the store's setting (rulebook_order.get_store_engine, default LEGACY).
     engine: Optional[str] = None
@@ -174,6 +178,14 @@ class EveningScheduleRequest(BaseModel):
     stores: Optional[List[str]] = None
 
 
+class SaturdayScheduleRequest(BaseModel):
+    enabled: bool = True
+    run_at: str = "15:00"
+    until: str = "16:00"
+    stores: Optional[List[str]] = None  # run order = list order
+    days: Optional[List[int]] = None    # weekday() numbers; None = Saturday
+
+
 class AutoAssignRequest(BaseModel):
     # None = every proposed line; otherwise only these product codes.
     product_codes: list[int] | None = None
@@ -181,6 +193,19 @@ class AutoAssignRequest(BaseModel):
 
 class SupplierCodeRequest(BaseModel):
     supplier_code: str
+
+
+class ExportColumnSetting(BaseModel):
+    key: str
+    label: str = ""
+
+
+class SupplierExportSettingRequest(BaseModel):
+    store_name: str = "*"  # '*' = every store
+    supplier_code: str
+    rows_per_file: int | None = None  # None = not set; 0 = one file
+    file_format: str | None = None
+    columns: list[ExportColumnSetting] = []
 
 
 class ExportOrderRequest(BaseModel):
@@ -193,6 +218,13 @@ class ExportOrderRequest(BaseModel):
     # product_code/product_name/order_qty (enforced client-side; the
     # server just drops any column key it doesn't recognize).
     columns: list[str] | None = None
+
+    @field_validator("columns", mode="before")
+    @classmethod
+    def _drop_null_columns(cls, value):
+        # An older client sends null for a column it has no key for (e.g.
+        # Supplier Code/Name in Stock Client 0.1.79); drop it, don't 422.
+        return [c for c in value if c] if isinstance(value, list) else value
     file_format: str = "xls"  # 'xlsx' | 'xls' | 'csv' -- owner default (2026-10-22): 'xls'
     order_no: str | None = None  # current order header's order_id, for the standard filename
     # Explicit set of product codes the operator curated in the By Supplier
@@ -298,6 +330,13 @@ class ExportPendingOrderRequest(BaseModel):
     # never an assignment step (see order_export.export_pending_order).
     split_size: int = 0
     columns: list[str] | None = None
+
+    @field_validator("columns", mode="before")
+    @classmethod
+    def _drop_null_columns(cls, value):
+        # An older client sends null for a column it has no key for (e.g.
+        # Supplier Code/Name in Stock Client 0.1.79); drop it, don't 422.
+        return [c for c in value if c] if isinstance(value, list) else value
     file_format: str = "xls"  # owner default (2026-10-22): 'xls'
     order_no: str | None = None
     images: bool = False  # see ExportOrderRequest.images

@@ -4,13 +4,11 @@
 // legacySaveSupplierPortal(…, session) -> direct service imports with
 // session dropped.
 //
-// This app has no `webviewTag` and keeps `sandbox: true` as a hard security
-// floor (see electron/security/windowDefaults.cjs: "NexTech MediQ Workspace
-// has no webview") — loosening that is a deliberate project-level decision,
-// not something to change while porting a screen. `window.nexoraDesktop?.web`
-// is therefore always undefined here, so `desk` is null and this component
-// renders its own existing "works in the desktop app" fallback — the exact
-// same graceful-degradation branch the source file already had, unchanged.
+// The window enables `webviewTag` for this panel only (electron/main/index.cjs +
+// electron/main/webPanel.cjs, which strips every webview's preload/Node and
+// forces sandbox + http(s)); the host window itself stays sandboxed. Outside
+// the desktop app `window.nexoraDesktop.web` is undefined and the panel shows
+// its "works in the desktop app" fallback.
 import { Fragment, forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   legacySupplierPortal,

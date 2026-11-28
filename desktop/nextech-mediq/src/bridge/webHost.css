@@ -69,3 +69,50 @@
     font-size: 15px;
   }
 }
+
+/* Native controls on hosted web screens follow the active theme instead of
+   the browser/Bootstrap defaults. :where() keeps specificity at zero so each
+   screen's own stylesheet still wins where it sets the same property. */
+.ntm-web-host :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']), textarea, select) {
+  background-color: var(--ntm-table-bg);
+  color: var(--ntm-text-primary);
+  border: 1px solid var(--ntm-border);
+  border-radius: 6px;
+}
+
+.ntm-web-host :where(input, textarea)::placeholder {
+  color: var(--ntm-text-muted);
+  opacity: 1;
+}
+
+.ntm-web-host :where(input:focus, textarea:focus, select:focus) {
+  outline: 2px solid var(--ntm-accent);
+  outline-offset: 1px;
+}
+
+.ntm-web-host input[type='file']::file-selector-button {
+  margin-right: 8px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ntm-border);
+  background: var(--ntm-elevated);
+  color: var(--ntm-text-primary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ntm-web-host :where(button:not([class])) {
+  background: var(--ntm-elevated);
+  color: var(--ntm-text-primary);
+  border: 1px solid var(--ntm-border);
+  border-radius: 6px;
+}
+
+.ntm-web-host :where(.btn) {
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.ntm-web-host :where(.card) {
+  border-radius: 10px;
+}

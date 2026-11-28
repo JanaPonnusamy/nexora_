@@ -5,8 +5,11 @@
 // Node access, sandboxed by default (quick-stock-client's tighter posture,
 // not supplier-stock-client's sandbox:false — NexTech MediQ Workspace has no webview
 // requirement yet, so there is no reason to loosen this).
-function secureWebPreferences(preloadPath) {
+function secureWebPreferences(preloadPath, { webviewTag = false } = {}) {
   return {
+    // <webview> only for the supplier-portal panel (electron/main/webPanel.cjs
+    // strips its preload/Node and forces sandbox + http(s) on every attach).
+    webviewTag,
     preload: preloadPath,
     contextIsolation: true,
     nodeIntegration: false,

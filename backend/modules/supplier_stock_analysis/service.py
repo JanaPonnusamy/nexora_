@@ -86,6 +86,11 @@ def list_stock(tenant_id, supplier_code, store_id=None, search="", only_availabl
 
 
 @_tenant_scoped
+def enquiry_supplier_stock(tenant_id, terms, limit=60):
+    return repository.enquiry_supplier_stock(tenant_id, terms, limit)
+
+
+@_tenant_scoped
 def warehouse_stock_counts(tenant_id, store_id):
     return repository.warehouse_stock_counts(tenant_id, store_id)
 

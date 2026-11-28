@@ -170,6 +170,19 @@ function registerIpcHandlers() {
     return shell.openPath(absolutePath);
   });
 
+  // A new order is ready: restore, raise and flash the window.
+  ipcMain.handle(IPC_CHANNELS.WINDOW_ATTENTION, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.setAlwaysOnTop(true);
+    win.focus();
+    win.setAlwaysOnTop(false);
+    win.flashFrame(true);
+    win.once('focus', () => win.flashFrame(false));
+  });
+
   // Native "choose a folder" dialog, seeded at the operator's current
   // default so changing the export destination is a couple of clicks.
   ipcMain.handle(IPC_CHANNELS.EXPORT_CHOOSE_FOLDER, async (event, { defaultPath }) => {

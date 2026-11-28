@@ -1,0 +1,52 @@
+/* Per-theme AI artwork (OpenAI gpt-image-2, 2026-11-28). Each theme gets its own
+   hero, dashboard banner and empty-state illustration in the theme's palette;
+   components read the --ntm-art-* variables so a theme switch re-skins live. */
+:root,
+:root[data-theme='midnight-glass'] {
+  --ntm-art-hero: url('../assets/ai/themes/hero-midnight-glass.webp');
+  --ntm-art-banner: url('../assets/ai/themes/banner-midnight-glass.webp');
+  --ntm-art-empty: url('../assets/ai/themes/empty-midnight-glass.webp');
+}
+:root[data-theme='arctic-glass'] {
+  --ntm-art-hero: url('../assets/ai/themes/hero-arctic-glass.webp');
+  --ntm-art-banner: url('../assets/ai/themes/banner-arctic-glass.webp');
+  --ntm-art-empty: url('../assets/ai/themes/empty-arctic-glass.webp');
+}
+:root[data-theme='ocean-blue'] {
+  --ntm-art-hero: url('../assets/ai/themes/hero-ocean-blue.webp');
+  --ntm-art-banner: url('../assets/ai/themes/banner-ocean-blue.webp');
+  --ntm-art-empty: url('../assets/ai/themes/empty-ocean-blue.webp');
+}
+:root[data-theme='graphite-pro'] {
+  --ntm-art-hero: url('../assets/ai/themes/hero-graphite-pro.webp');
+  --ntm-art-banner: url('../assets/ai/themes/banner-graphite-pro.webp');
+  --ntm-art-empty: url('../assets/ai/themes/empty-graphite-pro.webp');
+}
+:root[data-theme='aurora-light'] {
+  --ntm-art-hero: url('../assets/ai/themes/hero-aurora-light.webp');
+  --ntm-art-banner: url('../assets/ai/themes/banner-aurora-light.webp');
+  --ntm-art-empty: url('../assets/ai/themes/empty-aurora-light.webp');
+}
+
+/* Light themes: the banner artwork is pale, so the greeting flips to dark ink
+   over a light wash instead of light text over a dark one. */
+:root[data-theme='arctic-glass'] .ntm-dashboard__banner,
+:root[data-theme='aurora-light'] .ntm-dashboard__banner {
+  background-color: #eef3fb;
+  border-color: rgba(37, 99, 235, 0.22);
+  box-shadow: 0 10px 26px rgba(30, 58, 110, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+:root[data-theme='arctic-glass'] .ntm-dashboard__banner::before,
+:root[data-theme='aurora-light'] .ntm-dashboard__banner::before {
+  background: linear-gradient(90deg, rgba(244, 247, 251, 0.94) 0%, rgba(244, 247, 251, 0.66) 40%, transparent 75%);
+}
+:root[data-theme='arctic-glass'] .ntm-dashboard__hello,
+:root[data-theme='aurora-light'] .ntm-dashboard__hello { color: #10243a; }
+:root[data-theme='arctic-glass'] .ntm-dashboard__sub,
+:root[data-theme='aurora-light'] .ntm-dashboard__sub { color: #41566c; }
+:root[data-theme='arctic-glass'] .ntm-dashboard__ai,
+:root[data-theme='aurora-light'] .ntm-dashboard__ai {
+  color: #0e5f78;
+  background: rgba(14, 116, 144, 0.12);
+  border-color: rgba(14, 116, 144, 0.35);
+}

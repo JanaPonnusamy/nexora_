@@ -3267,6 +3267,57 @@ def _not_received_rows(cur, store_name, order_id, watermark):
     } for r in rows]
 
 
+def _ordered_vs_received_rows(cur, store_name, order_id, watermark):
+    """Every line of the order with what has been received for it since the
+    order's watermark (same GRN-since rule as _received_not_ordered_since):
+    total received qty and the latest GRN number / time. status: not_received
+    (nothing yet), low (less than ordered), same, extra (more than ordered)."""
+    table = _order_table(cur, store_name, order_id)
+    since = (
+        "pt.StoreName = b.StoreName AND pt.ProductCode = b.ProductCode AND pt.InvoiceSeries = 'IV' "
+        "AND (CASE WHEN pt.TransactionTime IS NOT NULL THEN pt.TransactionTime "
+        "          ELSE CAST(pt.grndate AS date) END) >= "
+        "    (CASE WHEN pt.TransactionTime IS NOT NULL THEN CAST(? AS datetime) "
+        "          ELSE CAST(CAST(? AS date) AS datetime) END)"
+    )
+    rows = cur.execute(
+        "SELECT b.ProductCode, b.ProductName, b.OrQty, b.WantedDate, b.ProductTypeName, "
+        "b.Orsupplier, b.MRP, b.TotalStock, b.SLSQty, b.Remarks, g.recv, g.grns, l.Grnnumber, l.t "
+        f"FROM {table} b "
+        f"OUTER APPLY (SELECT SUM(pt.stockreceived) AS recv, COUNT(DISTINCT pt.Grnnumber) AS grns "
+        f"             FROM PurchaseTrans pt WHERE {since}) g "
+        f"OUTER APPLY (SELECT TOP 1 pt.Grnnumber, COALESCE(pt.TransactionTime, pt.grndate) AS t "
+        f"             FROM PurchaseTrans pt WHERE {since} "
+        "              ORDER BY COALESCE(pt.TransactionTime, pt.grndate) DESC, pt.Grnnumber DESC) l "
+        "WHERE b.StoreName = ? AND b.OrderId = ? AND b.OrQty IS NOT NULL AND b.OrQty > 0 "
+        "ORDER BY b.ProductName",
+        watermark, watermark, watermark, watermark, store_name, order_id,
+    ).fetchall()
+    out = []
+    for r in rows:
+        ordered = float(r[2] or 0)
+        recv = float(r[10] or 0)
+        status = "not_received" if recv <= 0 else "low" if recv < ordered else "same" if recv == ordered else "extra"
+        out.append({
+            "product_code": int(r[0]) if r[0] is not None else None,
+            "product_name": r[1],
+            "ordered_qty": ordered,
+            "order_date": r[3].isoformat() if r[3] else None,
+            "product_type": "Non Pharma" if (r[4] or "").strip().lower() == "non pharma" else "Pharma",
+            "supplier_name": (r[5] or "").strip() or None,
+            "mrp": float(r[6]) if r[6] is not None else None,
+            "stock": float(r[7]) if r[7] is not None else None,
+            "sales_90": float(r[8]) if r[8] is not None else None,
+            "remarks": (r[9] or "").strip() or None,
+            "received_qty": recv,
+            "grn_count": int(r[11] or 0),
+            "grn_no": r[12],
+            "grn_time": r[13].isoformat() if r[13] else None,
+            "status": status,
+        })
+    return out
+
+
 def _received_not_ordered_since(cur, store_name, watermark, product_type="pharma"):
     """received_not_ordered()'s GRN-since-watermark query, adapted to an
     explicit watermark instead of _previous_active_day's active-day start
@@ -3352,11 +3403,12 @@ def order_gap_review(store_name, order_id=None, product_type="pharma"):
             pending = _list_pending_order_items(cur, store_name)
             return {
                 "store_name": store_name, "order_id": None, "order_date": None,
-                "not_received": [], "received_not_ordered": [], "pending_items": pending,
+                "not_received": [], "ordered_lines": [], "received_not_ordered": [], "pending_items": pending,
                 "review": review,
             }
         watermark = _order_watermark(cur, store_name, order_id)
         not_received = _not_received_rows(cur, store_name, order_id, watermark) if watermark else []
+        ordered_lines = _ordered_vs_received_rows(cur, store_name, order_id, watermark) if watermark else []
         received_not_ordered_rows = _received_not_ordered_since(cur, store_name, watermark, product_type) if watermark else []
         pending = _list_pending_order_items(cur, store_name)
     return {
@@ -3364,6 +3416,7 @@ def order_gap_review(store_name, order_id=None, product_type="pharma"):
         "order_id": order_id,
         "order_date": watermark.isoformat() if watermark else None,
         "not_received": not_received,
+        "ordered_lines": ordered_lines,
         "received_not_ordered": received_not_ordered_rows,
         "pending_items": pending,
         "review": review,

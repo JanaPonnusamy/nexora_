@@ -82,6 +82,20 @@ def supplier_addresses(store_id, supplier_code):
         found = split_addresses(master) or split_addresses(override)
         if found:
             return found
+    # The same supplier is one party across the tenant's stores: a mail id
+    # saved for it on ANY store (Mail Import override) serves all of them,
+    # e.g. WMM 292's address is saved on SHP but SMA/SMF/SMG place the orders.
+    with pyodbc.connect(database.platform_connection_string(), timeout=15) as conn:
+        for (override,) in conn.cursor().execute(
+            "SELECT m.mail_from FROM dbo.supplier_mail_import_settings m "
+            "WHERE m.tenant_id = (SELECT tenant_id FROM dbo.stores WHERE store_id = ?) "
+            f"AND m.supplier_code IN ({', '.join('?' * len(codes))}) AND ISNULL(m.mail_from, '') <> '' "
+            "ORDER BY m.updated_at DESC",
+            store_id, *codes,
+        ).fetchall():
+            found = split_addresses(override)
+            if found:
+                return found
     return []
 
 
@@ -201,3 +215,36 @@ def send_order_mail(store_name, supplier_code, supplier_name, content, filename,
     except Exception as ex:
         logger.exception("order mail failed for %s/%s", store_name, supplier_code)
         return {"status": "FAILED", "to": [], "files": 0, "message": f"Order mail failed: {ex}"}
+
+
+def send_test(store_name, actor=None):
+    """SMTP self-test: mail one line to the tenant mailbox ITSELF (never a
+    supplier) and report exactly where it fails. Returns {ok, to, message}."""
+    try:
+        tenant_id, _store_id, _label = _store_info(store_name)
+        if not tenant_id:
+            return {"ok": False, "to": "", "message": "Store is not set up on the platform."}
+        config = mail_repository.get_config(tenant_id, with_password=True) or {}
+        if not config.get("imap_host") or not config.get("username") or not config.get("password"):
+            return {"ok": False, "to": "", "message": "Tenant mailbox is not set up (Supplier Mail Import settings)."}
+        host, port = smtp_endpoint(config["imap_host"])
+        msg = EmailMessage()
+        msg["Subject"] = f"Order mail test - {store_name} - {datetime.datetime.now():%d-%m-%Y %I:%M %p}"
+        msg["From"] = config["username"]
+        msg["To"] = config["username"]
+        msg.set_content(f"SMTP self-test for supplier order mail (store {store_name}, by {actor or '-'}). No action needed.")
+        context = ssl.create_default_context()
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT_SECONDS, context=context) as smtp:
+                smtp.login(config["username"], config["password"])
+                smtp.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT_SECONDS) as smtp:
+                smtp.starttls(context=context)
+                smtp.login(config["username"], config["password"])
+                smtp.send_message(msg)
+        return {"ok": True, "to": config["username"], "message": f"Test mail sent through {host}:{port}."}
+    except smtplib.SMTPAuthenticationError as ex:
+        return {"ok": False, "to": "", "message": f"SMTP sign-in rejected: {ex.smtp_code} {ex.smtp_error!r}"[:400]}
+    except Exception as ex:  # noqa: BLE001 - the point is to show the cause
+        return {"ok": False, "to": "", "message": f"{type(ex).__name__}: {ex}"[:400]}

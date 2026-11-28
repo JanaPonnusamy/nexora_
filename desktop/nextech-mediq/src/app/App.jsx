@@ -6,12 +6,20 @@ import { RequireAuth } from './RequireAuth.jsx';
 import { AppShell } from '../layouts/AppShell.jsx';
 import { DashboardPage } from '../modules/dashboard/DashboardPage.jsx';
 import { SettingsPage } from '../modules/settings/SettingsPage.jsx';
-import { HelpPage } from '../help/HelpPage.jsx';
+import { CustomerEnquiryPage } from '../modules/customer-enquiry/CustomerEnquiryPage.jsx';
 import { StockEnquiryPage } from '../modules/stock-enquiry/StockEnquiryPage.jsx';
 import { NonMovingStockPage } from '../modules/non-moving-stock/NonMovingStockPage.jsx';
 import { LabelExportPage } from '../modules/label-export/LabelExportPage.jsx';
 import { LegacyOrderPage } from '../modules/legacy-order/LegacyOrderPage.jsx';
+import { ExportSettingsPage } from '../modules/legacy-order/ExportSettingsPage.jsx';
+import { MonthlySalesPage } from '../modules/monthly-sales/MonthlySalesPage.jsx';
+import { SupplierOverviewPage } from '../modules/monthly-sales/SupplierOverviewPage.jsx';
+import { SupplierStockSalesPage } from '../modules/monthly-sales/SupplierStockSalesPage.jsx';
+import { StoreReportsPage } from '../modules/monthly-sales/StoreReportsPage.jsx';
+import { DailySalesSummaryPage } from '../modules/monthly-sales/DailySalesSummaryPage.jsx';
 import { RateAnalysisPage } from '../modules/rate-analysis/RateAnalysisPage.jsx';
+import { HelpPage } from '../help/HelpPage.jsx';
+import { HoFederationPage } from '../modules/ho-federation/HoFederationPage.jsx';
 import { AiIntelligencePage } from '../modules/ai-intelligence/AiIntelligencePage.jsx';
 import { SupplierStockPage } from '../modules/supplier-stock/SupplierStockPage.jsx';
 import { SupplierStockList } from '../modules/supplier-stock/SupplierStockList.jsx';
@@ -19,10 +27,16 @@ import { ProcurementWorkspacePage } from '../modules/procurement-workspace/Procu
 import { WorkspaceModulePage } from '../modules/workspace/WorkspaceModulePage.jsx';
 import { WebModuleHost } from '../bridge/WebModuleHost.jsx';
 import MaintenanceScreen from '../components/MaintenanceScreen.jsx';
+import { MyWhatsAppPage } from '../modules/procurement-workspace/MyWhatsAppPage.jsx';
 import { resolveApiBaseUrl } from '../services/settingsStore.js';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap-icons/font/bootstrap-icons.css';
+// The web app's design system (.ds-* stat cards, KPI bars, filter bars...) styles the
+// hosted web screens; it loads first so MediQ's own tokens and shell rules win ties.
+import '@web/design-system/styles.css';
 import '../themes/tokens.css';
+import '../themes/themeArt.css';
+import '../ui/modernGrid.css';
 import '../layouts/shell.css';
 import '../layouts/readability.css';
 import '../help/help.css';
@@ -52,6 +66,7 @@ export function App() {
                 <Route index element={<Navigate to="/dashboard" replace />} />
                 <Route path="dashboard" element={<DashboardPage />} />
                 <Route path="stock-enquiry" element={<StockEnquiryPage />} />
+                <Route path="customer-enquiry" element={<CustomerEnquiryPage />} />
                 <Route path="settings" element={<SettingsPage />} />
                 <Route path="help" element={<HelpPage />} />
                 <Route path="inventory/network-stock" element={workspace('network-stock')} />
@@ -67,6 +82,11 @@ export function App() {
                 <Route path="supplier-stock" element={<SupplierStockPage />} />
                 <Route path="supplier-stock-list" element={<SupplierStockList />} />
                 <Route path="quick-stock" element={web('quick-stock')} />
+                <Route path="admin-reports/supplier-overview" element={<SupplierOverviewPage />} />
+                <Route path="admin-reports/supplier-stock-sales" element={<SupplierStockSalesPage />} />
+                <Route path="admin-reports/store-reports" element={<StoreReportsPage />} />
+                <Route path="admin-reports/monthly-sales" element={<MonthlySalesPage />} />
+                <Route path="admin-reports/daily-summary" element={<DailySalesSummaryPage />} />
                 <Route path="supplier-intelligence/rate-analysis" element={<RateAnalysisPage />} />
                 <Route path="procurement" element={<ProcurementWorkspacePage />} />
                 <Route path="procurement/purchase" element={web('purchase-workspace')} />
@@ -85,7 +105,8 @@ export function App() {
                 <Route path="legacy-order" element={<LegacyOrderPage />} />
                 <Route path="legacy-order/workspace" element={web('order-entry')} />
                 <Route path="procurement/legacy-order" element={<LegacyOrderPage />} />
-                <Route path="procurement/rules" element={web('procurement-rules')} />
+                <Route path="procurement/export-settings" element={<ExportSettingsPage />} />
+                <Route path="procurement/rules"element={web('procurement-rules')} />
                 <Route path="procurement/received-not-ordered" element={web('received-not-ordered')} />
                 <Route path="sales-reports" element={web('sales-reports')} />
                 <Route path="sales-reports/expiry" element={web('expiry-report')} />
@@ -109,6 +130,7 @@ export function App() {
                 <Route path="sync/order-cache" element={web('order-cache-monitor')} />
                 <Route path="sync/device-control" element={web('device-control')} />
                 <Route path="sync/terminal" element={web('remote-terminal')} />
+                <Route path="sync/all-hos" element={<HoFederationPage />} />
                 <Route path="administration" element={workspace('administration')} />
                 <Route path="administration/permissions" element={web('permissions')} />
                 <Route path="administration/modules" element={web('modules')} />
@@ -121,6 +143,7 @@ export function App() {
                 <Route path="document-extraction/history" element={web('document-history')} />
                 <Route path="tools/pass-gen" element={web('pass-gen')} />
                 <Route path="tools/whatsapp" element={web('whatsapp')} />
+                <Route path="tools/my-whatsapp" element={<MyWhatsAppPage />} />
               </Route>
             </Routes>
           </RequireAuth>
