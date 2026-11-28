@@ -14,6 +14,14 @@ export class ModuleErrorBoundary extends React.Component {
     return { error };
   }
 
+  componentDidUpdate(prevProps) {
+    // Navigating to another screen clears a previous screen's failure; without
+    // this one failed module kept every later route stuck on the same error.
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+
   componentDidCatch(error, info) {
     // eslint-disable-next-line no-console
     console.error('[NexTech MediQ Workspace] module error boundary caught:', error, info);

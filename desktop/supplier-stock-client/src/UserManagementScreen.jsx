@@ -23,14 +23,22 @@ function ScreenHeader({ title, subtitle }) {
   );
 }
 
-const EMPTY_FORM = { username: '', full_name: '', password: '' };
+const EMPTY_FORM = { username: '', full_name: '', password: '', product_type: '', whatsapp: true };
 
 function UserEditDialog({ user, onClose, onSaved, session }) {
   const isNew = !user;
   const [form, setForm] = useState(() => (
-    user ? { username: user.username, full_name: user.full_name, password: '' } : { ...EMPTY_FORM }
+    user ? { username: user.username, full_name: user.full_name, password: '', product_type: '', whatsapp: true } : { ...EMPTY_FORM }
   ));
   const [status, setStatus] = useState({ state: 'idle', message: '' });
+  // Per-user defaults (dbo.user_prefs): the Procurement Pharma / Non-Pharma
+  // filter this user opens on, and whether they use their own WhatsApp.
+  useEffect(() => {
+    if (!user) return;
+    api.userPrefsGet(user.user_id, session)
+      .then((p) => setForm((f) => ({ ...f, product_type: p.default_product_type || '', whatsapp: p.whatsapp_enabled !== false })))
+      .catch(() => {});
+  }, [user, session]);
 
   async function submit(event) {
     event.preventDefault();
@@ -46,10 +54,15 @@ function UserEditDialog({ user, onClose, onSaved, session }) {
     }
     setStatus({ state: 'loading', message: isNew ? 'Creating…' : 'Saving…' });
     try {
+      let userId = user?.user_id;
       if (isNew) {
-        await api.createUser({ username, full_name: fullName, password: form.password }, session);
+        const created = await api.createUser({ username, full_name: fullName, password: form.password }, session);
+        userId = created?.user_id;
       } else {
         await api.updateUser(user.user_id, { username, full_name: fullName }, session);
+      }
+      if (userId) {
+        await api.userPrefsSet(userId, { default_product_type: form.product_type || null, whatsapp_enabled: form.whatsapp }, session);
       }
       onSaved();
     } catch (error) {
@@ -83,6 +96,19 @@ function UserEditDialog({ user, onClose, onSaved, session }) {
             />
           </label>
         )}
+        <label>
+          Default product type (purchase manager)
+          <select value={form.product_type} onChange={(e) => setForm({ ...form, product_type: e.target.value })}>
+            <option value="">All products</option>
+            <option value="Pharma">Pharma</option>
+            <option value="Non Pharma">Non Pharma</option>
+          </select>
+        </label>
+        <p className="hint">Procurement opens on this filter for the user; they can switch it to All or the other type.</p>
+        <label className="poe-checkbox">
+          <input type="checkbox" checked={form.whatsapp} onChange={(e) => setForm({ ...form, whatsapp: e.target.checked })} />
+          {' '}Own WhatsApp: the user links their own number and sends from it while signed in
+        </label>
         {status.state === 'error' && <p className="status error">{status.message}</p>}
         <div className="action-row">
           <button type="submit" className="primary-button" disabled={status.state === 'loading'}>

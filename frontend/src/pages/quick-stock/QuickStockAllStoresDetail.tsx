@@ -44,7 +44,10 @@ function money(v: number | null | undefined) {
 function date(v: string | null | undefined) {
   if (!v) return '—'
   const d = new Date(v)
-  return Number.isNaN(d.getTime()) ? v : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' })
+  if (Number.isNaN(d.getTime())) return v
+  // en-IN renders September as "Sept" (4 chars) -- force a uniform dd-Mon-yy.
+  const mon = d.toLocaleDateString('en-US', { month: 'short' })
+  return `${String(d.getDate()).padStart(2, '0')}-${mon}-${String(d.getFullYear()).slice(-2)}`
 }
 
 interface GrnDrawerState {
@@ -616,7 +619,14 @@ function StoreCoreCellsWithColumn(props: {
           ) : core?.purchases?.length ? (
             <table className="qs-line">
               <thead>
-                <tr><th>Date</th><th>GRN</th><th className="qs-num">Qty</th><th className="qs-num">Free</th><th className="qs-num">PTR</th><th className="qs-num">MRP</th></tr>
+                <tr>
+                  <th>Date</th>
+                  <th className="qs-num" title="Qty + Free">Qty</th>
+                  <th className="qs-num qs-pc--dis">Dis%</th>
+                  <th className="qs-num qs-pc--cost">Cost</th>
+                  <th className="qs-num qs-pc--ptr">PTR</th>
+                  <th className="qs-num qs-pc--mrp">MRP</th>
+                </tr>
               </thead>
               <tbody>
                 {core.purchases.slice(0, 10).map((p, i) => (
@@ -626,11 +636,13 @@ function StoreCoreCellsWithColumn(props: {
                     onClick={(e) => { e.stopPropagation(); if (p.grn_no) onOpenGrn(target, p) }}
                   >
                     <td title={date(p.date)}>{date(p.date)}</td>
-                    <td title={p.grn_no ?? undefined}>{p.grn_no ?? '—'}</td>
-                    <td className="qs-num" title={String(p.qty ?? 0)}>{p.qty ?? 0}</td>
-                    <td className="qs-num" title={String(p.free ?? 0)}>{p.free ?? 0}</td>
-                    <td className="qs-num" title={money(p.ptr)}>{money(p.ptr)}</td>
-                    <td className="qs-num" title={money(p.mrp)}>{money(p.mrp)}</td>
+                    <td className="qs-num" title={`Qty ${p.qty ?? 0} + Free ${p.free ?? 0}${p.grn_no ? ` · GRN ${p.grn_no}` : ''}`}>
+                      {p.qty ?? 0}{p.free ? <span className="qs-pc-free">+{p.free}</span> : null}
+                    </td>
+                    <td className="qs-num qs-pc--dis" title={p.dis == null ? undefined : `${p.dis}%`}>{p.dis == null ? '—' : `${Number(p.dis.toFixed(1))}%`}</td>
+                    <td className="qs-num qs-pc--cost" title={money(p.cost)}>{money(p.cost)}</td>
+                    <td className="qs-num qs-pc--ptr" title={money(p.ptr)}>{money(p.ptr)}</td>
+                    <td className="qs-num qs-pc--mrp" title={money(p.mrp)}>{money(p.mrp)}</td>
                   </tr>
                 ))}
               </tbody>

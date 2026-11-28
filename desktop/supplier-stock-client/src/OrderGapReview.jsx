@@ -12,7 +12,7 @@ import { api } from './api/client.js';
 import { StoreTrendsPanel } from './storeTrends.jsx';
 
 const VIEWS = [
-  { key: 'not_received', label: 'Ordered, not received' },
+  { key: 'not_received', label: 'Ordered vs received' },
   { key: 'received', label: 'Received, not ordered' },
   { key: 'pending', label: 'Pending list' },
 ];
@@ -49,17 +49,44 @@ function fmtMoney(value) {
   return Number.isFinite(n) ? n.toFixed(2) : '—';
 }
 
+const STATUSES = [
+  { key: 'review', label: 'To review' },
+  { key: 'all', label: 'All' },
+  { key: 'extra', label: 'Extra received' },
+  { key: 'low', label: 'Low received' },
+  { key: 'not_received', label: 'Not received' },
+];
+const STATUS_LABEL = { extra: 'Extra received', same: 'Fully received', low: 'Low received', not_received: 'Not received' };
+// Lines still owing stock -- the only ones that can go on the pending list.
+const needsReview = (r) => r.kind === 'not_received' && (r.status === 'not_received' || r.status === 'low');
+
+function fmtGrnTime(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '—';
+  const date = d.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' });
+  // GRN dates without a real entry time come back at midnight: show the date only.
+  if (d.getHours() === 0 && d.getMinutes() === 0) return date;
+  return `${date} ${d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true }).replace(/\b([ap])m\b/gi, (s) => s.toUpperCase())}`;
+}
+
 const typeLabel = (type) => (type == null ? '—' : type === 'Pharma' ? 'Pharma' : 'Non-Pharma');
 
 // The API lists -> one row shape for the shared grid. Pending rows take their
 // type from the not-received line when there is one (the pending table has no
 // type); an unknown type passes every type filter.
 function gapRows(data) {
-  const notReceived = (data?.not_received || []).map((r, i) => ({
+  // Every ordered line with what arrived for it (older backends only send the
+  // never-received lines in `not_received`).
+  const lines = data?.ordered_lines || (data?.not_received || []).map((r) => ({ ...r, received_qty: 0, status: 'not_received' }));
+  const notReceived = lines.map((r, i) => ({
     key: `n-${r.product_code}-${i}`, kind: 'not_received',
     code: r.product_code, name: r.product_name, type: r.product_type || 'Pharma',
     qty: r.ordered_qty, date: r.order_date, supplier: r.supplier_name,
     mrp: r.mrp, stock: r.stock, sales: r.sales_90, remarks: r.remarks,
+    status: r.status || 'not_received', recv: Number(r.received_qty || 0),
+    remaining: Math.max(0, Number(r.ordered_qty || 0) - Number(r.received_qty || 0)),
+    grnNo: r.grn_no, grnTime: r.grn_time, grnCount: r.grn_count || 0,
   }));
   const received = (data?.received_not_ordered || []).map((r, i) => ({
     key: `r-${r.grn_no}-${r.product_code}-${i}`, kind: 'received',
@@ -91,7 +118,7 @@ function AddToPendingControl({ row, storeName, orderId, session, onAdded, flagge
         product_code: row.code,
         product_name: row.name,
         order_id: orderId,
-        qty: row.qty,
+        qty: row.remaining ?? row.qty,
         note: note.trim() || undefined,
       }, session);
       onAdded([added]);
@@ -132,7 +159,9 @@ function GapDetail({ ui, row, store, platformStore, tenantId, session, visibleCo
     return <aside className="pw-detail ogr-detail"><span className="ow-side-hint">Select a product to see its trend, purchase &amp; sales.</span></aside>;
   }
   const tile = (label, value, cls) => <div className={cls}><dt>{label}</dt><dd>{value}</dd></div>;
-  const kindLabel = { not_received: 'Ordered, not received', received: 'Received, not ordered', pending: 'Pending list' }[row.kind];
+  const kindLabel = row.kind === 'not_received'
+    ? STATUS_LABEL[row.status]
+    : { received: 'Received, not ordered', pending: 'Pending list' }[row.kind];
   return (
     <aside className="pw-detail ogr-detail" aria-label="Product details">
       <div className="ow-side-panels pw-detail-panels">
@@ -142,11 +171,14 @@ function GapDetail({ ui, row, store, platformStore, tenantId, session, visibleCo
               <strong title={row.name}>{row.name || `#${row.code}`}</strong>
               <span className="pw-dhead-meta">{[row.code, row.type && typeLabel(row.type), store].filter(Boolean).join(' • ')}</span>
             </div>
-            <span className={`ogr-kind ogr-kind--${row.kind}`}>{kindLabel}</span>
+            <span className={`ogr-kind ogr-kind--${row.kind === 'not_received' ? row.status : row.kind}`}>{kindLabel}</span>
             <dl className="pw-facts pw-facts--tiles">
               {row.kind === 'not_received' && (
                 <>
                   {tile('Ordered', fmtQty(row.qty))}
+                  {tile('Received', fmtQty(row.recv), `ogr-tile--${row.status}`)}
+                  {tile('GRN #', row.grnNo ?? '—')}
+                  {tile('GRN time', fmtGrnTime(row.grnTime))}
                   {tile('Order date', fmtDate(row.date))}
                   {tile('Stock', fmtQty(row.stock), row.stock != null && Number(row.stock) <= 0 ? 'is-zero' : undefined)}
                   {tile('90d sales', fmtQty(row.sales))}
@@ -184,7 +216,7 @@ function GapDetail({ ui, row, store, platformStore, tenantId, session, visibleCo
                 </>
               )}
             </div>
-            {row.kind === 'not_received' && (
+            {needsReview(row) && (
               <div className="ogr-detail-actions">
                 <AddToPendingControl row={row} storeName={store} orderId={orderId} session={session}
                                      onAdded={onAdded} flagged={flagged} />
@@ -233,6 +265,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
   const [view, setView] = useState('not_received');
   const [type, setType] = useState('Pharma');
   const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('review');
   const [selectedKey, setSelectedKey] = useState(null);
   const [checked, setChecked] = useState(() => new Set());
   const gridRef = useRef(null);
@@ -278,7 +311,14 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
     });
   };
 
-  const { notReceived, received, pending } = useMemo(() => gapRows(data), [data]);
+  const { notReceived, received, pending: allPending } = useMemo(() => gapRows(data), [data]);
+  // Lines received in full (same) or over (extra) are never "pending", even if
+  // they were flagged earlier.
+  const doneCodes = useMemo(
+    () => new Set(notReceived.filter((r) => r.status === 'same' || r.status === 'extra').map((r) => Number(r.code))),
+    [notReceived],
+  );
+  const pending = useMemo(() => allPending.filter((p) => !doneCodes.has(Number(p.code))), [allPending, doneCodes]);
   const pendingCodes = useMemo(() => new Set(pending.map((p) => Number(p.code))), [pending]);
   const typeOk = useCallback((r) => type === 'all' || r.type == null || r.type === type, [type]);
   const counts = useMemo(() => ({
@@ -286,13 +326,21 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
     received: received.filter(typeOk).length,
     pending: pending.filter(typeOk).length,
   }), [notReceived, received, pending, typeOk]);
+  const statusCounts = useMemo(() => {
+    const c = { review: 0, all: 0, extra: 0, low: 0, not_received: 0 };
+    notReceived.filter(typeOk).forEach((r) => { c.all += 1; if (needsReview(r)) c.review += 1; if (c[r.status] != null) c[r.status] += 1; });
+    return c;
+  }, [notReceived, typeOk]);
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = view === 'received' ? received : view === 'pending' ? pending : notReceived;
-    return list
+    const rank = (r) => ({ not_received: 0, low: 1, extra: 2, same: 3 }[r.status] ?? 0);
+    const ordered = view === 'not_received' ? [...list].sort((a, b) => rank(a) - rank(b)) : list;
+    return ordered
       .filter(typeOk)
+      .filter((r) => view !== 'not_received' || status === 'all' || (status === 'review' ? needsReview(r) : r.status === status))
       .filter((r) => !q || String(r.name || '').toLowerCase().includes(q) || String(r.code ?? '').includes(q));
-  }, [view, notReceived, received, pending, typeOk, search]);
+  }, [view, notReceived, received, pending, typeOk, search, status]);
 
   // Keep a valid selection: the first visible row when the current one is
   // filtered out (view / type / search change, reload).
@@ -309,7 +357,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
 
   // Tick boxes: not-received lines not yet on the pending list, or pending
   // rows (to clear). Received-not-ordered has nothing to act on.
-  const checkable = useCallback((r) => (r.kind === 'pending' || (r.kind === 'not_received' && !pendingCodes.has(Number(r.code)))), [pendingCodes]);
+  const checkable = useCallback((r) => (r.kind === 'pending' || (needsReview(r) && !pendingCodes.has(Number(r.code)))), [pendingCodes]);
   const checkableRows = useMemo(() => rows.filter(checkable), [rows, checkable]);
   const checkedRows = checkableRows.filter((r) => checked.has(r.key));
   const allChecked = checkableRows.length > 0 && checkedRows.length === checkableRows.length;
@@ -328,7 +376,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
     try {
       const res = await api.legacyAddPendingItems(store, {
         order_id: data?.order_id,
-        items: checkedRows.map((r) => ({ product_code: r.code, product_name: r.name, qty: r.qty })),
+        items: checkedRows.map((r) => ({ product_code: r.code, product_name: r.name, qty: r.remaining ?? r.qty })),
       }, session);
       setPending(res.pending_items || []);
       setNotice(`${res.added} product${res.added === 1 ? '' : 's'} added to the pending list${res.updated ? `, ${res.updated} refreshed` : ''}.`);
@@ -347,7 +395,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
     setError('');
     setNotice('');
     try {
-      const status = await api.legacyCompleteGapReview(store, { order_id: data?.order_id, not_received: notReceived.length }, session);
+      const status = await api.legacyCompleteGapReview(store, { order_id: data?.order_id, not_received: notReceived.filter(needsReview).length }, session);
       setData((prev) => (prev ? { ...prev, review: status } : prev));
       setNotice('Review done -- Purchase Entry Complete can now process the next order.');
     } catch (err) {
@@ -374,15 +422,65 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
     }
   };
 
+  // Procurement-style review of "Ordered, not received": Enter / ↑ / ↓ keep the
+  // row in the pending list (and move on); Esc removes it from the pending
+  // list. A row Esc'd stays removed until Enter is pressed on it again.
+  const keepPending = async (r) => {
+    if (!r || !needsReview(r) || pendingCodes.has(Number(r.code))) return;
+    try {
+      const res = await api.legacyAddPendingItems(store, {
+        order_id: data?.order_id,
+        items: [{ product_code: r.code, product_name: r.name, qty: r.remaining ?? r.qty }],
+      }, session);
+      const fresh = res.pending_items || [];
+      setData((prev) => {
+        if (!prev) return prev;
+        const ids = new Set(fresh.map((p) => p.id));
+        return { ...prev, pending_items: [...fresh, ...(prev.pending_items || []).filter((p) => !ids.has(p.id))] };
+      });
+    } catch (err) {
+      setError(err.message || 'Could not update the pending list.');
+    }
+  };
+  const dropPending = async (r) => {
+    if (!r || r.kind !== 'not_received') return;
+    const hit = (data?.pending_items || []).filter((p) => Number(p.product_code) === Number(r.code)).map((p) => p.id);
+    if (!hit.length) return;
+    try {
+      await api.legacyClearPendingItems(store, hit, session);
+      const gone = new Set(hit);
+      setData((prev) => (prev ? { ...prev, pending_items: (prev.pending_items || []).filter((p) => !gone.has(p.id)) } : prev));
+    } catch (err) {
+      setError(err.message || 'Could not clear the pending list.');
+    }
+  };
+  const [removed, setRemoved] = useState(() => new Set());
+  useEffect(() => { setRemoved(new Set()); }, [store, data?.order_id]);
+  const markRemoved = (key, on) => setRemoved((cur) => {
+    const next = new Set(cur);
+    if (on) next.add(key); else next.delete(key);
+    return next;
+  });
+
   const onGridKey = (e) => {
     if (e.key === ' ' && selected && checkable(selected)) {
       e.preventDefault();
       toggle(selected.key);
       return;
     }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const review = view === 'not_received' && selected;
+    if (e.key === 'Escape' && review && needsReview(selected)) {
+      e.preventDefault();
+      markRemoved(selected.key, true);
+      dropPending(selected);
+      return;
+    }
+    const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : e.key === 'Enter' ? 1 : 0;
+    if (!step || (e.key === 'Enter' && !review)) return;
     e.preventDefault();
-    const next = rows[Math.min(rows.length - 1, Math.max(0, selIndex + (e.key === 'ArrowDown' ? 1 : -1)))];
+    if (review && !removed.has(selected.key)) keepPending(selected);
+    else if (review && e.key === 'Enter') markRemoved(selected.key, false), keepPending(selected);
+    const next = rows[Math.min(rows.length - 1, Math.max(0, selIndex + step))];
     if (next) setSelectedKey(next.key);
   };
   useEffect(() => {
@@ -392,7 +490,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
   const platformStore = platformStores.find((s) => String(s.store_code || '').toUpperCase() === String(store).toUpperCase()) || null;
   const tenantId = platformStore?.tenant_id || session?.user?.tenant_id || '';
   const hasChecks = view !== 'received';
-  const cols = view === 'received' ? 9 : view === 'pending' ? 8 : 9;
+  const cols = view === 'received' ? 9 : view === 'pending' ? 8 : 12;
 
   return (
     <section className="screen-panel poe-screen ogr-screen">
@@ -419,7 +517,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
           {review.done ? (
             <span>✓ Order <b>#{review.order_id}</b> reviewed{review.reviewed_by ? ` by ${review.reviewed_by}` : ''} · {fmtStamp(review.reviewed_at)}</span>
           ) : (
-            <span>Tick the products still expected under “Ordered, not received”, <b>Mark pending</b>, then <b>Review done</b>.</span>
+            <span>Tick the products still expected under “Ordered vs received” (<b>Low</b> / <b>Not received</b>), <b>Mark pending</b>, then <b>Review done</b>.</span>
           )}
           <span className="ogr-review-actions">
             {review.done ? (
@@ -452,6 +550,16 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
             </button>
           ))}
         </span>
+        {view === 'not_received' && (
+          <span className="pw-seg ogr-status" role="radiogroup" aria-label="Received status">
+            {STATUSES.map((s) => (
+              <button key={s.key} type="button" role="radio" aria-checked={status === s.key}
+                      className={`ogr-st ogr-st--${s.key}${status === s.key ? ' active' : ''}`} onClick={() => setStatus(s.key)}>
+                {s.key !== 'all' && s.key !== 'review' && <i className="ogr-dot" />}{s.label}<span className="pw-seg-count">{statusCounts[s.key]}</span>
+              </button>
+            ))}
+          </span>
+        )}
         <input className="ogr-search" type="search" placeholder="Search product…" value={search}
                onChange={(e) => setSearch(e.target.value)} aria-label="Search product" />
         {view === 'not_received' && (
@@ -492,19 +600,21 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
                 )}
                 <th className="trp-left">Product</th><th className="trp-left">Type</th>
                 {view === 'received' && (<><th>Qty</th><th>Free</th><th>GRN#</th><th>GRN date</th><th className="trp-left">Supplier</th><th>PTR</th><th>MRP</th></>)}
-                {view === 'not_received' && (<><th>Ordered</th><th>Order date</th><th>Stock</th><th>90d sales</th><th className="trp-left">Order supplier</th><th>MRP</th></>)}
+                {view === 'not_received' && (<><th>Ordered</th><th>Order date</th><th>Stock</th><th>90d sales</th><th className="trp-left">Order supplier</th><th>MRP</th><th className="ogr-rcol">Received</th><th className="ogr-rcol">GRN #</th><th className="ogr-rcol">GRN time</th></>)}
                 {view === 'pending' && (<><th>Pending qty</th><th>Order</th><th>Flagged</th><th className="trp-left">By</th><th className="trp-left">Note</th></>)}
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => {
-                const onList = r.kind === 'not_received' && pendingCodes.has(Number(r.code));
+                const onList = needsReview(r) && pendingCodes.has(Number(r.code));
                 return (
-                  <tr key={r.key} className={r.key === selectedKey ? 'is-sel' : undefined} onClick={() => setSelectedKey(r.key)}>
+                  <tr key={r.key} className={[r.key === selectedKey ? 'is-sel' : '', removed.has(r.key) ? 'is-removed' : '', r.kind === 'not_received' ? `ogr-row--${r.status}` : ''].filter(Boolean).join(' ') || undefined} onClick={() => setSelectedKey(r.key)}>
                     {hasChecks && (
                       <td className="ogr-check" onClick={(e) => e.stopPropagation()}>
-                        {onList
-                          ? <span className="ogr-star" title="Already in the pending list">★</span>
+                        {removed.has(r.key) && !onList
+                          ? <span className="ogr-x" title="Removed from the pending list">✕</span>
+                          : onList
+                          ? <span className="ogr-star" title="In the pending list">★</span>
                           : <input type="checkbox" aria-label="Tick" checked={checked.has(r.key)} onChange={() => toggle(r.key)} />}
                       </td>
                     )}
@@ -529,6 +639,9 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
                         <td>{fmtQty(r.sales)}</td>
                         <td className="trp-left ogr-ellipsis" title={r.supplier || ''}>{r.supplier || '—'}</td>
                         <td>{fmtMoney(r.mrp)}</td>
+                        <td className={`ogr-rcol ogr-recv ogr-recv--${r.status}`} title={STATUS_LABEL[r.status]}>{fmtQty(r.recv)}</td>
+                        <td className="ogr-rcol">{r.grnNo ?? '—'}{r.grnCount > 1 ? <small className="ogr-more"> +{r.grnCount - 1}</small> : null}</td>
+                        <td className="ogr-rcol">{fmtGrnTime(r.grnTime)}</td>
                       </>
                     )}
                     {r.kind === 'pending' && (
@@ -547,9 +660,9 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
                 <tr>
                   <td colSpan={cols} className="poe-muted ogr-empty">
                     {loading ? 'Loading…'
-                      : view === 'pending' ? 'The pending list is empty. Tick products under “Ordered, not received” and Mark pending.'
+                      : view === 'pending' ? 'The pending list is empty. Tick products under “Ordered vs received” and Mark pending.'
                         : !data?.order_id ? 'No previous order to compare against.'
-                          : view === 'received' ? 'Nothing received off-order.' : 'Nothing outstanding.'}
+                          : view === 'received' ? 'Nothing received off-order.' : 'No lines match this filter.'}
                   </td>
                 </tr>
               )}
@@ -563,7 +676,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
       </div>
       <div className="ogr-foot poe-muted">
         {rows.length} line{rows.length === 1 ? '' : 's'}{type !== 'all' ? ` · ${typeLabel(type)}` : ''}
-        {hasChecks && checkedRows.length ? ` · ${checkedRows.length} ticked` : ''} · ↑/↓ move · Space tick
+        {hasChecks && checkedRows.length ? ` · ${checkedRows.length} ticked` : ''} · {view === 'not_received' ? 'Enter / ↑ / ↓ keep in pending · Esc remove from pending · Space tick' : '↑/↓ move · Space tick'}
       </div>
     </section>
   );

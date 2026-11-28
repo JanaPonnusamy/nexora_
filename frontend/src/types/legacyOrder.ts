@@ -518,7 +518,7 @@ export interface OrderEntryAutomation {
   updated_by: string | null
 }
 
-export type MessageType = 'ORDER_GENERATED' | 'STOCK_LIST' | 'TIME_LIST' | 'STOCK_READY' | 'ENTRY_READY'
+export type MessageType = 'ORDER_GENERATED' | 'STOCK_LIST' | 'TIME_LIST' | 'STOCK_READY' | 'ENTRY_READY' | 'DAILY_SUMMARY'
 
 export interface MessageTarget {
   name: string

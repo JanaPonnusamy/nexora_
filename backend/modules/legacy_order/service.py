@@ -393,7 +393,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
                          confirmed_order_id=None, confirmed_count=None,
                          confirmed_stale_order=False, engine=None, recency_days=None,
                          compare_today_previous=None, last_bill=None, last_grn=None,
-                         compare_mode=None, trigger="manual", require_today_bill=False):
+                         compare_mode=None, trigger="manual", require_today_bill=False, notify_group=True):
     """recency_days: only products sold in the last N days are ordered (the
     store's Order settings); None = default_recency_days(store_name).
     last_bill/last_grn: the store's last sale bill and last GRN as the
@@ -517,6 +517,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
             )
         plan = list(sync_engine.TABLE_PLAN)
         job_id = _new_job("order", store_name, len(plan) + 4)
+        _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
         threading.Thread(
             target=database.tenant_scoped(store, _run_agent_sync_then_order),
             args=(job_id, store, store_id, plan, min_days, max_days, mode,
@@ -593,6 +594,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
             )
         plan = list(sync_engine.TABLE_PLAN)
         job_id = _new_job("order", store_name, len(plan) + 4)
+        _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
         threading.Thread(
             target=database.tenant_scoped(store, _run_agent_sync_then_order),
             args=(job_id, store, store_id, plan, min_days, max_days, mode,
@@ -609,6 +611,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
 
     plan = list(sync_engine.TABLE_PLAN)
     job_id = _new_job("order", store_name, len(plan) + 3)
+    _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
     threading.Thread(
         target=database.tenant_scoped(store, _run_sync_then_order),
         args=(job_id, store, plan, min_days, max_days, mode, warehouse, recency_days,
@@ -1006,6 +1009,7 @@ def _run_stock_update(job_id, store, source_store):
         inserted, matched = order_process.refresh_warehouse_stock(
             store, source_store["store_name"],
             on_progress=lambda msg: _update(job_id, step=1, message=msg),
+            wait_for_sync=True,
         )
         _update(
             job_id, status="completed", step=2,
@@ -1072,6 +1076,23 @@ def start_stock_update_all(source_store_name=None):
     return {"source_store": source_store_name, "started": started, "skipped": skipped}
 
 
+def _prewarm_qty_check(store_name):
+    from modules.legacy_order import database as _database, repository as _repository
+
+    tenant = _database._active_tenant_id.get()
+
+    def run():
+        token = _database.set_active_tenant(tenant)
+        try:
+            _repository.qty_check_rows(store_name)
+        except Exception:
+            logger.exception("qty-check warm-up failed for %s", store_name)
+        finally:
+            _database.reset_active_tenant(token)
+
+    threading.Thread(target=run, name=f"qty-check-warm-{store_name}", daemon=True).start()
+
+
 def _push_to_mirrors(store_name, job_id=None):
     """A finished order goes to every remote OrderNMC that carries this store
     on the agent's next pull (OrderNMC mirror), instead of after the next
@@ -1085,6 +1106,20 @@ def _push_to_mirrors(store_name, job_id=None):
             _log(job_id, f"Sent to {len(pushed)} remote OrderNMC on its next pull.")
     except Exception:
         logger.exception("could not push %s to the OrderNMC mirror", store_name)
+    # Warm Qty Check now, so the first PM / app that opens it after the order is
+    # built reads a hot result instead of paying the cold PurchaseTrans cost.
+    try:
+        _prewarm_qty_check(store_name)
+    except Exception:
+        logger.exception("could not queue the qty-check warm-up for %s", store_name)
+    # Every completed order: the summary image to the store's linked
+    # WhatsApp group (order_notice.py; best effort, own thread).
+    try:
+        from modules.legacy_order import order_notice
+
+        order_notice.send_async(store_name, job_id)
+    except Exception:
+        logger.exception("could not queue the order summary image for %s", store_name)
 
 
 def _run_order(job_id, store, min_days, max_days, mode, is_warehouse=False,

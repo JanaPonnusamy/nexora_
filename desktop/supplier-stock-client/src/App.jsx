@@ -78,6 +78,7 @@ import {
 } from './OwFormatters.js';
 import { OwDocumentCard } from './OwDocumentCard.jsx';
 import MaintenanceScreen from './MaintenanceScreen.jsx';
+import { useDailySummarySender } from './dailySummarySender.js';
 import { OrderIntelligence } from './OwIntelligencePanel.jsx';
 import {
   owDefaultExportSettings,
@@ -228,6 +229,14 @@ function isSmsPurchaseManagerOnly(session) {
   const roleNames = roles.map((role) => String(role?.role_name || role?.role || '').toLowerCase().replace(/[^a-z]/g, ''));
   if (!roleNames.length) return false;
   return roleNames.every((name) => name.includes('smspurchasemanager'));
+}
+
+// Legacy OrderId is the generation time, yyyyMMddHHmmss.
+function orderIdIsRecent(orderId, minutes) {
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(String(orderId || ''));
+  if (!m) return false;
+  const at = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  return Date.now() - at.getTime() < minutes * 60 * 1000;
 }
 
 // Mirrors backend dependencies.store_scope.is_supplier_analysis_blocked:
@@ -450,6 +459,63 @@ function AppShell() {
     api.listTenants(session).then((rows) => setTenants(asArray(rows).filter((t) => t.is_active))).catch(() => {});
   }, [session]);
 
+  // Order ready (owner request 2026-11-27): a PM's app watches its stores'
+  // current order; a new one brings the window to the front on Procurement >
+  // Qty Check, filtered to the PM's product type. HO also opens the app on
+  // the store PC if it is closed (order_notice.open_store_clients).
+  // The user's saved defaults (User Management): Procurement's Pharma /
+  // Non-Pharma filter opens on default_product_type (changeable on screen).
+  const [userPrefs, setUserPrefs] = useState(null);
+  useEffect(() => {
+    if (!session) { setUserPrefs(null); return; }
+    api.userPrefsMe(session).then(setUserPrefs).catch(() => setUserPrefs(null));
+  }, [session]);
+  const productScope = userPrefs?.default_product_type || null;
+  // Each user's OWN WhatsApp, live only while they are signed in (the
+  // WhatsApp window and its login are per user; sign-out closes it).
+  const waUser = session?.user?.username && userPrefs?.whatsapp_enabled !== false ? session.user.username : '';
+  useEffect(() => { window.nexoraDesktop?.whatsapp?.setUser?.(waUser); }, [waUser]);
+  const [orderAlert, setOrderAlert] = useState(null);
+  const pmStoreCodes = useMemo(() => {
+    if (!session || isSuperAdmin(session) || !canViewPurchaseDetails(session)) return [];
+    const codes = (session.user?.roles || [])
+      .filter((r) => String(r?.role_name || r?.role || '').toLowerCase().includes('purchase'))
+      .map((r) => String(r?.store_code || '').trim().toUpperCase())
+      .filter(Boolean);
+    return [...new Set(codes)].slice(0, 4);
+  }, [session]);
+  useEffect(() => {
+    if (!pmStoreCodes.length) return undefined;
+    let stopped = false;
+    const check = async () => {
+      for (const code of pmStoreCodes) {
+        let header;
+        try { header = await api.legacyOrderHeader(code, session); } catch { continue; }
+        const id = header?.order_id ? String(header.order_id) : '';
+        if (!id || stopped) continue;
+        const key = `nexora.desktop.orderSeen.${code}`;
+        let seen = '';
+        try { seen = localStorage.getItem(key) || ''; } catch { /* storage blocked */ }
+        if (id === seen) continue;
+        try { localStorage.setItem(key, id); } catch { /* storage blocked */ }
+        // First run on this PC: only an order made in the last 30 minutes counts as new.
+        if (!seen && !orderIdIsRecent(id, 30)) continue;
+        setOrderAlert({ store: code, orderId: id, orderNo: header.order_no, nonce: Date.now() });
+        setActiveScreen('procurement_workspace');
+        window.nexoraDesktop?.requestAttention?.();
+        return;
+      }
+    };
+    check();
+    const timer = setInterval(check, 30000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [pmStoreCodes, session]);
+
+  // After 8 PM: the day-summary image goes to the store's group from this PM's WhatsApp.
+  // Owner ruling 2026-11-27: the Pharma PM heads the store -- the Non-Pharma PM works under them -- so the
+  // summary covers ALL products and is sent only by a Pharma-default PM's own WhatsApp.
+  useDailySummarySender({ session, storeCodes: pmStoreCodes, productType: 'all', enabled: Boolean(waUser) && productScope === 'Pharma' });
+
   const sessionStore = session?.user?.roles?.[0] || null;
   const effectiveTenantId = settings.tenantId || session?.user?.tenant_id || '';
   const effectiveStoreId = settings.storeId || sessionStore?.store_id || '';
@@ -598,7 +664,7 @@ function AppShell() {
   }, [sessionToken, settings.apiBaseUrl]);
 
   // Keep this store PM's local copy of the store's order cache current.
-  useOrderCacheSync(session, !isSuperAdmin(session));
+  useOrderCacheSync(session, !isSuperAdmin(session), isSuperAdmin(session));
 
   useEffect(() => {
     const storeName = session?.user?.roles?.[0]?.store_name || settings.storeName;
@@ -889,6 +955,8 @@ function AppShell() {
             settings={runtimeSettings}
             hidden={activeScreen !== 'procurement_workspace'}
             ui={PROCUREMENT_UI}
+            productScope={productScope}
+            orderAlert={orderAlert}
           />
         )}
         {session && activeScreen === 'sync_live' && isSuperAdmin(session) && (

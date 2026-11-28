@@ -812,12 +812,50 @@ def _safe_click(locator: Any) -> None:
         locator.evaluate("el => el.click()", timeout=5000)
 
 
+def _clear_stuck_starting_chat(page: Any, wait_seconds: float = 15) -> bool:
+    """A phone-number send (send?phone=) opens WhatsApp's "Starting chat"
+    spinner dialog. When it never resolves (2026-11-28: warm-up self-message,
+    page "logged in" with the chat list behind a grey overlay) every later
+    group send and status check hangs behind it. Wait briefly for it to go;
+    if it doesn't, Cancel it and reload the page. True when one was cleared."""
+    def showing():
+        try:
+            return page.locator("xpath=//div[@role='dialog'][.//*[contains(normalize-space(.), 'Starting chat')]]").count() > 0
+        except Exception:
+            return False
+
+    if not showing():
+        return False
+    end = time.time() + wait_seconds
+    while showing() and time.time() < end:
+        time.sleep(1)
+    if not showing():
+        return False
+    for sel in ("xpath=//div[@role='dialog']//button[normalize-space()='Cancel']",
+                "xpath=//div[@role='dialog']//*[@role='button'][normalize-space()='Cancel']"):
+        try:
+            loc = page.locator(sel)
+            if loc.count() > 0:
+                _safe_click(loc.first)
+                break
+        except Exception:
+            continue
+    _warmup_log("Cleared a stuck 'Starting chat' dialog -- reloading WhatsApp Web")
+    try:
+        page.goto("https://web.whatsapp.com/", timeout=60000)
+    except Exception:
+        pass
+    _wait_for_state(page, _LOADING_STUCK_SECONDS)
+    return True
+
+
 def _dismiss_startup_dialogs(page: Any) -> None:
     """Close any WhatsApp Web startup modal (e.g. "What's new on WhatsApp Web")
     that overlays the chat list. Left open, it prevents the search box's
     contenteditable from mounting, so every _open_target_chat search fails with
     "None of the selectors matched". Best-effort and idempotent: a couple of
     passes (the app can chain more than one dialog), Escape as a final nudge."""
+    _clear_stuck_starting_chat(page)
     for _ in range(3):
         try:
             if page.locator("xpath=//div[@role='dialog']").count() == 0:

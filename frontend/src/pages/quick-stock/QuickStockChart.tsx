@@ -58,7 +58,8 @@ export function QuickStockChart({ movement }: { movement: QuickStockMovementRow[
   const barGap = rawBarGap
   const innerW = barW * SERIES.length + barGap * (SERIES.length - 1)
 
-  const labelBand = Math.max(plotH * 0.14, 16)
+  // Headroom above the tallest bar for up to three label tiers.
+  const labelBand = Math.min(plotH * 0.3, 32)
   const barAreaH = plotH - labelBand
   const barTopLimit = padT + labelBand
 
@@ -110,9 +111,6 @@ export function QuickStockChart({ movement }: { movement: QuickStockMovementRow[
                       {h > 4 && (
                         <rect x={x + 1} y={top + 1} width={Math.max(1, Math.min(2.5, barW * 0.22))} height={Math.max(0, h - 2)} rx={1.5} fill="rgba(255,255,255,0.38)" />
                       )}
-                      {value > 0 && (
-                        <text x={cx} y={labelY} textAnchor="middle" className={`qs-trend2__barval qs-trend2__barval--${s.key}`}>{exactQty(value)}</text>
-                      )}
                     </g>
                   )
                 })}
@@ -121,6 +119,25 @@ export function QuickStockChart({ movement }: { movement: QuickStockMovementRow[
                   fill="transparent" rx={6}
                   onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}
                 />
+                {/* Value labels sit at the top of each bar, upright. Each label starts
+                    right above its bar and is nudged up a tier only if it would
+                    touch a neighbour's label, so nothing overlaps. */}
+                {(() => {
+                  const placed: { cx: number; y: number; w: number }[] = []
+                  return SERIES.map((s, j) => {
+                    const value = row[s.key] ?? 0
+                    if (!(value > 0)) return null
+                    const text = exactQty(value)
+                    const w = text.length * 5.4 + 3
+                    const cx = groupX + j * (barW + barGap) + barW / 2
+                    let y = Math.max(padT + 9, baseY - (Math.abs(value) / max) * barAreaH - 3)
+                    while (placed.some((p) => Math.abs(p.cx - cx) < (p.w + w) / 2 && Math.abs(p.y - y) < 10)) y -= 10
+                    placed.push({ cx, y, w })
+                    return (
+                      <text key={s.key} x={cx} y={y} textAnchor="middle" className={`qs-trend2__barval qs-trend2__barval--${s.key}`}>{text}</text>
+                    )
+                  })
+                })()}
                 <text x={groupX + innerW / 2} y={H - 4} textAnchor="middle" className="qs-trend2__month">{row.period ?? ''}</text>
               </g>
             )

@@ -138,6 +138,7 @@ const PW_EXPORT_KEY_MAP = {
   productCode: 'product_code', productName: 'product_name', orderQty: 'order_qty',
   saleUnit: 'sale_unit', mrp: 'mrp', discount: 'discount', category: 'category',
   subLocation: 'sub_location', rack: 'rack',
+  supplierProductCode: 'supplier_product_code', supplierProductName: 'supplier_product_name',
 };
 
 // One row shape for every process. Qty Check / Pending rows come lowercase,
@@ -263,7 +264,7 @@ function PwQtyDiff({ from, to }) {
   );
 }
 
-export default function ProcurementWorkspace({ session, settings, hidden, ui }) {
+export default function ProcurementWorkspace({ session, settings, hidden, ui, productScope = null, orderAlert = null }) {
   const { IntelPanel, DocumentCard, ExportCard, SupplierPicker, exportKit } = ui;
 
   // ---- store: legacy order DB name (NMC, NMW...) = platform store_code ----
@@ -299,6 +300,13 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui }) 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [banner, setBanner] = useState('');
+  useEffect(() => {
+    if (!orderAlert) return;
+    setStore(orderAlert.store);
+    setProcessKey('qty');
+    setReloadTick((t) => t + 1);
+    setBanner(`New order${orderAlert.orderNo ? ` #${orderAlert.orderNo}` : ''} for ${orderAlert.store}: Qty Check${productScope ? ` (${productScope})` : ''} is ready.`);
+  }, [orderAlert?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   // Export & Mail: can the picked supplier be mailed + the centre success card.
   const [mailInfo, setMailInfo] = useState(null);
   const [mailSent, setMailSent] = useState(null);
@@ -326,7 +334,10 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui }) 
 
   // ---- filters ----
   const [search, setSearch] = useState('');
-  const [productType, setProductType] = useState('All');
+  // A PM's default product type (user_prefs, set in User Management): the
+  // filter opens on it, and the PM may change it to All / the other type.
+  const [productType, setProductType] = useState(productScope || 'All');
+  useEffect(() => { setProductType(productScope || 'All'); }, [productScope]);
   const [wantedFilter, setWantedFilter] = useState('All');
 
   // ---- layout / settings ----
@@ -579,7 +590,7 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui }) 
   // Supplier-wise WhatsApp: saved targets + auto-send while assigning.
   const supplierWa = useSupplierWhatsApp({
     store, session, exportKit, exportSettings,
-    columnsFor: () => exportKit.columnDefs.filter((c) => c.required || exportSettings.columns[c.key]).map((c) => PW_EXPORT_KEY_MAP[c.key]),
+    columnsFor: () => exportKit.columnDefs.filter((c) => c.required || exportSettings.columns[c.key]).map((c) => PW_EXPORT_KEY_MAP[c.key]).filter(Boolean),
     remarksFor: () => exportRemarks(),
     orderNo: workflow?.order_no != null ? String(workflow.order_no) : workflow?.order_id != null ? String(workflow.order_id) : '',
     onBanner: setBanner, onError: setError,
@@ -1359,14 +1370,14 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui }) 
       const mode = view === 'supplier' && !allProducts ? supplierMode : 'history';
       const dateFolder = exportKit.dateFolder();
       const orderNo = orderNoFor(dateFolder);
-      const columns = exportKit.columnDefs.filter((c) => c.required || exportSettings.columns[c.key]).map((c) => PW_EXPORT_KEY_MAP[c.key]);
+      const columns = exportKit.columnDefs.filter((c) => c.required || exportSettings.columns[c.key]).map((c) => PW_EXPORT_KEY_MAP[c.key]).filter(Boolean);
       const productCodes = view === 'supplier'
         ? (supplierMode === 'site'
           ? visible.filter((r) => ['cart', 'available'].includes(site.marks[r.key]?.state)).map((r) => r.key)
           : visible.map((r) => r.key))
         : undefined;
       const { blob, filename: backendFilename, exportedCount, billValue, mail: mailed } = await api.legacyExportOrder(
-        store, supplier.supplier_code, supplier.supplier_name, mode, Number(splitCount) || 0, session,
+        store, supplier.supplier_code, supplier.supplier_name, mode, Number(splitCount) || (mail ? 20 : 0), session,
         { columns, fileFormat: exportSettings.fileFormat, orderNo, productCodes, allProducts, images: exportSettings.images, remarks: exportRemarks(), emailSupplier: mail },
       );
       const filename = `${exportKit.safeFileName(`${supplier.supplier_name} ${store}   ${dateFolder}`)}.${exportExt}`;
@@ -1956,7 +1967,8 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui }) 
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5" /></svg>
           <input type="search" placeholder="Search product or code…" value={search} onChange={(e) => setSearch(e.target.value)} />
         </span>
-        <select className="pw-select" value={productType} onChange={(e) => setProductType(e.target.value)} aria-label="Product type">
+        <select className="pw-select" value={productType} onChange={(e) => setProductType(e.target.value)} aria-label="Product type"
+          title={productScope ? `Your default is ${productScope}` : undefined}>
           {PW_PRODUCT_TYPES.map((t) => <option key={t} value={t}>{t === 'All' ? 'All types' : t}</option>)}
         </select>
         <select className="pw-select pw-wanted-select" value={wantedFilter} onChange={(e) => setWantedFilter(e.target.value)} aria-label="Wanted" title={wantedFilter}>
@@ -1994,7 +2006,8 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui }) 
               title={supplierContact ? `WhatsApp: ${supplierContact.targets.map((t) => t.name).join(', ')}${supplierContact.auto_send ? ` · auto every ${supplierContact.batch_size}` : ''}` : 'Set this supplier’s WhatsApp group / contacts'}
               onClick={() => setWaContactOpen(true)}>💬 WhatsApp{supplierContact?.auto_send ? ' · Auto' : ''}</button>
           )}
-          {showExport && (
+          {/* A supplier with a mail id gets ONE button, Export & Mail -- a second plain Export beside it confused users. */}
+          {showExport && !(process.key !== 'pending' && supplier && mailInfo?.ready) && (
             <button type="button" ref={exportBtnRef} className="ow-btn ow-btn-sm" disabled={process.key !== 'pending' && !supplier}
               title={process.key === 'pending' ? 'Export pending (reviewed, not assigned) products' : supplier ? 'Export this supplier’s order' : 'Pick a supplier first'}
               aria-expanded={exportOpen} onClick={() => setExportOpen((v) => !v)}>⬇ Export</button>

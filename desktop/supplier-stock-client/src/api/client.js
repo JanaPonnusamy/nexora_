@@ -1411,6 +1411,39 @@ export const api = {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/workflow`, { session });
   },
 
+  // Per-user preferences (default Pharma / Non-Pharma filter, WhatsApp on/off).
+  userPrefsMe(session) {
+    return request('/api/user-prefs/me', { session });
+  },
+  userPrefsGet(userId, session) {
+    return request(`/api/user-prefs/${encodeURIComponent(userId)}`, { session });
+  },
+  userPrefsSet(userId, body, session) {
+    return request(`/api/user-prefs/${encodeURIComponent(userId)}`, { method: 'PUT', session, body: JSON.stringify(body) });
+  },
+  // Order summary image settings (fast / medium / slow bills in 90 days, HO min days).
+  legacyOrderNoticeSettings(session) {
+    return request('/api/legacy-order/order-notice/settings', { session });
+  },
+  legacySaveOrderNoticeSettings(body, session) {
+    return request('/api/legacy-order/order-notice/settings', { method: 'PUT', session, body: JSON.stringify(body) });
+  },
+  // End-of-day summary image, sent after 8 PM from the PM's own WhatsApp.
+  legacyDailySummaryStatus(storeName, productType, session) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/daily-summary/status?product_type=${encodeURIComponent(productType || 'all')}`, { session });
+  },
+  async legacyDailySummaryImage(storeName, productType, session) {
+    const settings = loadSettings();
+    const response = await fetch(joinUrl(settings.apiBaseUrl, `/api/legacy-order/orders/${encodeURIComponent(storeName)}/daily-summary.png?product_type=${encodeURIComponent(productType || 'all')}`), {
+      headers: { ...authHeaders(session) }
+    });
+    if (!response.ok) throw new Error(`Could not build the day summary (${response.status}).`);
+    return response.blob();
+  },
+  legacyDailySummarySent(storeName, productType, session) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/daily-summary/sent`, { method: 'POST', session, body: JSON.stringify({ product_type: productType || 'all' }) });
+  },
+
   legacyOrderHeader(storeName, session) {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/header`, { session });
   },

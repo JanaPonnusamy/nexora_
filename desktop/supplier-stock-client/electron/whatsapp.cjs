@@ -18,7 +18,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
 
-const PARTITION = 'persist:store-whatsapp';
+// Per-user WhatsApp (owner request 2026-11-27): each signed-in user links and
+// uses their OWN WhatsApp, live only while they are signed in to the app.
+// wa:setUser(username) switches the identity: its own partition (login
+// survives, scan once), config and log; '' (sign-out) closes the window. With
+// no user set the old single store partition is used.
+const SHARED_PARTITION = 'persist:store-whatsapp';
+let userKey = '';
+const userSlug = (name) => String(name || '').toLowerCase().replace(/[^a-z0-9._-]/g, '_').slice(0, 40);
+const partitionName = () => (userKey ? `persist:wa-${userKey}` : SHARED_PARTITION);
 const WA_URL = 'https://web.whatsapp.com/';
 // Electron 22's own UA names Electron + Chrome 108, which WhatsApp Web may
 // reject as an unsupported browser. A current desktop Chrome UA loads it
@@ -31,8 +39,8 @@ let waWin = null;
 let sendChain = Promise.resolve();
 let sending = false;
 
-const configPath = () => path.join(app.getPath('userData'), 'store-whatsapp.json');
-const logPath = () => path.join(app.getPath('userData'), 'store-whatsapp-log.json');
+const configPath = () => path.join(app.getPath('userData'), userKey ? `whatsapp-${userKey}.json` : 'store-whatsapp.json');
+const logPath = () => path.join(app.getPath('userData'), userKey ? `whatsapp-log-${userKey}.json` : 'store-whatsapp-log.json');
 
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
@@ -59,10 +67,10 @@ function ensureWindow() {
     width: 1280,
     height: 900,
     show: false,
-    title: 'Store WhatsApp',
+    title: 'WhatsApp',
     autoHideMenuBar: true,
     webPreferences: {
-      partition: PARTITION,
+      partition: partitionName(),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -629,13 +637,22 @@ function shutdown() {
 
 function init() {
   app.on('before-quit', () => { app.isQuitting = true; });
+  ipcMain.handle('wa:setUser', (_event, username) => {
+    const next = userSlug(username);
+    if (next !== userKey) {
+      shutdown();
+      userKey = next;
+      if (userKey && isEnabled()) setTimeout(() => ensureWindow(), 1500);
+    }
+    return status();
+  });
   ipcMain.handle('wa:status', () => status());
   ipcMain.handle('wa:enable', () => { setEnabled(true); ensureWindow(); return status(); });
   ipcMain.handle('wa:disable', () => { setEnabled(false); shutdown(); return status(); });
   ipcMain.handle('wa:show', () => { const w = ensureWindow(); w.show(); w.focus(); return true; });
   ipcMain.handle('wa:unlink', async () => {
     shutdown();
-    await session.fromPartition(PARTITION).clearStorageData();
+    await session.fromPartition(partitionName()).clearStorageData();
     if (isEnabled()) ensureWindow();
     return status();
   });
@@ -644,8 +661,8 @@ function init() {
   ipcMain.handle('wa:chats', (_event, opts) => listChats(opts || {}));
   // Saved export files as base64, for sending through HO's WhatsApp profile.
   ipcMain.handle('wa:readFiles', (_event, paths) => (paths || []).map((p) => ({ name: path.basename(p), base64: fs.readFileSync(p).toString('base64') })));
-  // Only start the (~300 MB) WhatsApp page on PCs that have linked it.
-  if (isEnabled()) setTimeout(() => ensureWindow(), 8000);
+  // The (~300 MB) WhatsApp page starts when a user signs in and has WhatsApp
+  // switched on (wa:setUser), never at app launch.
 }
 
 module.exports = { init, shutdown };

@@ -1,0 +1,66 @@
+/* Modern data grid, shared by every table in MediQ. Low-specificity baseline:
+   module stylesheets (e.g. .nms-aggrid-wrap.ag-theme-quartz) still win where
+   they set the same property. Everything reads theme tokens, so all five
+   themes re-skin live. AG Grid v32 custom properties only, no color-mix() or CSS nesting
+   (Electron 22 / Chromium 108 cannot parse them). */
+
+.ag-theme-quartz {
+  --ag-odd-row-background-color: rgba(127, 140, 160, 0.09);
+  --ag-header-column-separator-display: none;
+  --ag-header-column-resize-handle-display: block;
+  --ag-header-column-resize-handle-color: var(--ntm-border);
+  --ag-selected-row-background-color: rgba(59, 130, 246, 0.2);
+  --ag-range-selection-border-color: var(--ntm-accent);
+  --ag-input-focus-border-color: var(--ntm-accent);
+  --ag-wrapper-border-radius: 10px;
+}
+.ag-theme-quartz .ag-root-wrapper {
+  border: 1px solid var(--ntm-border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 6px 18px rgba(8, 15, 28, 0.12);
+}
+.ag-theme-quartz .ag-header {
+  border-bottom: 2px solid var(--ntm-accent);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent);
+}
+.ag-theme-quartz .ag-header-cell-text {
+  font-weight: 650;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+.ag-theme-quartz .ag-row { transition: background-color 0.12s ease; }
+.ag-theme-quartz .ag-row-hover:not(.ag-row-selected) { box-shadow: inset 3px 0 0 0 var(--ntm-accent-2); }
+.ag-theme-quartz .ag-cell { font-variant-numeric: tabular-nums; }
+.ag-theme-quartz .ag-cell-focus:not(.ag-cell-range-selected):focus-within {
+  outline: 1.5px solid var(--ntm-accent);
+  outline-offset: -2px;
+  border-color: transparent;
+}
+
+/* Plain tables inside the shell: zebra rows, sticky header, accent hover bar.
+   :where() keeps specificity at zero so any module's own table rules win. */
+:where(.ntm-shell__content) table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+:where(.ntm-shell__content) table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-weight: 650;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  font-size: 11px;
+  border-bottom: 2px solid var(--ntm-accent);
+}
+:where(.ntm-shell__content) table tbody tr:nth-child(even) > * {
+  background-color: rgba(127, 140, 160, 0.09);
+}
+:where(.ntm-shell__content) table tbody tr { transition: background-color 0.12s ease; }
+:where(.ntm-shell__content) table tbody tr:hover > * {
+  background-color: rgba(59, 130, 246, 0.13);
+}
+:where(.ntm-shell__content) table tbody tr:hover > :first-child { box-shadow: inset 3px 0 0 0 var(--ntm-accent-2); }

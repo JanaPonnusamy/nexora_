@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar.jsx';
 import { TopBar } from './TopBar.jsx';
@@ -7,6 +7,10 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 import { resolvePathForUser } from '../navigation/access.js';
 import { loadCollapsed, saveCollapsed } from './sidebarState.js';
 import { useOrderCacheSync } from '../modules/procurement-workspace/orderCacheSync.js';
+import { useOrderReadyWatch } from '../modules/procurement-workspace/orderReadyWatch.js';
+import { useDailySummarySender } from '../modules/procurement-workspace/dailySummarySender.js';
+import { userPrefsMe } from '../services/legacyOrderService.js';
+import { canViewPurchase, isSuperAdmin } from '../navigation/access.js';
 
 function GuardedOutlet() {
   const { user } = useAuth();
@@ -19,8 +23,21 @@ function GuardedOutlet() {
 export function AppShell() {
   const [collapsed, setCollapsed] = useState(() => loadCollapsed());
   const { user } = useAuth();
+  const location = useLocation();
   // Keep this PM's store order cache downloaded to this PC.
   useOrderCacheSync(user);
+  // A new order for this PM's store opens Procurement > Qty Check.
+  useOrderReadyWatch(user);
+  // The user's own WhatsApp (live only while signed in) and, for the Pharma
+  // (head) PM, the 8 PM whole-store day summary sent from it.
+  const [prefs, setPrefs] = useState(null);
+  useEffect(() => { userPrefsMe().then(setPrefs).catch(() => setPrefs(null)); }, [user]);
+  const waUser = user?.username && prefs?.whatsapp_enabled !== false ? user.username : '';
+  useEffect(() => { window.nexoraDesktop?.whatsapp?.setUser?.(waUser); }, [waUser]);
+  const pmStores = (!user || isSuperAdmin(user) || !canViewPurchase(user)) ? [] : [...new Set((user.roles || [])
+    .filter((r) => String(r?.role_name || r?.role || '').toLowerCase().includes('purchase'))
+    .map((r) => String(r?.store_code || '').trim().toUpperCase()).filter(Boolean))].slice(0, 4);
+  useDailySummarySender({ storeCodes: pmStores, enabled: Boolean(waUser) && prefs?.default_product_type === 'Pharma' });
 
   function toggleCollapsed() {
     setCollapsed((value) => {
@@ -36,7 +53,7 @@ export function AppShell() {
       <div className="ntm-shell__main">
         <TopBar />
         <main className="ntm-shell__content">
-          <ModuleErrorBoundary>
+          <ModuleErrorBoundary resetKey={location.pathname}>
             <GuardedOutlet />
           </ModuleErrorBoundary>
         </main>

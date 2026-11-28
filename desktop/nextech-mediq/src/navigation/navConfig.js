@@ -47,6 +47,14 @@ export const NAV_GROUPS = [
         description: 'Search product stock across branches.',
       },
       {
+        id: 'customer-enquiry',
+        label: 'Customer Enquiry',
+        path: '/customer-enquiry',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'search',
+        description: 'Customer product requests: loose qty, stock and supplier check, order assignment, WhatsApp when received.',
+      },
+      {
         id: 'non-moving-stock',
         label: 'Non-Moving Stock',
         path: '/inventory/non-moving',
@@ -174,6 +182,14 @@ export const NAV_GROUPS = [
         description: 'Compare a store’s current order against a previous backup order, review supplier-by-supplier, and restore. Purchase Manager and super admin.',
       },
       {
+        id: 'export-settings',
+        label: 'Export Settings',
+        path: '/procurement/export-settings',
+        status: MODULE_STATUS.READY,
+        icon: 'settings',
+        description: 'Per store + supplier order export: rows per file, file format, columns and header names. Super admin only.',
+      },
+      {
         id: 'procurement-rules',
         label: 'Procurement Rules',
         path: '/procurement/rules',
@@ -243,6 +259,53 @@ export const NAV_GROUPS = [
         status: MODULE_STATUS.IN_PROGRESS,
         icon: 'monitor',
         description: 'Attendance source metadata.',
+      },
+    ],
+  },
+  {
+    id: 'admin-reports',
+    label: 'Admin Reports',
+    icon: 'reports',
+    items: [
+      {
+        id: 'supplier-overview',
+        label: 'Supplier Overview',
+        path: '/admin-reports/supplier-overview',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'supplier',
+        description: 'Key report: supplier-wise stock, sales, margin on sale, outstanding, non-moving, expiring-in-90-days and expired stock. Super admin only.',
+      },
+      {
+        id: 'supplier-stock-sales',
+        label: 'Supplier Stock & Sales',
+        path: '/admin-reports/supplier-stock-sales',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'supplier',
+        description: 'Supplier-wise stock value, sales, margin and share of sales. Top 30 suppliers, the rest under Others. Whole tenant, store-wise or both; abstract or details. Super admin only.',
+      },
+      {
+        id: 'store-reports',
+        label: 'Store Reports',
+        path: '/admin-reports/store-reports',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'reports',
+        description: 'All legacy Reports-screen reports for one store: Stock Adjustment (stock correction), Sales, Margin, Daily Margin, Non Moving, Purchased Not Sold, Purchase Contribution, EYRUS and expiry. Super admin only.',
+      },
+      {
+        id: 'monthly-sales',
+        label: 'Monthly Sales Analysis',
+        path: '/admin-reports/monthly-sales',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'chart',
+        description: 'All stores, last 6-12 months: sales, margin, stock and pending by month, with trend, growers/decliners and a two-month compare. Super admin only.',
+      },
+      {
+        id: 'daily-sales-summary',
+        label: 'Daily Sales Summary',
+        path: '/admin-reports/daily-summary',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'reports',
+        description: 'Previous-day sales per store, split series-wise, with stock-correction values. Final after 9:30 AM. Super admin only.',
       },
     ],
   },
@@ -327,6 +390,15 @@ export const NAV_GROUPS = [
         description: 'Terminal session for an enrolled device.',
       },
       {
+        id: 'ho-federation',
+        label: 'All HOs',
+        path: '/sync/all-hos',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'network',
+        description: 'Every store, product rate and sync/backend health across every registered HO (.32/.73/.80) in one screen. Super admin only.',
+        sectionLabel: 'Synchronization',
+      },
+      {
         id: 'administration',
         label: 'Administration',
         path: '/administration',
@@ -359,6 +431,14 @@ export const NAV_GROUPS = [
         status: MODULE_STATUS.IN_PROGRESS,
         icon: 'key',
         description: 'Generates a real store ordering passcode. This is a real generate call, not a dry run.',
+      },
+      {
+        id: 'my-whatsapp',
+        label: 'My WhatsApp',
+        path: '/tools/my-whatsapp',
+        status: MODULE_STATUS.READY,
+        icon: 'chat',
+        description: 'Link your own WhatsApp and send messages / files to any chat or group from your number. Live only while you are signed in.',
       },
       {
         id: 'whatsapp',
@@ -396,6 +476,7 @@ export function findNavItemByPath(pathname) {
 
 export function breadcrumbsForPath(pathname) {
   const item = findNavItemByPath(pathname);
+  if (pathname === '/help') return [{ label: 'Help & Guide', path: null }];
   if (!item) {
     return [{ label: 'Workspace', path: '/dashboard' }];
   }

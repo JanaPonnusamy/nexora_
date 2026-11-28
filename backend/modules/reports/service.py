@@ -105,6 +105,15 @@ _META = {
     },
 }
 _META["purchased-not-sold"] = _META["non-moving"]
+_META["purchase-contribution"] = {
+    "SerialNo": ("S.No", "center", _INT),
+    "SuppName": ("Supplier", "left", None),
+    "NoOfInv": ("Invoices", "right", _INT),
+    "InvAmt": ("Invoice Amt", "right", _INT),
+    "DiscAmt": ("Discount Amt", "right", _INT),
+    "DiscPct": ("Disc %", "right", _INT),
+    "SuppCon%": ("Contribution %", "right", _INT),
+}
 
 
 # --- Report catalog -------------------------------------------------------
@@ -117,6 +126,7 @@ _CATALOG = [
     {"key": "daily-margin", "label": "Daily Margin", "group": "Margin", "needs_date_range": True},
     {"key": "non-moving", "label": "Non Moving", "group": "Stock", "needs_dwell_days": True, "needs_supplier": True},
     {"key": "purchased-not-sold", "label": "Purchased Not Sold", "group": "Stock", "needs_dwell_days": True, "needs_supplier": True},
+    {"key": "purchase-contribution", "label": "Purchase Contribution", "group": "Purchase", "needs_date_range": True},
     {"key": "eyrus-7day", "label": "EYRUS (7-Day Sales)", "group": "Sales", "needs_division": True},
     {"key": "expiry-pending-supplier", "label": "Expiry Pending (Supplier-wise)", "group": "Expiry", "needs_date_range": True, "needs_supplier": True},
     {"key": "expiry-not-claimed", "label": "Expiry Not Claimed (Product-wise)", "group": "Expiry", "needs_supplier": True},
@@ -207,7 +217,7 @@ def _sum(rows, key):
 # --- Dispatch -------------------------------------------------------------
 
 def run(report_key, tenant_id, store_id, from_date=None, to_date=None,
-        dwell_days=None, supplier_code=None, division_code=None):
+        dwell_days=None, supplier_code=None, division_code=None, live_only=False):
     if not tenant_id or not store_id:
         raise HTTPException(status_code=400, detail="tenant_id and store_id are required")
 
@@ -229,7 +239,7 @@ def run(report_key, tenant_id, store_id, from_date=None, to_date=None,
             cols, rows = [], []
 
         # Fallback to realistic mock data when database tables are empty
-        if not rows:
+        if not rows and not live_only:
             mock_fn = {
                 "stock-adj": mock_data.get_mock_stock_adj,
                 "sales-discount": mock_data.get_mock_sales_discount,
@@ -251,7 +261,7 @@ def run(report_key, tenant_id, store_id, from_date=None, to_date=None,
             cols, rows = [], []
 
         # Fallback to realistic mock data when empty
-        if not rows:
+        if not rows and not live_only:
             mock_fn = mock_data.get_mock_non_moving if report_key == "non-moving" else mock_data.get_mock_purchased_not_sold
             cols, rows = mock_fn(dwell_days, supplier_code or None)
 
@@ -265,7 +275,7 @@ def run(report_key, tenant_id, store_id, from_date=None, to_date=None,
             cols, rows = fn(tenant_id, store_id, from_date, to_date, supplier_code or None)
         except Exception:
             cols, rows = [], []
-        if not rows:
+        if not rows and not live_only:
             mock_fn = (mock_data.get_mock_expiry_pending_supplier
                        if report_key == "expiry-pending-supplier"
                        else mock_data.get_mock_expiry_not_claimed)
@@ -279,10 +289,18 @@ def run(report_key, tenant_id, store_id, from_date=None, to_date=None,
         except Exception:
             cols, rows = [], []
 
-        if not rows:
+        if not rows and not live_only:
             cols, rows = mock_data.get_mock_eyrus_7day(division_code or "")
 
         return _result(report_key, cols, rows, None)
+
+    if report_key == "purchase-contribution":
+        if not (from_date and to_date):
+            raise HTTPException(status_code=400, detail="from and to dates are required")
+        cols, rows = repo.purchase_contribution(tenant_id, store_id, from_date, to_date)
+        rows, summary = _contribution_rows(rows)
+        return _result(report_key, ["SerialNo", "SuppName", "NoOfInv", "InvAmt", "DiscAmt", "DiscPct", "SuppCon%"],
+                       rows, summary)
 
     raise HTTPException(status_code=404, detail=f"Unknown report '{report_key}'")
 
@@ -391,3 +409,201 @@ def _monthly(tenant_id, store_id, from_date, to_date):
 
     return {"report": "monthly-sales", "title": _TITLES["monthly-sales"],
             "columns": columns, "rows": rows, "summary": summary}
+
+
+def _contribution_rows(rows):
+    """Legacy rule: suppliers under 1% of purchases collapse into one
+    "Others" row; Others' share is 100 - the listed suppliers' shares."""
+    kept, others = [], {"NoOfInv": 0, "InvAmt": Decimal(0), "DiscAmt": Decimal(0), "DiscSum": Decimal(0), "n": 0}
+    for r in rows:
+        pct = Decimal(str(r.get("SuppContribPct") or 0))
+        if pct > 1:
+            kept.append({
+                "SerialNo": r["SerialNo"], "SuppName": r["SuppName"], "NoOfInv": r["NoOfInv"],
+                "InvAmt": round(Decimal(str(r["InvAmt"] or 0))), "DiscAmt": round(Decimal(str(r["DiscAmt"] or 0))),
+                "DiscPct": round(Decimal(str(r["DiscPct"] or 0))), "SuppCon%": round(pct),
+            })
+        else:
+            others["NoOfInv"] += int(r["NoOfInv"] or 0)
+            others["InvAmt"] += Decimal(str(r["InvAmt"] or 0))
+            others["DiscAmt"] += Decimal(str(r["DiscAmt"] or 0))
+            others["DiscSum"] += Decimal(str(r["DiscPct"] or 0))
+            others["n"] += 1
+    if not rows:
+        return [], None
+    listed = sum(Decimal(str(k["SuppCon%"])) for k in kept)
+    if others["n"]:
+        kept.append({
+            "SerialNo": 0, "SuppName": "Others", "NoOfInv": others["NoOfInv"],
+            "InvAmt": round(others["InvAmt"]), "DiscAmt": round(others["DiscAmt"]),
+            "DiscPct": round(others["DiscSum"] / others["n"]), "SuppCon%": 100 - listed,
+        })
+    summary = {
+        "SuppName": "Total", "NoOfInv": sum(int(k["NoOfInv"]) for k in kept),
+        "InvAmt": sum(k["InvAmt"] for k in kept), "DiscAmt": sum(k["DiscAmt"] for k in kept),
+        "DiscPct": round(sum(Decimal(str(k["DiscPct"])) for k in kept) / len(kept)), "SuppCon%": 100,
+    }
+    return kept, summary
+
+
+def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expiry_days=90):
+    """Key report: supplier-wise stock, sales, margin on sale, plus stock aging
+    (non-moving, expiring within N days, already expired). Values at cost."""
+    if not tenant_id:
+        raise HTTPException(status_code=400, detail="tenant_id is required")
+    if not (from_date and to_date):
+        raise HTTPException(status_code=400, detail="from and to dates are required")
+    _, raw = repo.supplier_overview(tenant_id, store_id or None, from_date, to_date, nm_days, expiry_days)
+    f = lambda v: float(v or 0)
+    pct = lambda part, whole: round(part / whole * 100, 2) if whole else 0.0
+    rows = []
+    for r in raw:
+        stock, sales, cost = f(r["StockValue"]), f(r["Sales"]), f(r["SalesCost"])
+        nm, soon, gone = f(r["NonMovingValue"]), f(r["ExpiringValue"]), f(r["ExpiredValue"])
+        out = f(r["Outstanding"])
+        if not (stock or sales or out):
+            continue
+        rows.append({
+            "Supplier": r["Supplier"], "Items": int(r["Items"] or 0),
+            "StockValue": round(stock, 2), "Sales": round(sales, 2),
+            "Margin": round(sales - cost, 2), "MarginPercent": pct(sales - cost, sales),
+            "NonMovingValue": round(nm, 2), "NonMovingPercent": pct(nm, stock),
+            "ExpiringValue": round(soon, 2), "ExpiringPercent": pct(soon, stock),
+            "ExpiredValue": round(gone, 2), "ExpiredPercent": pct(gone, stock),
+            "AtRiskValue": round(nm + soon + gone, 2), "AtRiskPercent": pct(nm + soon + gone, stock),
+            "Outstanding": round(out, 2), "PendingInvoices": int(r["PendingInvoices"] or 0),
+            "PaidUpStock": round(stock - out, 2),
+            "StockToSalesDays": round(stock / sales * ((_days_between(from_date, to_date))), 1) if sales else None,
+        })
+    rows.sort(key=lambda x: x["StockValue"], reverse=True)
+    t = lambda k: round(sum(x[k] for x in rows), 2)
+    stock_t, sales_t, margin_t = t("StockValue"), t("Sales"), t("Margin")
+    totals = {
+        "Supplier": "Total", "Items": sum(x["Items"] for x in rows),
+        "StockValue": stock_t, "Sales": sales_t, "Margin": margin_t, "MarginPercent": pct(margin_t, sales_t),
+        "NonMovingValue": t("NonMovingValue"), "NonMovingPercent": pct(t("NonMovingValue"), stock_t),
+        "ExpiringValue": t("ExpiringValue"), "ExpiringPercent": pct(t("ExpiringValue"), stock_t),
+        "ExpiredValue": t("ExpiredValue"), "ExpiredPercent": pct(t("ExpiredValue"), stock_t),
+        "AtRiskValue": t("AtRiskValue"), "AtRiskPercent": pct(t("AtRiskValue"), stock_t),
+        "Outstanding": t("Outstanding"), "PendingInvoices": sum(x["PendingInvoices"] for x in rows),
+        "PaidUpStock": t("PaidUpStock"),
+    }
+    return {
+        "success": True, "scope": "store" if store_id else "all-stores",
+        "from": from_date, "to": to_date, "nm_days": int(nm_days), "expiry_days": int(expiry_days),
+        "rows": rows, "totals": totals,
+    }
+
+
+def _days_between(from_date, to_date):
+    from datetime import date
+    try:
+        return max((date.fromisoformat(to_date) - date.fromisoformat(from_date)).days + 1, 1)
+    except ValueError:
+        return 1
+
+
+# ---------------------------------------------------------------------------
+# Supplier Stock & Sales  (stock value, sales, margin, sales contribution)
+# ---------------------------------------------------------------------------
+
+_OTHERS_MIN_SHARE = 1.0   # % of sales at/below which a supplier folds into "Others"
+
+
+def _sss_row(name, items, stock, sales, cost, total_sales):
+    return {
+        "Supplier": name, "Items": int(items),
+        "StockValue": round(stock, 2), "Sales": round(sales, 2),
+        "Margin": round(sales - cost, 2),
+        "MarginPercent": round((sales - cost) / sales * 100, 2) if sales else 0.0,
+        "SalesShare": round(sales / total_sales * 100, 2) if total_sales else 0.0,
+    }
+
+
+def _sss_view(key, label, acc, with_stores=None):
+    """acc: {supplier: [items, stock, sales, cost]} -> ranked rows + totals."""
+    total_sales = sum(v[2] for v in acc.values())
+    rows = []
+    for name, (items, stock, sales, cost) in acc.items():
+        r = _sss_row(name, items, stock, sales, cost, total_sales)
+        if with_stores is not None:
+            r["stores"] = with_stores.get(name, [])
+        rows.append(r)
+    rows.sort(key=lambda r: (r["Sales"], r["StockValue"]), reverse=True)
+    for i, r in enumerate(rows, 1):
+        r["Rank"] = i
+    totals = _sss_row("Total", sum(v[0] for v in acc.values()), sum(v[1] for v in acc.values()),
+                      total_sales, sum(v[3] for v in acc.values()), total_sales)
+    totals["SalesShare"] = 100.0 if total_sales else 0.0
+    return {"key": key, "label": label, "totals": totals, "rows": rows}
+
+
+def group_others(rows, top_n=30, show_all=False):
+    """Fold suppliers outside the top N, or at/below 1% of sales, into one
+    'Others (n suppliers)' row. show_all keeps every supplier on its own row."""
+    if show_all:
+        return rows
+    keep = [r for r in rows if r["Rank"] <= top_n and r["SalesShare"] > _OTHERS_MIN_SHARE]
+    rest = [r for r in rows if r not in keep]
+    if not rest:
+        return keep
+    f = lambda k: sum(r[k] for r in rest)
+    sales, margin = f("Sales"), f("Margin")
+    return keep + [{
+        "Supplier": f"Others ({len(rest)} suppliers)", "Items": int(f("Items")),
+        "StockValue": round(f("StockValue"), 2), "Sales": round(sales, 2), "Margin": round(margin, 2),
+        "MarginPercent": round(margin / sales * 100, 2) if sales else 0.0,
+        "SalesShare": round(f("SalesShare"), 2), "Rank": None, "IsOthers": True, "members": rest,
+    }]
+
+
+def supplier_stock_sales(tenant_id, store_id, from_date, to_date, scope="whole", mode="abstract"):
+    """scope: store (one store) | whole (all stores combined) | both (whole + each store).
+    mode: abstract (supplier rows) | details (adds the per-store split on every
+    supplier of the whole view). Rows come back fully ranked; callers fold the
+    tail into Others with group_others()."""
+    if not tenant_id:
+        raise HTTPException(status_code=400, detail="tenant_id is required")
+    if not (from_date and to_date):
+        raise HTTPException(status_code=400, detail="from and to dates are required")
+    if scope == "store" and not store_id:
+        raise HTTPException(status_code=400, detail="store_id is required for store scope")
+    _, raw = repo.supplier_stock_sales(tenant_id, store_id if scope == "store" else None, from_date, to_date)
+
+    from services.store_service import StoreService
+    names = {str(s.store_id).upper(): (s.store_code, s.store_name) for s in StoreService().get_by_tenant(tenant_id)}
+    f = lambda v: float(v or 0)
+
+    per_store, whole, by_supplier = {}, {}, {}
+    for r in raw:
+        sid = str(r["StoreId"]).upper()
+        items, stock, sales, cost = int(r["Items"] or 0), f(r["StockValue"]), f(r["Sales"]), f(r["SalesCost"])
+        if not (stock or sales):
+            continue
+        for acc in (per_store.setdefault(sid, {}), whole):
+            a = acc.setdefault(r["Supplier"], [0, 0.0, 0.0, 0.0])
+            a[0] += items; a[1] += stock; a[2] += sales; a[3] += cost
+        by_supplier.setdefault(r["Supplier"], []).append((sid, items, stock, sales, cost))
+
+    store_sales = {sid: sum(v[2] for v in acc.values()) for sid, acc in per_store.items()}
+    split = None
+    if mode == "details" and scope != "store":
+        split = {
+            sup: sorted(
+                (dict(_sss_row(names.get(sid, (sid, sid))[0], items, stock, sales, cost, store_sales[sid]), StoreId=sid)
+                 for sid, items, stock, sales, cost in lst),
+                key=lambda x: x["Sales"], reverse=True)
+            for sup, lst in by_supplier.items()
+        }
+
+    views = []
+    if scope in ("whole", "both"):
+        views.append(_sss_view("whole", "Whole tenant (all stores)", whole, split))
+    if scope in ("store", "both"):
+        for sid in sorted(per_store, key=lambda s: names.get(s, (s, s))[0]):
+            code, nm = names.get(sid, (sid, sid))
+            views.append(_sss_view(sid, f"{code} - {nm}" if nm and nm != code else code, per_store[sid]))
+    return {
+        "success": True, "scope": scope, "mode": mode, "from": from_date, "to": to_date,
+        "top_n": 30, "others_min_share": _OTHERS_MIN_SHARE, "views": views,
+    }

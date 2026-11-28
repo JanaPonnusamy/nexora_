@@ -207,8 +207,11 @@ export function nativeThemeSource(preference) {
   return themeById(resolveTheme(normalized, false)).mode === 'light' ? 'light' : 'dark';
 }
 
-function rgbTriplet(hex) {
-  const match = /^#([0-9a-f]{6})$/i.exec(String(hex).trim());
+function rgbTriplet(color) {
+  const text = String(color).trim();
+  const rgba = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(text);
+  if (rgba) return `${rgba[1]}, ${rgba[2]}, ${rgba[3]}`;
+  const match = /^#([0-9a-f]{6})$/i.exec(text);
   if (!match) return null;
   const int = parseInt(match[1], 16);
   return `${(int >> 16) & 255}, ${(int >> 8) & 255}, ${int & 255}`;
@@ -298,9 +301,21 @@ export function variablesForTheme(themeId) {
     '--bs-table-striped-bg': t.surfaceSunk,
     '--bs-table-hover-bg': t.surfaceHover,
   };
+  // r, g, b triplets beside every hex colour, so CSS can tint with rgba(var(--x-rgb), .1)
+  // (Electron 22 has no color-mix()).
+  Object.entries(vars).forEach(([key, value]) => {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(value));
+    if (m) vars[`${key}-rgb`] = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)).join(', ');
+  });
   const textRgb = rgbTriplet(t.text);
   const accentRgb = rgbTriplet(t.accent);
   if (textRgb) vars['--bs-body-color-rgb'] = textRgb;
   if (accentRgb) vars['--bs-primary-rgb'] = accentRgb;
+  // A `<name>-rgb` triplet beside every hex colour, so CSS can tint with
+  // rgba(var(--x-rgb), .1): Electron 22 has no color-mix() (vite.config.js lowers it to this).
+  Object.entries({ ...vars }).forEach(([key, value]) => {
+    const triplet = rgbTriplet(value);
+    if (triplet && !vars[`${key}-rgb`]) vars[`${key}-rgb`] = triplet;
+  });
   return vars;
 }

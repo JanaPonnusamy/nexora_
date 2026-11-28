@@ -8,13 +8,23 @@
 // useAuth(), and `hidden={false}` — this app unmounts the page on navigation
 // instead of the source's CSS-hidden-but-mounted persistence trick, since
 // each page here is only rendered while routed to.
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import { userPrefsMe } from '../../services/legacyOrderService.js';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import ProcurementWorkspace from './ProcurementWorkspace.jsx';
 import './procurementWorkspace.css';
 
 export function ProcurementWorkspacePage() {
-  const { tenantId, storeId, storeName } = useAuth();
+  const { tenantId, storeId, storeName, user } = useAuth();
+  const location = useLocation();
   const settings = { tenantId, storeId, storeName };
-  return <ProcurementWorkspace settings={settings} hidden={false} />;
+  // The user's default Pharma / Non-Pharma filter (User Management), and the
+  // new-order alert from orderReadyWatch.
+  const [prefs, setPrefs] = useState(null);
+  useEffect(() => { userPrefsMe().then(setPrefs).catch(() => setPrefs(null)); }, [user]);
+  return (
+    <ProcurementWorkspace settings={settings} hidden={false}
+      productScope={prefs?.default_product_type || null} orderAlert={location.state?.orderAlert || null} />
+  );
 }

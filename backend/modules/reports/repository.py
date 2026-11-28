@@ -475,3 +475,221 @@ def expiry_not_claimed(tenant_id, store_id, from_date=None, to_date=None,
         ORDER BY p.AckDate, SupplierName
     """
     return _run(sql, tuple(params))
+
+
+# ---------------------------------------------------------------------------
+# Purchase Contribution  (legacy GenerateSupplierContributionReport)
+#   Supplier-wise invoice value, discount and share of total purchases.
+# ---------------------------------------------------------------------------
+
+def purchase_contribution(tenant_id, store_id, from_date, to_date):
+    sql = """
+        WITH SupplierTotals AS (
+            SELECT SUM(Invoiceamount) AS TotalInvoiceAmount
+            FROM sync.IndentInformation
+            WHERE tenant_id = ? AND store_id = ?
+              AND CAST(InvoiceDate AS DATE) BETWEEN ? AND ?
+        )
+        SELECT
+            ROW_NUMBER() OVER (ORDER BY SUM(i.Invoiceamount) DESC) AS SerialNo,
+            s.Suppliername AS SuppName,
+            COUNT(*) AS NoOfInv,
+            SUM(i.Invoiceamount) AS InvAmt,
+            SUM(i.ProductDiscount) + SUM(i.Discountamount) AS DiscAmt,
+            CASE WHEN (SUM(i.Grossamount) + SUM(i.ProductDiscount) + SUM(i.Discountamount)) > 0
+                 THEN ROUND(((SUM(i.ProductDiscount) + SUM(i.Discountamount))
+                      / (SUM(i.Grossamount) + SUM(i.ProductDiscount) + SUM(i.Discountamount))) * 100, 0)
+                 ELSE 0 END AS DiscPct,
+            CASE WHEN (SELECT TotalInvoiceAmount FROM SupplierTotals) > 0
+                 THEN ROUND((SUM(i.Invoiceamount) / (SELECT TotalInvoiceAmount FROM SupplierTotals)) * 100, 0)
+                 ELSE 0 END AS SuppContribPct
+        FROM sync.IndentInformation i
+        JOIN sync.Suppliers s
+          ON s.tenant_id = i.tenant_id AND s.store_id = i.store_id AND s.suppliercode = i.suppliercode
+        WHERE i.tenant_id = ? AND i.store_id = ?
+          AND CAST(i.InvoiceDate AS DATE) BETWEEN ? AND ?
+        GROUP BY s.Suppliername
+        ORDER BY InvAmt DESC
+    """
+    return _run(sql, (tenant_id, store_id, from_date, to_date,
+                      tenant_id, store_id, from_date, to_date))
+
+
+# ---------------------------------------------------------------------------
+# Supplier Overview  (key report: supplier-wise stock + sales + margin + aging)
+#   Stock is attributed to the supplier on each in-stock batch (Stock x ItemCost,
+#   the same cost basis as the Non Moving totals). Sales are attributed through
+#   the batch each sale line drew from. store_id=None means every store of the
+#   tenant, grouped by supplier name.
+# ---------------------------------------------------------------------------
+
+def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expiry_days=90):
+    sc = " AND {a}.store_id = ? " if store_id else ""
+    sf = lambda a: (sc.format(a=a), [store_id] if store_id else [])
+    b_sql, b_p = sf("b")
+    p_sql, p_p = sf("p")
+    t_sql, t_p = sf("pt")
+    s_sql, s_p = sf("ps")
+    bb_sql, bb_p = sf("bx")
+    o_sql, o_p = sf("st")
+
+    sql = f"""
+        WITH ptc AS (
+            SELECT tenant_id, store_id, ProductCode,
+                   MAX(LastBillDate) AS LastBillDate, MAX(LastGrnDate) AS LastGrnDate
+            FROM sync.ProductTrans pt
+            WHERE pt.tenant_id = ? {t_sql}
+            GROUP BY tenant_id, store_id, ProductCode
+        ),
+        stock AS (
+            SELECT
+                COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)') AS Supplier,
+                COUNT(DISTINCT b.ProductCode) AS Items,
+                SUM(b.Stock * ISNULL(b.ItemCost, 0)) AS StockValue,
+                SUM(CASE WHEN (DATEDIFF(DAY, ptc.LastBillDate, GETDATE()) > ? OR ptc.LastBillDate IS NULL)
+                          AND DATEDIFF(DAY, ptc.LastGrnDate, GETDATE()) >= 10
+                         THEN b.Stock * ISNULL(b.ItemCost, 0) ELSE 0 END) AS NonMovingValue,
+                SUM(CASE WHEN b.ExpiryDate IS NOT NULL AND b.ExpiryDate < CAST(GETDATE() AS DATE)
+                         THEN b.Stock * ISNULL(b.ItemCost, 0) ELSE 0 END) AS ExpiredValue,
+                SUM(CASE WHEN b.ExpiryDate IS NOT NULL AND b.ExpiryDate >= CAST(GETDATE() AS DATE)
+                          AND b.ExpiryDate <= DATEADD(DAY, ?, CAST(GETDATE() AS DATE))
+                         THEN b.Stock * ISNULL(b.ItemCost, 0) ELSE 0 END) AS ExpiringValue
+            FROM sync.Batches b
+            INNER JOIN sync.Products p
+                ON p.tenant_id = b.tenant_id AND p.store_id = b.store_id AND p.ProductCode = b.ProductCode
+            LEFT JOIN ptc
+                ON ptc.tenant_id = b.tenant_id AND ptc.store_id = b.store_id AND ptc.ProductCode = b.ProductCode
+            LEFT JOIN sync.Suppliers sp
+                ON sp.tenant_id = b.tenant_id AND sp.store_id = b.store_id AND sp.suppliercode = b.SupplierCode
+            WHERE b.tenant_id = ? {b_sql}
+              AND p.isActive = 1 AND ISNULL(b.Stock, 0) > 0
+            GROUP BY COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)')
+        ),
+        bsup AS (
+            SELECT bx.tenant_id, bx.store_id, bx.ProductCode, bx.BatchCode, MAX(bx.SupplierCode) AS SupplierCode
+            FROM sync.Batches bx
+            WHERE bx.tenant_id = ? {bb_sql}
+            GROUP BY bx.tenant_id, bx.store_id, bx.ProductCode, bx.BatchCode
+        ),
+        sales AS (
+            SELECT
+                COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)') AS Supplier,
+                SUM(ps.Transactionamount) AS Sales,
+                SUM(ps.CostOfSales) AS SalesCost
+            FROM sync.ProductSaleInformation ps
+            LEFT JOIN bsup
+                ON bsup.tenant_id = ps.tenant_id AND bsup.store_id = ps.store_id
+               AND bsup.ProductCode = ps.Productcode AND bsup.BatchCode = ps.Batchcode
+            LEFT JOIN sync.Suppliers sp
+                ON sp.tenant_id = ps.tenant_id AND sp.store_id = ps.store_id AND sp.suppliercode = bsup.SupplierCode
+            WHERE ps.tenant_id = ? {s_sql}
+              AND CAST(ps.TransactionDate AS DATE) BETWEEN ? AND ?
+              AND ps.seriesname NOT IN ('n', 'sa', 'er')
+              AND ps.TransactionValidity = 0
+            GROUP BY COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)')
+        ),
+        outs AS (
+            -- Supplier outstanding = ClosingBalance on each supplier's latest SupplierTrans month
+            SELECT COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)') AS Supplier,
+                   SUM(x.Closingbalance) AS Outstanding,
+                   SUM(x.NoOfPendingInvoices) AS PendingInvoices
+            FROM (
+                SELECT st.tenant_id, st.store_id, st.Suppliercode, st.Closingbalance, st.NoOfPendingInvoices,
+                       ROW_NUMBER() OVER (PARTITION BY st.tenant_id, st.store_id, st.Suppliercode
+                                          ORDER BY st.MonthOfStatistics DESC) AS rn
+                FROM sync.SupplierTrans st
+                WHERE st.tenant_id = ? {o_sql}
+            ) x
+            LEFT JOIN sync.Suppliers sp
+                ON sp.tenant_id = x.tenant_id AND sp.store_id = x.store_id AND sp.suppliercode = x.Suppliercode
+            WHERE x.rn = 1
+            GROUP BY COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)')
+        ),
+        names AS (
+            SELECT Supplier FROM stock UNION SELECT Supplier FROM sales UNION SELECT Supplier FROM outs
+        )
+        SELECT
+            n.Supplier                      AS Supplier,
+            ISNULL(stock.Items, 0)          AS Items,
+            ISNULL(stock.StockValue, 0)     AS StockValue,
+            ISNULL(sales.Sales, 0)          AS Sales,
+            ISNULL(sales.SalesCost, 0)      AS SalesCost,
+            ISNULL(stock.NonMovingValue, 0) AS NonMovingValue,
+            ISNULL(stock.ExpiringValue, 0)  AS ExpiringValue,
+            ISNULL(stock.ExpiredValue, 0)   AS ExpiredValue,
+            ISNULL(outs.Outstanding, 0)     AS Outstanding,
+            ISNULL(outs.PendingInvoices, 0) AS PendingInvoices
+        FROM names n
+        LEFT JOIN stock ON stock.Supplier = n.Supplier
+        LEFT JOIN sales ON sales.Supplier = n.Supplier
+        LEFT JOIN outs  ON outs.Supplier  = n.Supplier
+    """
+    params = ([tenant_id] + t_p + [int(nm_days), int(expiry_days), tenant_id] + b_p
+              + [tenant_id] + bb_p + [tenant_id] + s_p + [from_date, to_date] + [tenant_id] + o_p)
+    return _run(sql, tuple(params))
+
+
+# ---------------------------------------------------------------------------
+# Supplier Stock & Sales  (supplier x store: stock value, sales, cost of sales)
+#   Same attribution as Supplier Overview (stock by the supplier on each
+#   in-stock batch at Stock x ItemCost; sales through the batch each sale line
+#   drew from) but kept per store so the service can show whole / store-wise /
+#   both. store_id=None reads every store of the tenant.
+# ---------------------------------------------------------------------------
+
+def supplier_stock_sales(tenant_id, store_id, from_date, to_date):
+    sc = " AND {a}.store_id = ? " if store_id else ""
+    sf = lambda a: (sc.format(a=a), [store_id] if store_id else [])
+    b_sql, b_p = sf("b")
+    s_sql, s_p = sf("ps")
+    bb_sql, bb_p = sf("bx")
+    name = "COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)')"
+
+    sql = f"""
+        WITH stock AS (
+            SELECT b.store_id, {name} AS Supplier,
+                   COUNT(DISTINCT b.ProductCode) AS Items,
+                   SUM(b.Stock * ISNULL(b.ItemCost, 0)) AS StockValue
+            FROM sync.Batches b
+            INNER JOIN sync.Products p
+                ON p.tenant_id = b.tenant_id AND p.store_id = b.store_id AND p.ProductCode = b.ProductCode
+            LEFT JOIN sync.Suppliers sp
+                ON sp.tenant_id = b.tenant_id AND sp.store_id = b.store_id AND sp.suppliercode = b.SupplierCode
+            WHERE b.tenant_id = ? {b_sql}
+              AND p.isActive = 1 AND ISNULL(b.Stock, 0) > 0
+            GROUP BY b.store_id, {name}
+        ),
+        bsup AS (
+            SELECT bx.tenant_id, bx.store_id, bx.ProductCode, bx.BatchCode, MAX(bx.SupplierCode) AS SupplierCode
+            FROM sync.Batches bx
+            WHERE bx.tenant_id = ? {bb_sql}
+            GROUP BY bx.tenant_id, bx.store_id, bx.ProductCode, bx.BatchCode
+        ),
+        sales AS (
+            SELECT ps.store_id, {name} AS Supplier,
+                   SUM(ps.Transactionamount) AS Sales,
+                   SUM(ps.CostOfSales) AS SalesCost
+            FROM sync.ProductSaleInformation ps
+            LEFT JOIN bsup
+                ON bsup.tenant_id = ps.tenant_id AND bsup.store_id = ps.store_id
+               AND bsup.ProductCode = ps.Productcode AND bsup.BatchCode = ps.Batchcode
+            LEFT JOIN sync.Suppliers sp
+                ON sp.tenant_id = ps.tenant_id AND sp.store_id = ps.store_id AND sp.suppliercode = bsup.SupplierCode
+            WHERE ps.tenant_id = ? {s_sql}
+              AND CAST(ps.TransactionDate AS DATE) BETWEEN ? AND ?
+              AND ps.seriesname NOT IN ('n', 'sa', 'er')
+              AND ps.TransactionValidity = 0
+            GROUP BY ps.store_id, {name}
+        ),
+        keys AS (
+            SELECT store_id, Supplier FROM stock UNION SELECT store_id, Supplier FROM sales
+        )
+        SELECT CAST(k.store_id AS VARCHAR(50)) AS StoreId, k.Supplier AS Supplier,
+               ISNULL(stock.Items, 0) AS Items, ISNULL(stock.StockValue, 0) AS StockValue,
+               ISNULL(sales.Sales, 0) AS Sales, ISNULL(sales.SalesCost, 0) AS SalesCost
+        FROM keys k
+        LEFT JOIN stock ON stock.store_id = k.store_id AND stock.Supplier = k.Supplier
+        LEFT JOIN sales ON sales.store_id = k.store_id AND sales.Supplier = k.Supplier
+    """
+    params = [tenant_id] + b_p + [tenant_id] + bb_p + [tenant_id] + s_p + [from_date, to_date]
+    return _run(sql, tuple(params))

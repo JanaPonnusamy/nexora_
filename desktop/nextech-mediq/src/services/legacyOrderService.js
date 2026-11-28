@@ -130,6 +130,11 @@ export function legacyOrderWorkflow(storeName) {
   return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/workflow`);
 }
 
+// Per-user preferences (default Pharma / Non-Pharma filter) -- /api/user-prefs.
+export function userPrefsMe() {
+  return apiGet('/api/user-prefs/me');
+}
+
 export function legacyOrderHeader(storeName) {
   return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/header`);
 }
@@ -619,3 +624,86 @@ export function rateEngineVarianceReportExcel(body) {
   return fetchBlobPost('/api/supplier-rate-engine/variance-report?format=xlsx', body);
 }
 
+
+// ----- Monthly Sales Analysis (Pharmacy Reports) -----
+// Tenant-wide store x month matrix + two-month compare, over
+// /api/procurement/reports/*.
+export function monthlySalesMatrix(tenantId, fromMonth, toMonth, source = 'NEXORA') {
+  return apiGet(`/api/procurement/reports/matrix${qs({ tenant_id: tenantId, from_month: fromMonth, to_month: toMonth, source })}`, { timeoutMs: 180000 });
+}
+
+export function monthlySalesCompare(tenantId, monthA, monthB, source = 'NEXORA') {
+  return apiGet(`/api/procurement/reports/compare${qs({ tenant_id: tenantId, month_a: monthA, month_b: monthB, source })}`, { timeoutMs: 180000 });
+}
+
+export function monthlySalesMatrixExcel(tenantId, fromMonth, toMonth, metric, source = 'NEXORA') {
+  return fetchBlob(`/api/procurement/reports/matrix/export.xlsx${qs({ tenant_id: tenantId, from_month: fromMonth, to_month: toMonth, metric, source })}`);
+}
+
+export function monthlySalesCompareExcel(tenantId, monthA, monthB, source = 'NEXORA') {
+  return fetchBlob(`/api/procurement/reports/compare/export.xlsx${qs({ tenant_id: tenantId, month_a: monthA, month_b: monthB, source })}`);
+}
+
+// ----- Daily Sales Summary (previous-day, series-wise, stock correction) -----
+export function dailySalesSummary(tenantId, date) {
+  return apiGet(`/api/procurement/reports/daily-summary${qs({ tenant_id: tenantId, date })}`, { timeoutMs: 120000 });
+}
+
+export function dailySalesSummaryExcel(tenantId, date) {
+  return fetchBlob(`/api/procurement/reports/daily-summary/export.xlsx${qs({ tenant_id: tenantId, date })}`);
+}
+
+// ----- Store Reports (legacy Reports screen, one store) -----
+export function storeReportCatalog() {
+  return apiGet('/api/reports');
+}
+
+export function runStoreReport(key, params) {
+  return apiGet(`/api/reports/${encodeURIComponent(key)}${qs({ ...params, live: true })}`, { timeoutMs: 180000 });
+}
+
+export function storeReportSuppliers(tenantId, storeId, q) {
+  return apiGet(`/api/reports/suppliers${qs({ tenant_id: tenantId, store_id: storeId, q })}`);
+}
+
+// ----- Supplier Overview (supplier-wise stock / sales / margin / outstanding / aging) -----
+function supplierOverviewQuery({ tenantId, storeId, from, to, nmDays, expDays }) {
+  return qs({ tenant_id: tenantId, store_id: storeId, from, to, nm_days: nmDays, expiry_days: expDays });
+}
+
+export function supplierOverview(params) {
+  return apiGet(`/api/reports/supplier-overview${supplierOverviewQuery(params)}`, { timeoutMs: 180000 });
+}
+
+export function supplierOverviewExcel(params) {
+  return fetchBlob(`/api/reports/supplier-overview/export.xlsx${supplierOverviewQuery(params)}`);
+}
+
+// ----- Supplier Stock & Sales (stock value, sales, margin, sales contribution; whole / store / both) -----
+function supplierStockSalesQuery({ tenantId, storeId, from, to, scope, mode, showAll }, withShowAll) {
+  return qs({
+    tenant_id: tenantId, store_id: scope === 'store' ? storeId : '', from, to, scope, mode,
+    ...(withShowAll ? { show_all: showAll ? 'true' : 'false' } : {}),
+  });
+}
+
+export function supplierStockSales(params) {
+  return apiGet(`/api/reports/supplier-stock-sales${supplierStockSalesQuery(params)}`, { timeoutMs: 240000 });
+}
+
+export function supplierStockSalesExcel(params) {
+  return fetchBlob(`/api/reports/supplier-stock-sales/export.xlsx${supplierStockSalesQuery(params, true)}`);
+}
+
+// ---- Supplier export settings (per store + supplier; super admin) ----
+export function exportSettingsList() {
+  return apiGet('/api/legacy-order/export-settings');
+}
+
+export function exportSettingsSave(body) {
+  return apiPut('/api/legacy-order/export-settings', body);
+}
+
+export function exportSettingsDelete(storeName, supplierCode) {
+  return apiDelete(`/api/legacy-order/export-settings${qs({ store_name: storeName, supplier_code: supplierCode })}`);
+}

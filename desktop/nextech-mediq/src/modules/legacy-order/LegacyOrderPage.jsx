@@ -426,7 +426,34 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
   );
 }
 
-function StatusCell({ entry }) {
+// Long warning / failure text never grows the row: the cell is one fixed-size
+// line and the full message opens in a centred card.
+function statusText(entry) {
+  if (entry?.state === 'warning') return entry.message;
+  if (entry?.state === 'failed' || entry?.state === 'error') return entry.message || entry.job?.error || 'Failed';
+  return '';
+}
+
+function StatusCard({ name, entry, onContinue, onClose }) {
+  const warn = entry?.state === 'warning';
+  return (
+    <div className="lgo-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="lgo-modal lgo-status-card" role="dialog" aria-modal="true" aria-label={`${name} status`}>
+        <header className="lgo-modal-head">
+          <h3>{warn ? '⚠ Warning' : '✗ Failed'} · {name}</h3>
+          <button type="button" className="lgo-modal-x" aria-label="Close" onClick={onClose}>×</button>
+        </header>
+        <div className={`lgo-status-card-body ${warn ? 'lgo-warn' : 'lgo-bad'}`}>{statusText(entry)}</div>
+        <footer className="lgo-modal-foot">
+          <button type="button" className="ntm-button" onClick={onClose}>Close</button>
+          {warn && <button type="button" className="ntm-button ntm-button--primary" onClick={() => { onClose(); onContinue(); }}>Continue &amp; Process</button>}
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function StatusCell({ entry, onOpen }) {
   const job = entry?.job;
   switch (entry?.state) {
     case 'queued':
@@ -451,11 +478,11 @@ function StatusCell({ entry }) {
         </span>
       );
     case 'warning':
-      return <span className="lgo-status lgo-warn" title={entry.message}>⚠ {entry.message}</span>;
+      return <button type="button" className="lgo-status lgo-warn lgo-status-btn" title="Click for details" onClick={(e) => { e.stopPropagation(); onOpen?.(); }}><span className="lgo-msg">⚠ {entry.message}</span></button>;
     case 'failed':
     case 'error': {
-      const text = entry.message || job?.error || 'Failed';
-      return <span className="lgo-status lgo-bad" title={text}>✗ {text}</span>;
+      const text = statusText(entry);
+      return <button type="button" className="lgo-status lgo-bad lgo-status-btn" title="Click for details" onClick={(e) => { e.stopPropagation(); onOpen?.(); }}><span className="lgo-msg">✗ {text}</span></button>;
     }
     default:
       return <span className="lgo-muted">—</span>;
@@ -487,6 +514,19 @@ export function LegacyOrderPage() {
   const [pushingStock, setPushingStock] = useState(false);
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
+  const [cardStore, setCardStore] = useState(null);
+  const cardSeen = useRef({});
+
+  // A new warning pops its card once; later refreshes of the same text don't.
+  useEffect(() => {
+    Object.entries(run).forEach(([name, e]) => {
+      if (e?.state !== 'warning' || !e.message) { delete cardSeen.current[name]; return; }
+      if (cardSeen.current[name] !== e.message) {
+        cardSeen.current[name] = e.message;
+        setCardStore(name);
+      }
+    });
+  }, [run]);
 
   const flashToast = useCallback((text, kind = 'ok') => {
     setToast({ text, kind });
@@ -643,6 +683,7 @@ export function LegacyOrderPage() {
         mode: c.mode || 'local',
         confirmed_stale_order: Boolean(acknowledge),
         compare_mode: compareRef.current[name] || null,
+        notify_group: c.notify !== false,
       });
       patchRun(name, { state: 'running' });
       const job = await watch(jobId, name);
@@ -1046,9 +1087,13 @@ export function LegacyOrderPage() {
                           {COMPARE_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                         </select>
                       </td>
-                      <td className="lgo-left lgo-status-col"><StatusCell entry={entry} /></td>
+                      <td className="lgo-left lgo-status-col"><StatusCell entry={entry} onOpen={() => setCardStore(name)} /></td>
                       <td className="lgo-action-col" onClick={(e) => e.stopPropagation()}>
                         <div className="lgo-action-group">
+                          <label className="lgo-inline" title="Send the order summary image to the store's WhatsApp group when this run finishes. Untick for an HO / warehouse order.">
+                            <input type="checkbox" checked={(cfg[name] || {}).notify !== false} disabled={busy}
+                              onChange={(e) => patchCfg(name, { notify: e.target.checked })} /> Group image
+                          </label>
                           {entry?.state === 'warning' ? (
                             <button type="button" className="ntm-button lgo-btn" onClick={() => enqueue([name], true)}>Continue &amp; Process</button>
                           ) : (
@@ -1095,6 +1140,10 @@ export function LegacyOrderPage() {
           {logEntry?.job?.warning && <div className="lgo-log-line lgo-warn">{logEntry.job.warning}</div>}
         </div>
       </div>
+
+      {cardStore && statusText(run[cardStore]) && (
+        <StatusCard name={cardStore} entry={run[cardStore]} onContinue={() => enqueue([cardStore], true)} onClose={() => setCardStore(null)} />
+      )}
 
       {morningOpen && (
         <MorningOrderDialog

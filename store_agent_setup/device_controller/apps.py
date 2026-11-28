@@ -678,7 +678,10 @@ PRODUCT_NAME = "NEXORA MEDIQ"
 # (PCs not yet updated past the rebrand) remain discoverable/updatable during
 # the transition window -- see doc 24 Phase 5 report, Watchdog/Controller
 # coordination section.
-_LEGACY_PRODUCT_NAMES = ("Axythic Supplier Stock",)
+# "NexTech Supplier Stock" is the CURRENT Stock Client productName
+# (desktop/supplier-stock-client/package.json); without it the controller
+# could not find, open or update any 0.1.72+ install.
+_LEGACY_PRODUCT_NAMES = ("Axythic Supplier Stock", "NexTech Supplier Stock")
 
 
 def _uninstall_key_dirs(winreg, sub):

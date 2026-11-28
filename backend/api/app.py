@@ -177,6 +177,7 @@ from modules.mobile_bff.router import router as mobile_bff_router
 from modules.mobile_bff.repository import ensure_schema as ensure_mobile_bff_schema
 from repositories.tenant_repository import TenantRepository
 from modules.ho_ops.router import router as ho_ops_router
+from modules.ho_federation.router import router as ho_federation_router
 from modules.bootstrap.router import (
     router as bootstrap_router,
     admin_router as ho_routes_admin_router,
@@ -439,6 +440,10 @@ app.include_router(supplier_stock_analysis_router)
 app.include_router(supplier_mail_import_router)
 app.include_router(procurement_router)
 app.include_router(reports_router)
+from modules.user_prefs.router import router as user_prefs_router
+app.include_router(user_prefs_router)
+from modules.customer_enquiry.router import router as customer_enquiry_router
+app.include_router(customer_enquiry_router)
 app.include_router(expiry_report_router)
 app.include_router(expiry_stock_router)
 app.include_router(nonmoving_report_router)
@@ -476,6 +481,7 @@ app.include_router(mobile_bff_router)
 app.include_router(bootstrap_router)
 app.include_router(ho_routes_admin_router)
 app.include_router(ho_ops_router)
+app.include_router(ho_federation_router)
 app.include_router(device_auth_router)
 app.include_router(device_agent_router)
 app.include_router(device_admin_router)
@@ -520,6 +526,17 @@ def _start_distribution_auto_on_startup():
         print("[DISTRIBUTION_AUTO] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_distribution_daily_on_startup():
+    # Daily NMW stock report to every store group inside 13:00-14:00 (no-op
+    # when DISTRIBUTION_DAILY_SOURCES is unset). See distribution_daily.py.
+    try:
+        from modules.procurement import distribution_daily
+        distribution_daily.start_background_loop()
+    except Exception:
+        import traceback
+        print("[DISTRIBUTION_DAILY] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_legacy_evening_order_on_startup():
     # Evening (second) order at the time set in Legacy Order > Settings
     # (off until enabled there). See legacy_order/evening_order.py.
@@ -529,6 +546,16 @@ def _start_legacy_evening_order_on_startup():
     except Exception:
         import traceback
         print("[EVENING_ORDER] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
+def _start_legacy_saturday_order_on_startup():
+    # Saturday 15:00-16:00 regular order, no compare. See legacy_order/saturday_order.py.
+    try:
+        from modules.legacy_order import saturday_order
+        saturday_order.start_background_loop()
+    except Exception:
+        import traceback
+        print("[SATURDAY_ORDER] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
 def _start_legacy_morning_order_on_startup():

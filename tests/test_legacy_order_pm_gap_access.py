@@ -41,3 +41,8 @@ def test_store_user_who_is_not_pm_cannot_sign_off(pm):
     clerk = {"role_names": ["Store Staff"], "sub": "u2"}
     with pytest.raises(HTTPException):
         r.require_order_console_access(_Req("POST", "/api/legacy-order/orders/SMG/gap-review/complete"), clerk)
+
+
+def test_pm_can_mark_the_day_summary_sent(pm):
+    assert r.require_order_console_access(_Req("POST", "/api/legacy-order/orders/SMG/daily-summary/sent"), pm) is pm
+    assert r.require_order_console_access(_Req("GET", "/api/legacy-order/orders/SMG/daily-summary/status"), pm) is pm

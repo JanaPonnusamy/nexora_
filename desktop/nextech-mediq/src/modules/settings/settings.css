@@ -1,0 +1,16 @@
+/* Settings: two balanced columns instead of one narrow strip. */
+.ntm-settings__top { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 8px; }
+
+.ntm-settings__cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 16px;
+  align-items: start;
+}
+
+.ntm-settings__col { min-width: 0; }
+.ntm-settings__col .ntm-form { max-width: none; }
+
+@media (max-width: 1100px) {
+  .ntm-settings__cols { grid-template-columns: minmax(0, 1fr); }
+}

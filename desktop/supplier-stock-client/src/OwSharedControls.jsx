@@ -25,8 +25,8 @@ export const OW_EXPORT_COLUMN_DEFS = [
   { key: 'category', label: 'Category', required: false },
   { key: 'subLocation', label: 'Sub Location', required: false },
   { key: 'rack', label: 'Rack', required: false },
-  { key: 'supplierProductCode', label: 'Supplier Code', required: false },
-  { key: 'supplierProductName', label: 'Supplier Name', required: false }
+  { key: 'supplierProductCode', label: 'Supplier Product Code', required: false },
+  { key: 'supplierProductName', label: 'Supplier Product Name', required: false }
 ];
 
 // Ordered list of column keys for a grid (saved order first, then any new base

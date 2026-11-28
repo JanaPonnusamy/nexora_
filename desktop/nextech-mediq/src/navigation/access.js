@@ -19,7 +19,7 @@ const PURCHASE_FAMILY = new Set([
   'non-moving-stock',
   'previous-order-comparison',
 ]);
-const SUPER_ONLY = new Set(['administration', 'platform-admin', 'legacy-order', 'sync-live', 'sync-history', 'store-health', 'device-control', 'remote-terminal']);
+const SUPER_ONLY = new Set(['supplier-overview', 'supplier-stock-sales', 'store-reports', 'monthly-sales', 'daily-sales-summary', 'administration', 'platform-admin', 'legacy-order', 'export-settings', 'sync-live', 'sync-history', 'store-health', 'device-control', 'remote-terminal', 'ho-federation']);
 
 function normalizedRoleNames(user) {
   return (user?.roles || [])
@@ -119,20 +119,22 @@ export function visibleNavItems(user) {
     return NAV_SECTIONS.filter((item) => item.id === 'settings' || item.id === 'label-export');
   }
   if (isStockViewerOnly(user)) {
-    return NAV_SECTIONS.filter((item) => STOCK_FAMILY.has(item.id));
+    return NAV_SECTIONS.filter((item) => STOCK_FAMILY.has(item.id) || item.id === 'customer-enquiry');
   }
   if (isStockAndLabelViewer(user)) {
-    return NAV_SECTIONS.filter((item) => STOCK_FAMILY.has(item.id) || item.id === 'label-export');
+    return NAV_SECTIONS.filter((item) => STOCK_FAMILY.has(item.id) || item.id === 'label-export' || item.id === 'customer-enquiry');
   }
   if (isSmsPurchaseManagerOnly(user)) {
     const ids = new Set([
       'stock-enquiry',
+      'customer-enquiry',
       'network-stock',
       'procurement-workspace',
       'supplier-stock',
       'supplier-stock-list',
       'order-entry',
       'previous-order-comparison',
+      'my-whatsapp',
       'settings',
     ]);
     return NAV_SECTIONS.filter((item) => ids.has(item.id));
@@ -146,7 +148,7 @@ export function visibleNavItems(user) {
   const moduleFilter = modules.length > 0 && !superAdmin;
 
   return NAV_SECTIONS.filter((item) => {
-    if (item.id === 'dashboard' || item.id === 'settings') return true;
+    if (item.id === 'dashboard' || item.id === 'settings' || item.id === 'customer-enquiry' || item.id === 'my-whatsapp') return true;
     if (SUPER_ONLY.has(item.id)) return superAdmin;
     if (PURCHASE_FAMILY.has(item.id)) return superAdmin || purchase;
     if (SALES_FAMILY.has(item.id)) return !salesmanOnly;
@@ -199,6 +201,7 @@ export function resolvePathForUser(user, pathname) {
   const allowed = visibleNavItems(user);
   if (!allowed.length) return '/dashboard';
   const path = pathname || '/';
+  if (path === '/help') return null;
   if (allowed.some((item) => pathMatches(item, path))) return null;
   const next = allowed.find((item) => isNavItemEnabled(item)) || allowed[0];
   return next?.path || '/dashboard';

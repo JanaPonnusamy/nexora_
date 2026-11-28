@@ -9,8 +9,55 @@ import { api } from './api/client.js';
 
 const MESSAGE_TYPE_LABEL = {
   ORDER_GENERATED: 'Order generated', STOCK_LIST: 'Stock list', TIME_LIST: 'Time list',
-  STOCK_READY: 'Stock ready', ENTRY_READY: 'Entry ready',
+  STOCK_READY: 'Stock ready', ENTRY_READY: 'Entry ready', DAILY_SUMMARY: 'Day summary (8 PM)',
 };
+
+// Order summary image: bills in 90 days that make a product fast / medium /
+// slow moving, and the min-days from which an order counts as an HO order
+// (never announced in a store group).
+function NoticeSettings({ session }) {
+  const [form, setForm] = useState(null);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api.legacyOrderNoticeSettings(session).then(setForm).catch((e) => setError(e.message || 'Could not load.'));
+  }, [session]);
+  if (!form) return error ? <div className="status-line error">{error}</div> : null;
+  const field = (key, label, hint) => (
+    <label className="poe-form-row" title={hint}>
+      <span>{label}</span>
+      <input type="number" min="1" max="400" value={form[key]} onChange={(e) => { setNote(''); setForm({ ...form, [key]: e.target.value }); }} style={{ maxWidth: 90 }} />
+    </label>
+  );
+  const save = async () => {
+    setError('');
+    try {
+      setForm(await api.legacySaveOrderNoticeSettings({
+        fast_bills: Number(form.fast_bills), medium_bills: Number(form.medium_bills),
+        slow_bills: Number(form.slow_bills), ho_min_days: Number(form.ho_min_days),
+      }, session));
+      setNote('Saved.');
+    } catch (e) {
+      setError(e.message || 'Could not save.');
+    }
+  };
+  return (
+    <section className="poe-card">
+      <header className="poe-card-head"><h3>Order summary image · movement</h3></header>
+      <div className="poe-form">
+        {field('fast_bills', 'Fast moving: bills in 90 days ≥', 'Sold in this many bills or more in the last 90 days')}
+        {field('medium_bills', 'Medium moving: bills in 90 days ≥', 'Below fast, at or above this')}
+        {field('slow_bills', 'Slow moving: bills in 90 days ≥', 'Below medium, at or above this')}
+        {field('ho_min_days', 'HO order when min days ≥', 'An order built with min days at or above this is an HO / warehouse order: no group image')}
+        {error && <div className="status-line error">{error}</div>}
+        <div className="poe-form-row">
+          <button type="button" className="primary-button" onClick={save}>Save</button>
+          {note && <span className="lgo-ok">{note}</span>}
+        </div>
+      </div>
+    </section>
+  );
+}
 
 export default function OrderAutomationSettings({ session }) {
   const [stores, setStores] = useState([]);
@@ -105,6 +152,8 @@ export default function OrderAutomationSettings({ session }) {
 
       {error && <div className="status-line error">{error}</div>}
       {note && <div className="status-line lgo-ok">{note}</div>}
+
+      <NoticeSettings session={session} />
 
       {!automation ? <p className="poe-muted">Loading…</p> : (
         <>

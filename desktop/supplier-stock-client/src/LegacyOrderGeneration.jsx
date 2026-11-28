@@ -627,6 +627,7 @@ export default function LegacyOrderGeneration({ session, hidden }) {
         mode: c.mode || 'local',
         confirmed_stale_order: Boolean(acknowledge),
         compare_mode: compareRef.current[name] || null,
+        notify_group: c.notify !== false,
       }, sessionRef.current);
       patchRun(name, { state: 'running' });
       const job = await watch(jobId, name);
@@ -982,6 +983,10 @@ export default function LegacyOrderGeneration({ session, hidden }) {
                       <td className="trp-left lgo-status-col"><StatusCell entry={entry} onExpand={(kind, message) => setStatusCard({ kind, message })} /></td>
                       <td className="lgo-action-col" onClick={(e) => e.stopPropagation()}>
                         <div className="lgo-action-group">
+                          <label className="lgo-inline" title="Send the order summary image to the store's WhatsApp group when this run finishes. Untick for an HO / warehouse order.">
+                            <input type="checkbox" checked={(cfg[name] || {}).notify !== false} disabled={busy}
+                              onChange={(e) => patchCfg(name, { notify: e.target.checked })} /> Group image
+                          </label>
                           {entry?.state === 'warning' ? (
                             <button type="button" className="secondary-button lgo-btn" onClick={() => enqueue([name], true)}>Continue &amp; Process</button>
                           ) : (

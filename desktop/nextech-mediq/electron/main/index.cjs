@@ -4,6 +4,7 @@ const path = require('path');
 const { app, BrowserWindow, shell } = require('electron');
 const { secureWebPreferences, isNavigationAllowed } = require('../security/windowDefaults.cjs');
 const { registerIpcHandlers } = require('../ipc/registerHandlers.cjs');
+const webPanel = require('./webPanel.cjs');
 
 if (!app.isPackaged) {
   app.setPath('userData', path.join(app.getPath('temp'), 'nextech-mediq-dev'));
@@ -29,8 +30,11 @@ function createMainWindow() {
     autoHideMenuBar: true,
     backgroundColor: '#0B1220',
     icon: path.join(__dirname, '..', '..', 'src', 'assets', 'branding', 'icon.ico'),
-    webPreferences: secureWebPreferences(path.join(__dirname, '..', 'preload', 'index.cjs')),
+    webPreferences: secureWebPreferences(path.join(__dirname, '..', 'preload', 'index.cjs'), { webviewTag: true }),
   });
+
+  // Supplier portal <webview>s (Customer Enquiry / Procurement web panel).
+  webPanel.attach(win);
 
   // Default every fresh launch to a maximized framed window. maximize()
   // keeps the Windows title bar and min/max/close controls; it is not
@@ -93,6 +97,9 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(() => {
     registerIpcHandlers();
+    webPanel.init();
+    // The user's own WhatsApp (same module as the Stock Client).
+    require('./whatsapp.cjs').init();
     mainWindow = createMainWindow();
 
     app.on('activate', () => {
