@@ -1,0 +1,187 @@
+/* ==========================================================================
+   Page chrome — unified page title, icon tile, control sizing and
+   no-wrap toolbars. Derived from the OpenAI (GPT-5) design review of the
+   procurement screens, corrected for dark mode and for scale-to-fit:
+     - icon tiles tint with color-mix(... transparent) instead of white so they
+       work in both themes;
+     - scale-down uses CSS zoom (layout-aware) not transform:scale, which left
+       dead space and broke scrolling.
+   ========================================================================== */
+
+:root {
+  --nx-ctl-h: 36px;
+  --nx-ctl-radius: 9px;
+  --nx-ctl-font: 13px;
+  --nx-label-font: 11.5px;
+  --nx-tile: 34px;
+  --nx-tile-icon: 18px;
+  --nx-title-font: 20px;
+  /* Design width every scale-to-fit page is laid out at. */
+  --nx-fit-width: 1240px;
+}
+
+/* ---- Page icon tile (always the sidebar icon) ---------------------------- */
+.nx-page-icon {
+  --nx-page-accent: #4c6ef5;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: var(--nx-tile);
+  height: var(--nx-tile);
+  border-radius: 10px;
+  color: var(--nx-page-accent);
+  background:
+    linear-gradient(145deg,
+      color-mix(in srgb, var(--nx-page-accent) 22%, transparent),
+      color-mix(in srgb, var(--nx-page-accent) 8%, transparent));
+  border: 1px solid color-mix(in srgb, var(--nx-page-accent) 30%, transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--nx-page-accent) 22%, transparent),
+              inset 0 1px 0 rgba(255, 255, 255, .35);
+}
+.nx-page-icon .bi {
+  font-size: var(--nx-tile-icon);
+  line-height: 1;
+  /* bootstrap-icons glyphs sit 1px low inside a grid cell */
+  transform: translateY(.5px);
+}
+.nx-page-icon--sm { --nx-tile: 28px; --nx-tile-icon: 15px; border-radius: 8px; }
+
+/* ---- Page title: one pattern everywhere --------------------------------- */
+.nx-page-title,
+.legacy-order .lo-header h1.nx-page-title,
+.pm-admin__title.nx-page-title,
+.pm-top__brand.nx-page-title,
+.pm-header__title.nx-page-title,
+.pm-launch__brand.nx-page-title,
+.page-header__title.nx-page-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  min-width: 0;
+  font-size: var(--nx-title-font);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.nx-page-title > .bi { display: none; } /* legacy inline icons replaced by the tile */
+.nx-page-title__text { overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- Procurement: one control height, one label size -------------------- */
+.pm-admin__ctx > select,
+.pm-admin__ctx .pm-input,
+.pm-admin__ctx .pm-btn,
+.pm-admin__ctx .ds-filter-select,
+.pm-admin__form .pm-input,
+.pm-admin__form .pm-btn,
+.pm-admin__form select,
+.pm-admin__field > select,
+.pm-admin__field > input,
+.pm-top .ds-filter-select,
+.pm-top .ds-filter-action,
+.pm-top .pi-storepick__btn,
+.lo-header .ds-filter-select,
+.lo-header .lo-btn,
+.pr-toolbar .form-select,
+.pr-toolbar .form-control,
+.pr-toolbar .btn {
+  height: var(--nx-ctl-h);
+  min-height: var(--nx-ctl-h);
+  border-radius: var(--nx-ctl-radius);
+  font-size: var(--nx-ctl-font);
+}
+.pm-admin__ctx .pm-btn,
+.pm-admin__form .pm-btn,
+.pr-toolbar .btn,
+.lo-header .lo-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding-block: 0; }
+.pm-admin__ctx .pm-btn--ghost:only-of-type,
+.lo-header .lo-btn:has(> .bi:only-child) { width: var(--nx-ctl-h); padding: 0; }
+
+.pm-top .ds-filter-tabs { height: var(--nx-ctl-h); align-items: stretch; }
+.pm-top .ds-filter-tabs button { display: inline-flex; align-items: center; }
+
+.pm-admin__field,
+.ds-filter-field > span,
+.pm-launch__field {
+  font-size: var(--nx-label-font);
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--nx-text-muted, var(--bs-secondary-color, #64748b));
+}
+
+/* ---- No-wrap rows: components keep their positions ---------------------- */
+.pm-admin__head,
+.pm-admin__ctx,
+.pm-admin__form,
+.pm-top,
+.pm-top__ctx,
+.pm-header__tabs,
+.lo-header,
+.lo-header .lo-actions,
+.pr-toolbar {
+  flex-wrap: nowrap !important;
+}
+.pm-admin__head,
+.pm-top,
+.lo-header { align-items: center; gap: 12px; }
+.pm-admin__ctx > select,
+.pm-admin__ctx .ds-filter-select { width: 190px; min-width: 0; flex: 0 1 190px; }
+
+/* Pharmacy Reports toolbar: fixed-width controls on one row (Bootstrap's
+   .form-select is width:100%, which stacked every dropdown on its own line). */
+.pr-toolbar > .form-select { flex: 0 0 auto; width: 180px; min-width: 0; }
+.pr-toolbar > .form-select:first-child { width: 220px; }
+.pr-toolbar > input[type='month'] { flex: 0 0 auto; width: 150px; min-width: 0; }
+.pr-toolbar > .btn:first-of-type { margin-left: auto; }
+
+/* Console header checkbox: label beside the box, same height as controls */
+.pm-console__opt { min-height: var(--nx-ctl-h); }
+
+/* ---- Scale-to-fit -------------------------------------------------------
+   AppShell adds .is-fit + --nx-fit-zoom to .app-main when the content area is
+   narrower than --nx-fit-width. The page is laid out at the design width and
+   zoomed down, so nothing reflows to a new line — only the scale changes. */
+.app-main.is-fit > * {
+  zoom: var(--nx-fit-zoom, 1);
+  width: var(--nx-fit-width);
+  max-width: none;
+  min-width: var(--nx-fit-width);
+}
+
+/* ---- Multicolor navigation icons ----------------------------------------
+   Every sidebar / flyout / page-title icon gets its own accent (see
+   components/sidebar/navAccent.ts) rendered as a two-stop gradient glyph, so
+   the nav reads as a colourful, modern icon set instead of one grey tone. */
+.app-nav__icon[style*='--nav-accent'],
+.nav-flyout__icon[style*='--nav-accent'],
+.nx-page-icon[style*='--nav-accent'] .bi {
+  color: var(--nav-accent);
+}
+.app-nav__icon[style*='--nav-accent']::before,
+.nav-flyout__icon[style*='--nav-accent']::before,
+.nx-page-icon[style*='--nav-accent'] .bi::before {
+  background: linear-gradient(135deg, var(--nav-accent) 15%, var(--nav-accent-2, var(--nav-accent)) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+/* Keep the gradient on hover / active instead of the old inherit-to-ink rule. */
+.nav-flyout__link:hover .nav-flyout__icon[style*='--nav-accent'],
+.nav-flyout__link.is-active .nav-flyout__icon[style*='--nav-accent'] { color: var(--nav-accent); }
+.nav-flyout__icon[style*='--nav-accent'] { font-size: 1rem; }
+
+/* Active / current sidebar rows: a soft tile in the icon's own colour. */
+.app-nav__row.is-active:has(> .app-nav__icon[style*='--nav-accent']),
+.app-nav__row.is-current:has(> .app-nav__icon[style*='--nav-accent']) {
+  background: color-mix(in srgb, var(--nx-accent, #4c6ef5) 10%, transparent);
+}
+.app-nav__row:hover > .app-nav__icon[style*='--nav-accent'] { filter: saturate(1.25) brightness(1.05); }
+.app-nav__icon { transition: filter .15s ease, transform .15s ease; }
+.app-nav__row:hover > .app-nav__icon { transform: scale(1.08); }
+
+@media print {
+  .app-nav__icon::before,
+  .nav-flyout__icon::before,
+  .nx-page-icon .bi::before { -webkit-text-fill-color: currentColor; background: none; }
+}

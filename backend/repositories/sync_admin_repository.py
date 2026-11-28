@@ -17,12 +17,40 @@ business tables.
 """
 
 import datetime
+import threading
+import time
 
 from config.database import get_connection
 from modules.sync.scheduler_time import next_grid_boundary as _next_grid_boundary
 from modules.sync import scheduler_repository as _scheduler_repo
 
 STALE_SALE_BILL_MINUTES = 30
+
+# Dashboard reads (control center / history / overview) used to run the
+# reaper's UPDATEs on EVERY poll -- the Sync Live page polls every few
+# seconds, so that was several write statements per second against
+# sync_execution. Read paths now reap at most once per interval; the
+# scheduler tick still calls _reap_stale_executions directly (unthrottled)
+# before it claims work, so correctness there is unchanged.
+_READ_REAP_MIN_INTERVAL_SECONDS = 15.0
+_read_reap_lock = threading.Lock()
+_read_reap_last = 0.0
+
+# Sargable "start of today / yesterday" on the DB server clock (same clock as
+# GETDATE() everywhere else), instead of CAST(started_at AS DATE) = ... which
+# forces a scan of sync_execution.
+_SQL_TODAY = "CAST(CAST(GETDATE() AS DATE) AS DATETIME)"
+_SQL_YESTERDAY = "DATEADD(DAY, -1, CAST(CAST(GETDATE() AS DATE) AS DATETIME))"
+
+
+def _read_reap_due():
+    global _read_reap_last
+    with _read_reap_lock:
+        now = time.monotonic()
+        if now - _read_reap_last < _READ_REAP_MIN_INTERVAL_SECONDS:
+            return False
+        _read_reap_last = now
+        return True
 
 
 def _iso(value):
@@ -108,10 +136,15 @@ class SyncAdminRepository:
             """)
         cur.connection.commit()
 
+    def _reap_for_read(self, cur):
+        """Throttled reaper for dashboard read endpoints (see module note)."""
+        if _read_reap_due():
+            self._reap_stale_executions(cur)
+
     def control_center(self):
         conn = get_connection()
         cur = conn.cursor()
-        self._reap_stale_executions(cur)
+        self._reap_for_read(cur)
 
         cur.execute("SELECT COUNT(*) FROM dbo.stores WHERE is_active = 1")
         total = cur.fetchone()[0]
@@ -131,9 +164,9 @@ class SyncAdminRepository:
         queued = cur.fetchone()[0]
         # History/KPIs come from the live runtime table dbo.sync_execution (the
         # legacy dbo.sync_execution_history is never populated by the engine).
-        cur.execute("SELECT COUNT(*) FROM dbo.sync_execution WHERE execution_status = 'COMPLETED' AND CAST(started_at AS DATE) = CAST(GETDATE() AS DATE)")
+        cur.execute(f"SELECT COUNT(*) FROM dbo.sync_execution WHERE execution_status = 'COMPLETED' AND started_at >= {_SQL_TODAY}")
         completed_today = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM dbo.sync_execution WHERE execution_status = 'FAILED' AND CAST(started_at AS DATE) = CAST(GETDATE() AS DATE)")
+        cur.execute(f"SELECT COUNT(*) FROM dbo.sync_execution WHERE execution_status = 'FAILED' AND started_at >= {_SQL_TODAY}")
         failed_today = cur.fetchone()[0]
 
         kpis = {
@@ -208,6 +241,253 @@ class SyncAdminRepository:
 
         conn.close()
         return {"kpis": kpis, "stores": stores}
+
+    # ===== Sync Overview (one-call dashboard) =====
+
+    def overview(self, tenant_id=None, recent_limit=10):
+        """Everything the Sync Live dashboard renders, in ONE request and ONE
+        connection: tenants, store grid (with tenant + last execution),
+        today/yesterday KPIs, recent activity and (only while something is
+        actually running) live per-store progress.
+
+        Replaces the page's old fan-out (control-center + stores + tenants +
+        history?limit=200 + live, polled every 2s)."""
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            self._reap_for_read(cur)
+
+            # Optional tenant scope.
+            store_where = "WHERE s.tenant_id = ?" if tenant_id else ""
+            exec_scope = (
+                "AND e.store_id IN (SELECT st.store_id FROM dbo.stores st WHERE st.tenant_id = ?)"
+                if tenant_id else ""
+            )
+            scope_params = [tenant_id] if tenant_id else []
+
+            def run(sql, params):
+                if params:
+                    cur.execute(sql, params)
+                else:
+                    cur.execute(sql)
+
+            # -- Tenants (always the full list: it feeds the tenant picker) --
+            cur.execute("SELECT tenant_id, tenant_name, is_active FROM dbo.tenants ORDER BY tenant_name")
+            tenants = [{
+                "tenant_id": str(r[0]),
+                "tenant_name": r[1],
+                "is_active": bool(r[2]),
+            } for r in cur.fetchall()]
+
+            # -- Execution KPIs: today vs yesterday + in-flight counts --
+            run(f"""
+            SELECT
+                SUM(CASE WHEN e.execution_status = 'RUNNING' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN e.execution_status = 'PAUSED' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN e.execution_status IN ('QUEUED','PENDING') THEN 1 ELSE 0 END),
+                SUM(CASE WHEN e.started_at >= {_SQL_TODAY} AND e.execution_status = 'COMPLETED' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN e.started_at >= {_SQL_TODAY} AND e.execution_status = 'FAILED' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN e.started_at >= {_SQL_TODAY} AND e.execution_status = 'SKIPPED' THEN 1 ELSE 0 END),
+                AVG(CASE WHEN e.started_at >= {_SQL_TODAY} AND e.execution_status = 'COMPLETED' AND e.completed_at IS NOT NULL
+                         THEN DATEDIFF(SECOND, e.started_at, e.completed_at) END),
+                SUM(CASE WHEN e.started_at < {_SQL_TODAY} AND e.execution_status = 'COMPLETED' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN e.started_at < {_SQL_TODAY} AND e.execution_status = 'FAILED' THEN 1 ELSE 0 END),
+                AVG(CASE WHEN e.started_at < {_SQL_TODAY} AND e.execution_status = 'COMPLETED' AND e.completed_at IS NOT NULL
+                         THEN DATEDIFF(SECOND, e.started_at, e.completed_at) END)
+            FROM dbo.sync_execution e
+            WHERE (e.started_at >= {_SQL_YESTERDAY}
+                   OR e.execution_status IN ('RUNNING','PAUSED','QUEUED','PENDING'))
+              {exec_scope}
+            """, scope_params)
+            k = cur.fetchone() or [None] * 10
+            running, paused, pending = int(k[0] or 0), int(k[1] or 0), int(k[2] or 0)
+            completed_today, failed_today, skipped_today = int(k[3] or 0), int(k[4] or 0), int(k[5] or 0)
+            avg_today = int(k[6]) if k[6] is not None else None
+            completed_y, failed_y = int(k[7] or 0), int(k[8] or 0)
+            avg_y = int(k[9]) if k[9] is not None else None
+
+            # -- Rows synced today vs yesterday (table summary rows only) --
+            detail_scope = (
+                "AND d.execution_id IN (SELECT e.execution_id FROM dbo.sync_execution e "
+                "WHERE e.store_id IN (SELECT st.store_id FROM dbo.stores st WHERE st.tenant_id = ?))"
+                if tenant_id else ""
+            )
+            run(f"""
+            SELECT
+                ISNULL(SUM(CASE WHEN d.created_at >= {_SQL_TODAY}
+                                THEN CAST(ISNULL(d.rows_uploaded, d.rows_processed) AS BIGINT) END), 0),
+                ISNULL(SUM(CASE WHEN d.created_at < {_SQL_TODAY}
+                                THEN CAST(ISNULL(d.rows_uploaded, d.rows_processed) AS BIGINT) END), 0)
+            FROM dbo.sync_execution_details d
+            WHERE d.chunk_no = 0 AND d.created_at >= {_SQL_YESTERDAY}
+              {detail_scope}
+            """, scope_params)
+            rr = cur.fetchone() or [0, 0]
+            rows_today, rows_y = int(rr[0] or 0), int(rr[1] or 0)
+
+            # -- Store grid --
+            run(f"""
+            SELECT s.store_id, s.store_code, s.store_name, s.tenant_id, t.tenant_name, s.is_active,
+                reg.connection_type, reg.last_heartbeat, reg.agent_version,
+                CASE WHEN reg.last_heartbeat >= DATEADD(SECOND, -90, GETDATE()) THEN 1 ELSE 0 END AS online,
+                le.execution_status, le.started_at, le.completed_at, le.sync_mode,
+                lc.last_sync,
+                (SELECT COUNT(*) FROM dbo.sync_execution r
+                  WHERE r.store_id = s.store_id AND r.execution_status = 'RUNNING') AS running,
+                lb.BillAt, lb.BNumber, lg.Grnnumber, lg.grndate
+            FROM dbo.stores s
+            LEFT JOIN dbo.tenants t ON t.tenant_id = s.tenant_id
+            OUTER APPLY (
+                SELECT TOP 1 x.connection_type, x.last_heartbeat, x.agent_version
+                FROM dbo.store_agent_registry x
+                WHERE x.store_id = s.store_id AND x.is_active = 1
+                ORDER BY x.last_heartbeat DESC
+            ) reg
+            OUTER APPLY (
+                SELECT TOP 1 e.execution_status, e.started_at, e.completed_at, e.sync_mode
+                FROM dbo.sync_execution e
+                WHERE e.store_id = s.store_id
+                ORDER BY e.started_at DESC
+            ) le
+            OUTER APPLY (
+                SELECT MAX(h.completed_at) AS last_sync
+                FROM dbo.sync_execution h
+                WHERE h.store_id = s.store_id AND h.execution_status = 'COMPLETED'
+            ) lc
+            OUTER APPLY (
+                SELECT TOP 1 si.BNumber, COALESCE(si.Billtime, si.BillDate) AS BillAt
+                FROM sync.SaleInformation si
+                WHERE si.store_id = s.store_id
+                ORDER BY si.BillDate DESC, si.Billtime DESC
+            ) lb
+            OUTER APPLY (
+                SELECT TOP 1 pt.Grnnumber, pt.grndate
+                FROM sync.PurchaseTrans pt
+                WHERE pt.store_id = s.store_id AND pt.InvoiceSeries = 'IV'
+                ORDER BY pt.ID DESC
+            ) lg
+            {store_where}
+            ORDER BY t.tenant_name, s.store_code
+            """, scope_params)
+            stores = []
+            for r in cur.fetchall():
+                is_active = bool(r[5])
+                online = bool(r[9])
+                is_running = (r[15] or 0) > 0
+                last_sale_bill = r[16]
+                bill_age = (
+                    int((_now() - last_sale_bill).total_seconds() // 60)
+                    if last_sale_bill else None
+                )
+                stores.append({
+                    "store_id": str(r[0]),
+                    "store_code": r[1],
+                    "store_name": r[2],
+                    "tenant_id": str(r[3]) if r[3] else None,
+                    "tenant_name": r[4],
+                    "is_active": is_active,
+                    "connection_type": r[6],
+                    "last_heartbeat": _iso(r[7]),
+                    "agent_version": r[8],
+                    "agent_status": "Online" if online else "Offline",
+                    "last_execution_status": r[10],
+                    "last_execution_started_at": _iso(r[11]),
+                    "last_execution_completed_at": _iso(r[12]),
+                    "last_execution_mode": r[13],
+                    "last_sync": _iso(r[14]),
+                    "is_syncing": is_running,
+                    "last_sale_bill_at": _iso(last_sale_bill),
+                    "last_sale_bill_minutes_ago": bill_age,
+                    "sale_bill_stale": bill_age is None or bill_age > STALE_SALE_BILL_MINUTES,
+                    "last_bill_no": str(r[17]).strip() if r[17] is not None else None,
+                    "last_grn_no": r[18],
+                    "last_grn_at": _iso(r[19]),
+                })
+
+            # -- Recent activity (light: no per-row chunk aggregates) --
+            run(f"""
+            SELECT TOP {int(recent_limit)} e.execution_id, e.store_id, s.store_code, s.store_name,
+                t.tenant_name, e.execution_type, e.sync_mode, e.execution_status, e.trigger_type,
+                e.started_at, e.completed_at,
+                DATEDIFF(SECOND, e.started_at, ISNULL(e.completed_at, GETDATE())),
+                e.skip_reason
+            FROM dbo.sync_execution e
+            LEFT JOIN dbo.stores s ON s.store_id = e.store_id
+            LEFT JOIN dbo.tenants t ON t.tenant_id = s.tenant_id
+            WHERE 1 = 1 {exec_scope}
+            ORDER BY e.started_at DESC
+            """, scope_params)
+            recent = [{
+                "execution_id": str(r[0]),
+                "store_id": str(r[1]) if r[1] else None,
+                "store_code": r[2],
+                "store_name": r[3],
+                "tenant_name": r[4],
+                "execution_type": r[5],
+                "sync_mode": r[6],
+                "status": r[7],
+                "trigger_type": r[8],
+                "started_at": _iso(r[9]),
+                "completed_at": _iso(r[10]),
+                "duration_seconds": r[11],
+                "skip_reason": r[12],
+            } for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+        # Live per-store progress only when something is in flight -- the
+        # live query does several lookups per RUNNING execution.
+        live = []
+        if running or paused:
+            from modules.sync import runtime_repository
+            store_ids = {s["store_id"] for s in stores}
+            live = [row for row in runtime_repository.get_live_status() if row["store_id"] in store_ids]
+
+        active_stores = [s for s in stores if s["is_active"]]
+        online = sum(1 for s in active_stores if s["agent_status"] == "Online")
+        syncing = sum(1 for s in active_stores if s["is_syncing"])
+        finished_today = completed_today + failed_today
+        finished_y = completed_y + failed_y
+
+        def rate(ok, total):
+            return round(ok / total * 100, 1) if total else None
+
+        return {
+            "generated_at": _now().isoformat(),
+            "tenant_id": tenant_id,
+            "tenants": tenants,
+            "summary": {
+                "tenants_total": len(tenants) if not tenant_id else 1,
+                "tenants_active": sum(1 for t in tenants if t["is_active"] and (not tenant_id or t["tenant_id"] == str(tenant_id))),
+                "stores_total": len(stores),
+                "stores_active": len(active_stores),
+                "stores_inactive": len(stores) - len(active_stores),
+                "stores_online": online,
+                "stores_offline": len(active_stores) - online,
+                "stores_syncing": syncing,
+            },
+            "today": {
+                "completed": completed_today,
+                "failed": failed_today,
+                "skipped": skipped_today,
+                "running": running,
+                "paused": paused,
+                "pending": pending,
+                "success_rate": rate(completed_today, finished_today),
+                "avg_duration_seconds": avg_today,
+                "rows_synced": rows_today,
+            },
+            "yesterday": {
+                "completed": completed_y,
+                "failed": failed_y,
+                "success_rate": rate(completed_y, finished_y),
+                "avg_duration_seconds": avg_y,
+                "rows_synced": rows_y,
+            },
+            "stores": stores,
+            "recent": recent,
+            "live": live,
+        }
 
     # ===== Schedules (CRUD + suspend) =====
 
@@ -546,7 +826,7 @@ class SyncAdminRepository:
         conn = get_connection()
         cur = conn.cursor()
         _scheduler_repo.ensure_schema(cur)
-        self._reap_stale_executions(cur)
+        self._reap_for_read(cur)
         where, params = [], []
         if store_id:
             where.append("e.store_id = ?"); params.append(store_id)

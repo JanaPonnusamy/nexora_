@@ -8,6 +8,7 @@ import type { Refresh } from '../../types/procurement'
 import { EmptyState } from '../../components/common/EmptyState'
 import '../../components/procurement/purchase-manager.css'
 import { FilterSelect } from '../../design-system/components/FilterBar'
+import { PageIcon } from '../../components/common/PageIcon'
 
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
@@ -143,7 +144,7 @@ export default function ShelfSortingPage() {
   return (
     <div className="pm-launch">
       <div className="pm-launch__card">
-        <div className="pm-launch__brand"><i className="bi bi-signpost-split" /> Shelf Sorting &amp; Excel Split</div>
+        <h1 className="pm-launch__brand nx-page-title"><PageIcon fallbackIcon="bi-signpost-split" /><span className="nx-page-title__text">Shelf Sorting &amp; Excel Split</span></h1>
         <p className="pm-launch__lead">
           Generate the order sorted by shelf category and location, split into pick-sized Excel files.
         </p>

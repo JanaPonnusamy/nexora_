@@ -9,6 +9,7 @@ import type { Refresh } from '../../types/procurement'
 import { EmptyState } from '../../components/common/EmptyState'
 import '../../components/procurement/purchase-manager.css'
 import { FilterSelect } from '../../design-system/components/FilterBar'
+import { PageIcon } from '../../components/common/PageIcon'
 
 /** Refresh launcher — the only job of this screen is to pick a Refresh and open
  *  the Purchase Manager workspace for it. All procurement work happens there. */
@@ -58,7 +59,7 @@ export default function RefreshLauncherPage() {
   return (
     <div className="pm-launch">
       <div className="pm-launch__card">
-        <div className="pm-launch__brand"><i className="bi bi-cart-check" /> Purchase Manager</div>
+        <h1 className="pm-launch__brand nx-page-title"><PageIcon fallbackIcon="bi-cart-check" /><span className="nx-page-title__text">Purchase Manager</span></h1>
         <p className="pm-launch__lead">Select a refresh to open the workspace. All review, assignment and export happen inside.</p>
 
         <label className="pm-launch__field">

@@ -19,6 +19,42 @@ navigable map of screens/APIs/tables see `PROJECT_INDEX.md`.
 - Exe nodes `.73`/`.32` update via a published release (Backend Update UI) or
   `ho_setup/node_ops/update_ho_node.ps1`, not a git restart.
 
+## AI-assisted development workflow
+
+Two tiers: **build with local Ollama, review with Claude Code.** Every
+Ollama-written change is reviewed by Claude Code before it is committed.
+
+**1. Build — Ollama (local, free, offline).** VS Code/Antigravity + the
+Continue extension (`~/.continue/config.yaml`), models served by Ollama at
+`http://localhost:11434`:
+- `qwen2.5-coder:3b` — default chat/edit; `qwen2.5-coder:7b` — harder
+  questions (≈4 tokens/s on this PC); `qwen2.5-coder:1.5b` — autocomplete.
+
+Use it for basic and easy work:
+- scaffolding/structure: new files, module skeletons, routes, React
+  components, test stubs, boilerplate;
+- small, single-file fixes and refactors; renames; typing; docstrings;
+- explaining code, writing SQL `SELECT`s, log/error reading, docs.
+
+Do **not** use Ollama alone for (go straight to Claude Code):
+- procurement rules (`decision_rules.py` / `decision_service.py`);
+- the sync engine, MERGE/staging, `schema_evolution.py`, FILE_TRANSFER;
+- SQL migrations (`sql/NNNN_*.sql`), schema or data changes on live DBs;
+- auth/JWT, credentials, installers/release builds;
+- changes spanning several files or backend + frontend together.
+
+The local models see ~8K tokens of context — attach only the files involved
+(`@file`), not the whole repo.
+
+**2. Review — Claude Code (in Antigravity/VS Code terminal or extension).**
+Before every commit of Ollama-written code:
+- run `/code-review` on the diff (or ask Claude Code to review the changed
+  files against this file's Critical rules);
+- fix the findings, run the relevant tests in `tests/`, then commit.
+
+Claude Code — not Ollama — makes the final call on anything in
+"Critical rules" below.
+
 ## What is Nexora?
 
 A multi-tenant retail/pharmacy platform: a Head Office (HO) admin system

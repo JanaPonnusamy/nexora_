@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { Header } from '../components/header/Header'
 import { Sidebar } from '../components/sidebar/Sidebar'
 import { StatusBar } from '../components/statusbar/StatusBar'
+import { useFitScale } from '../hooks/useFitScale'
 
 /**
  * The application frame: header, navigation, canvas, status bar.
@@ -14,6 +16,8 @@ import { StatusBar } from '../components/statusbar/StatusBar'
 export function AppShell() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const { pathname } = useLocation()
+  const mainRef = useRef<HTMLElement>(null)
+  const fitZoom = useFitScale(mainRef, pathname)
 
   // Navigating closes the mobile drawer. Adjusted during render rather than in
   // an effect so the new page never paints with the drawer still over it.
@@ -39,7 +43,12 @@ export function AppShell() {
           />
         )}
 
-        <main className="app-main" id="main-content">
+        <main
+          ref={mainRef}
+          className={`app-main${fitZoom ? ' is-fit' : ''}`}
+          id="main-content"
+          style={fitZoom ? ({ '--nx-fit-zoom': fitZoom } as CSSProperties) : undefined}
+        >
           <Outlet />
         </main>
       </div>

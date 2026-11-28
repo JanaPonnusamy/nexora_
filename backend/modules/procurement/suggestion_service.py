@@ -19,6 +19,7 @@ instead of buying.
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime
 
 from fastapi import HTTPException
@@ -30,6 +31,8 @@ WEIGHTS = {"last_purchase": 40, "frequency": 30, "ptr": 20, "live_stock": 10}
 WINDOW_DAYS = 90
 TREND_MONTHS = 4
 SUPPLIER_LIMIT = 8
+
+logger = logging.getLogger(__name__)
 
 
 def _num(value):
@@ -183,7 +186,17 @@ def product_suggestions(tenant_id, store_id, product_code):
         repo.purchase_suppliers(tenant_id, store_id, code),
         repo.live_supplier_stock(tenant_id, store_id, code),
     ))[:SUPPLIER_LIMIT]
-    stores = other_stores(tenant_id, store_id, code)
+    # Other stores' stock is a secondary section of the panel: a failure there
+    # (mapping lookup / cross-store query) must not take the supplier cards
+    # down with it. Log it and return the suppliers with an empty store list.
+    try:
+        stores = other_stores(tenant_id, store_id, code)
+    except Exception:
+        logger.exception(
+            "product_suggestions: other_stores failed (tenant=%s store=%s product=%s)",
+            tenant_id, store_id, code,
+        )
+        stores = []
     return {
         "store_id": store_id,
         "product_code": code,

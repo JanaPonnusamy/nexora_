@@ -16,6 +16,7 @@ import { IntelligenceDetail } from '../../components/procurement/intelligence/In
 import { IntelligenceCharts } from '../../components/procurement/intelligence/IntelligenceCharts'
 import { AssignProductDialog } from '../../components/procurement/intelligence/AssignProductDialog'
 import { num } from '../../components/stock/format'
+import { PageIcon } from '../../components/common/PageIcon'
 import {
   FilterAction, FilterBar, FilterBarEnd, FilterSearch, FilterSelect, FilterTabs,
 } from '../../design-system/components/FilterBar'
@@ -283,12 +284,13 @@ export default function ProductIntelligencePage() {
     <div className="pm pi">
       <header className="pm-top">
         <div className="pm-top__ctx">
-          <span className="pm-top__brand"><i className="bi bi-cpu" /> Product Intelligence</span>
-          <FilterSelect ariaLabel="Tenant" value={tenantId} onChange={setTenantId}>
+          <h1 className="pm-top__brand nx-page-title"><PageIcon fallbackIcon="bi-cpu" /><span className="nx-page-title__text">Product Intelligence</span></h1>
+          <FilterSelect ariaLabel="Tenant" icon="bi-building" title="Tenant" value={tenantId} onChange={setTenantId}>
             {tenants.map((t) => <option key={t.tenant_id} value={t.tenant_id}>{t.tenant_name}</option>)}
           </FilterSelect>
           <FilterSelect
             ariaLabel="Purchasing warehouse"
+            icon="bi-shop"
             title="The store the network purchase quantity is calculated FOR"
             value={warehouseId}
             onChange={setWarehouseId}

@@ -8,6 +8,7 @@ import type { Cycle, CompareChange, Refresh, WorkspaceItem } from '../../types/p
 import { EmptyState } from '../../components/common/EmptyState'
 import { num } from '../../components/stock/format'
 import { FilterBar, FilterSearch, FilterSelect } from '../../design-system/components/FilterBar'
+import { PageIcon } from '../../components/common/PageIcon'
 import '../../components/procurement/purchase-manager.css'
 
 type Banner = { kind: 'success' | 'danger'; text: string } | null
@@ -251,7 +252,7 @@ export default function RefreshComparePage() {
   return (
     <div className="pm-admin pm-cmp">
       <header className="pm-admin__head">
-        <div className="pm-admin__title"><i className="bi bi-arrow-left-right" /> Refresh Compare</div>
+        <h1 className="pm-admin__title nx-page-title"><PageIcon fallbackIcon="bi-arrow-left-right" /><span className="nx-page-title__text">Refresh Compare</span></h1>
         <div className="pm-admin__ctx">
           <FilterSelect ariaLabel="Tenant" value={tenantId} onChange={setTenantId}>
             {tenants.length === 0 && <option value="">Loading…</option>}

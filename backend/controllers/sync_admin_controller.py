@@ -26,6 +26,12 @@ router = APIRouter(prefix="/api/sync", tags=["Sync Administration"])
 def control_center():
     return SyncAdminService().control_center()
 
+@router.get("/overview")
+def sync_overview(tenant_id: str | None = None):
+    """One-call Sync Live dashboard payload (KPIs, store grid, recent
+    activity, live progress). Optional tenant scope."""
+    return SyncAdminService().overview(tenant_id=tenant_id or None)
+
 @router.get("/scheduler/status")
 def scheduler_status():
     """Proves the scheduler is actually alive and shows what its last pass

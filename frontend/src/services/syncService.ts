@@ -18,6 +18,7 @@ import type {
   StoreHealthRow,
   SyncHistoryFilters,
   SyncHistoryRow,
+  SyncOverview,
   SyncSchedule,
   SyncStatistics,
   SyncTable,
@@ -37,6 +38,9 @@ function buildQuery(params: Record<string, string | undefined>): string {
 
 export const syncService = {
   controlCenter: () => api.get<ControlCenter>('/api/sync/control-center'),
+  /** One-call Sync Live dashboard payload (optionally tenant-scoped). */
+  overview: (tenantId?: string, signal?: AbortSignal) =>
+    api.get<SyncOverview>(`/api/sync/overview${buildQuery({ tenant_id: tenantId })}`, signal),
   schedules: () => api.get<SyncSchedule[]>('/api/sync/schedules'),
   createSchedule: (body: ScheduleInput) =>
     api.post<SyncSchedule>('/api/sync/schedules', body),

@@ -8,6 +8,7 @@ import type { Refresh } from '../../types/procurement'
 import { EmptyState } from '../../components/common/EmptyState'
 import '../../components/procurement/purchase-manager.css'
 import { FilterSelect } from '../../design-system/components/FilterBar'
+import { PageIcon } from '../../components/common/PageIcon'
 
 type Row = { name: string; unit: string | null; product_code: string | null; category: string }
 
@@ -115,7 +116,7 @@ export default function ShelfCategoryTrainingPage() {
   return (
     <div className="pm-launch">
       <div className="pm-launch__card pm-launch__card--wide">
-        <div className="pm-launch__brand"><i className="bi bi-mortarboard" /> Shelf Category Training</div>
+        <h1 className="pm-launch__brand nx-page-title"><PageIcon fallbackIcon="bi-mortarboard" /><span className="nx-page-title__text">Shelf Category Training</span></h1>
         <p className="pm-launch__lead">
           Teach the shelf sorter the categories it can't guess. Load an order's un-categorised products,
           let Claude suggest categories, correct as needed, and save — remembered for every future sort.

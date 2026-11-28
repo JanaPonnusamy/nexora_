@@ -1,5 +1,5 @@
 import { PageHeader } from '../../components/common/PageHeader'
-import { LiveOperationsTab } from '../../components/sync/LiveOperationsTab'
+import { SyncDashboard } from '../../components/sync/SyncDashboard'
 import { WorkspaceShell } from '../../design-system/components/WorkspaceShell'
 import '../../components/sync/sync-ui.css'
 
@@ -10,13 +10,13 @@ export default function SyncLivePage() {
       className="sx sx--compact sx-shell"
       header={
         <PageHeader
-          title="Sync Live"
+          title="Sync Dashboard"
           breadcrumb={['Operations', 'Sync', 'Live']}
-          description="Real-time view of active sync operations across all stores."
+          description="Tenants, stores, live sync progress and today's results — all in one place."
         />
       }
     >
-      <LiveOperationsTab />
+      <SyncDashboard />
     </WorkspaceShell>
   )
 }

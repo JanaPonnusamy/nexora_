@@ -14,6 +14,7 @@ import { whatsappService } from '../../services/whatsappService'
 import { date } from '../../components/stock/format'
 import '../../components/procurement/purchase-manager.css'
 import { FilterSelect } from '../../design-system/components/FilterBar'
+import { PageIcon } from '../../components/common/PageIcon'
 
 function stageBadge(status: string | null | undefined) {
   const s = status || 'skipped'
@@ -236,13 +237,10 @@ export default function SupplierStockDistributionPage() {
   return (
     <div className="pm-admin">
       <header className="pm-admin__head">
-        <div className="pm-admin__title">
-          <i className="bi bi-broadcast" />
-          <div>
-            <div className="sx-dim" style={{ fontSize: 12, letterSpacing: '0.06em' }}>NEXORA PLATFORM</div>
-            <div>Supplier Stock Distribution</div>
-          </div>
-        </div>
+        <h1 className="pm-admin__title nx-page-title">
+          <PageIcon fallbackIcon="bi-broadcast" />
+          <span className="nx-page-title__text">Supplier Stock Distribution</span>
+        </h1>
         <div className="pm-admin__ctx">
           <FilterSelect ariaLabel="Tenant" value={tenantId} onChange={setTenantId}>
             {tenants.length === 0 && <option value="">Loading…</option>}

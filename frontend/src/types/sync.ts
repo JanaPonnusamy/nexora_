@@ -405,3 +405,80 @@ export interface AgentOpsLogRow {
   target_version: string | null
   created_at: string | null
 }
+
+/* ---- Sync Overview (GET /api/sync/overview) — one-call Sync Live dashboard ---- */
+
+export interface SyncOverviewStore {
+  store_id: string
+  store_code: string
+  store_name: string
+  tenant_id: string | null
+  tenant_name: string | null
+  is_active: boolean
+  connection_type: string | null
+  last_heartbeat: string | null
+  agent_version: string | null
+  agent_status: 'Online' | 'Offline'
+  last_execution_status: string | null
+  last_execution_started_at: string | null
+  last_execution_completed_at: string | null
+  last_execution_mode: string | null
+  last_sync: string | null
+  is_syncing: boolean
+  last_sale_bill_at: string | null
+  last_sale_bill_minutes_ago: number | null
+  sale_bill_stale: boolean
+  last_bill_no: string | null
+  last_grn_no: number | null
+  last_grn_at: string | null
+}
+
+export interface SyncOverviewActivity {
+  execution_id: string
+  store_id: string | null
+  store_code: string | null
+  store_name: string | null
+  tenant_name: string | null
+  execution_type: string | null
+  sync_mode: string | null
+  status: string | null
+  trigger_type: string | null
+  started_at: string | null
+  completed_at: string | null
+  duration_seconds: number | null
+  skip_reason: string | null
+}
+
+export interface SyncOverviewDay {
+  completed: number
+  failed: number
+  success_rate: number | null
+  avg_duration_seconds: number | null
+  rows_synced: number
+}
+
+export interface SyncOverview {
+  generated_at: string
+  tenant_id: string | null
+  tenants: { tenant_id: string; tenant_name: string; is_active: boolean }[]
+  summary: {
+    tenants_total: number
+    tenants_active: number
+    stores_total: number
+    stores_active: number
+    stores_inactive: number
+    stores_online: number
+    stores_offline: number
+    stores_syncing: number
+  }
+  today: SyncOverviewDay & {
+    skipped: number
+    running: number
+    paused: number
+    pending: number
+  }
+  yesterday: SyncOverviewDay
+  stores: SyncOverviewStore[]
+  recent: SyncOverviewActivity[]
+  live: LiveStore[]
+}

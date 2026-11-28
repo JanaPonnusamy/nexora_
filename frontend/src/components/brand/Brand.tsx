@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import logoMark from '../../assets/nextech-mediq-mark.svg'
+import logoMark from '../../assets/nextech-mediq-mark-color.svg'
 
 interface BrandProps {
   /** Where the brand links to. Omit to render as plain, non-interactive marks. */

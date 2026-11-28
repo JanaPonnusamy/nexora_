@@ -5,6 +5,7 @@ import { NavFlyout } from './NavFlyout'
 import type { NavLinkItem } from '../../types/navigation'
 import { useAccess } from '../../hooks/useAccess'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
+import { accentStyle, destinationAccent, entryAccent } from './navAccent'
 
 interface SidebarProps {
   isMobileOpen: boolean
@@ -114,7 +115,7 @@ export function Sidebar({ isMobileOpen, onNavigate }: SidebarProps) {
                 title={entry.label}
                 aria-label={entry.label}
               >
-                <i className={`bi ${entry.icon} app-nav__icon`} aria-hidden="true" />
+                <i className={`bi ${entry.icon} app-nav__icon`} style={accentStyle(entryAccent(entry.to))} aria-hidden="true" />
                 <span className="app-nav__mobile-label">{entry.label}</span>
               </NavLink>
             )
@@ -173,7 +174,7 @@ export function Sidebar({ isMobileOpen, onNavigate }: SidebarProps) {
                   })
                 }}
               >
-                <i className={`bi ${entry.icon} app-nav__icon`} aria-hidden="true" />
+                <i className={`bi ${entry.icon} app-nav__icon`} style={accentStyle(entryAccent(entry.label))} aria-hidden="true" />
                 <span className="app-nav__mobile-label">{entry.label}</span>
               </button>
 
@@ -190,7 +191,7 @@ export function Sidebar({ isMobileOpen, onNavigate }: SidebarProps) {
                       title={child.label}
                       aria-label={child.label}
                     >
-                      <i className={`bi ${child.icon} app-nav__icon`} aria-hidden="true" />
+                      <i className={`bi ${child.icon} app-nav__icon`} style={accentStyle(destinationAccent(child.to))} aria-hidden="true" />
                       <span className="app-nav__mobile-label">{child.label}</span>
                     </NavLink>
                   ))}

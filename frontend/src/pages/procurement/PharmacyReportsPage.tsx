@@ -3,8 +3,10 @@ import { EmptyState } from '../../components/common/EmptyState'
 import { ErrorState } from '../../components/common/ErrorState'
 import { PageHeader } from '../../components/common/PageHeader'
 import { tenantService } from '../../services/tenantService'
-import { procurementReportsService } from '../../services/procurementReportsService'
+import { procurementReportsService, reportKeys } from '../../services/procurementReportsService'
 import { FilterBar } from '../../design-system/components/FilterBar'
+import { ChartCard, Donut, KpiCard, RankBars, TrendChart, CHART_COLORS, compactNumber } from '../../components/charts/Charts'
+import { cached, peek } from '../../utils/queryCache'
 import type { Tenant } from '../../types/tenant'
 import type {
   PharmacyCompareStoreRow,
@@ -166,33 +168,44 @@ function growthBadge(value: number | null) {
   return <span>0.00%</span>
 }
 
-function Kpi({ label, value, tone }: { label: string; value: string; tone: string }) {
-  return (
-    <div className={`pr-kpi pr-kpi--${tone}`}>
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  )
+type Tone = 'sales' | 'purchase' | 'stock' | 'pending' | 'invoice' | 'gp'
+
+/** Each KPI keeps its own colour + icon so the board never reads single-tone. */
+const TONES: Record<Tone, { color: string; icon: string }> = {
+  sales: { color: '#4c6ef5', icon: 'bi-graph-up-arrow' },
+  purchase: { color: '#0ea5e9', icon: 'bi-cart-check' },
+  stock: { color: '#16a34a', icon: 'bi-box-seam' },
+  pending: { color: '#f59e0b', icon: 'bi-hourglass-split' },
+  invoice: { color: '#8b5cf6', icon: 'bi-receipt' },
+  gp: { color: '#e11d48', icon: 'bi-percent' },
 }
 
-function TrendBars({ rows }: { rows: PharmacyMonthlyRow[] }) {
-  const max = Math.max(...rows.map((r) => Number(r.Sales || 0)), 1)
-  return (
-    <div className="pr-bars" aria-label="Sales trend">
-      {rows.map((row) => (
-        <div key={row.MonthOfStatistics} className="pr-bar" title={`${formatMonth(row.MonthOfStatistics)}: ${money(row.Sales)}`}>
-          <span style={{ height: `${Math.max(6, (Number(row.Sales || 0) / max) * 100)}%` }} />
-          <em>{formatMonth(row.MonthOfStatistics).slice(0, 3)}</em>
-        </div>
-      ))}
-    </div>
-  )
+function Kpi({ label, value, tone, spark, delta, hint }: {
+  label: string
+  value: string
+  tone: Tone
+  spark?: number[]
+  delta?: number | null
+  hint?: string
+}) {
+  const t = TONES[tone]
+  return <KpiCard label={label} value={value} icon={t.icon} color={t.color} spark={spark} delta={delta} hint={hint} />
+}
+
+function monthTick(value: string): string {
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return value
+  return d.toLocaleString('en-US', { month: 'short', year: '2-digit' })
+}
+
+function series(rows: PharmacyMonthlyRow[], pick: (r: PharmacyMonthlyRow) => number) {
+  return rows.map((r) => Number(pick(r) || 0))
 }
 
 export default function PharmacyReportsPage() {
   const today = useMemo(() => new Date(), [])
-  const [tenants, setTenants] = useState<Tenant[]>([])
-  const [tenantId, setTenantId] = useState('')
+  const [tenants, setTenants] = useState<Tenant[]>(() => (peek<Tenant[]>(reportKeys.tenants()) ?? []).filter((t) => t.is_active))
+  const [tenantId, setTenantId] = useState(() => tenants[0]?.tenant_id ?? '')
   const [mode, setMode] = useState<ReportMode>('TREND')
   const [source, setSource] = useState<PharmacyReportSource>('NEXORA')
   const [period, setPeriod] = useState<Period>('LAST_12_MONTHS')
@@ -209,54 +222,69 @@ export default function PharmacyReportsPage() {
 
   const range = useMemo(() => getPeriodRange(period, customFrom, customTo), [period, customFrom, customTo])
 
+  // Tenants change rarely: serve the cached list instantly, refresh after 30 min.
   useEffect(() => {
-    tenantService.list()
+    cached(reportKeys.tenants(), () => tenantService.list(), { ttlMs: 30 * 60_000 })
       .then((rows) => {
         const active = rows.filter((t) => t.is_active)
         setTenants(active)
         if (active.length) setTenantId((cur) => cur || active[0].tenant_id)
       })
-      .catch(() => setTenants([]))
+      .catch(() => setTenants((cur) => cur))
   }, [])
 
-  const loadDashboard = useCallback(() => {
+  /* Stale-while-revalidate: a cached report paints immediately; the network
+     is only hit when the entry is older than the TTL or on explicit Generate
+     (force). `loading` drives the full-page placeholder only when there is
+     nothing to show; `refreshing` shows a subtle indicator otherwise. */
+  const [refreshing, setRefreshing] = useState(false)
+
+  const loadDashboard = useCallback((force = false) => {
     if (!tenantId || !range.fromMonth || !range.toMonth) return
-    setLoading(true)
+    const key = reportKeys.dashboard(tenantId, range.fromMonth, range.toMonth, source)
+    const hit = peek<PharmacyDashboardResponse>(key)
+    setDashboard(hit)
+    setLoading(!hit)
+    setRefreshing(true)
     setError(null)
     setAnalysis(null)
-    procurementReportsService.dashboard(tenantId, range.fromMonth, range.toMonth, source)
+    cached(key, () => procurementReportsService.dashboard(tenantId, range.fromMonth, range.toMonth, source), { ttlMs: 2 * 60_000, force })
       .then(setDashboard)
       .catch((e) => {
-        setDashboard(null)
+        if (!hit) setDashboard(null)
         setError(e instanceof Error ? e.message : 'Failed to load pharmacy reports.')
       })
-      .finally(() => setLoading(false))
+      .finally(() => { setLoading(false); setRefreshing(false) })
   }, [tenantId, range.fromMonth, range.toMonth, source])
 
-  const loadCompare = useCallback(() => {
+  const loadCompare = useCallback((force = false) => {
     if (!tenantId || !monthA || !monthB) return
-    setLoading(true)
+    const key = reportKeys.compare(tenantId, monthA, monthB, source)
+    const hit = peek<PharmacyCompareResponse>(key)
+    setCompare(hit)
+    setLoading(!hit)
+    setRefreshing(true)
     setError(null)
-    procurementReportsService.compare(tenantId, monthA, monthB, source)
+    cached(key, () => procurementReportsService.compare(tenantId, monthA, monthB, source), { ttlMs: 2 * 60_000, force })
       .then(setCompare)
       .catch((e) => {
-        setCompare(null)
+        if (!hit) setCompare(null)
         setError(e instanceof Error ? e.message : 'Failed to load month compare report.')
       })
-      .finally(() => setLoading(false))
+      .finally(() => { setLoading(false); setRefreshing(false) })
   }, [tenantId, monthA, monthB, source])
 
-  const generate = mode === 'COMPARE' ? loadCompare : loadDashboard
+  const generate = () => (mode === 'COMPARE' ? loadCompare(true) : loadDashboard(true))
 
   useEffect(() => {
     if (mode !== 'TREND') return
-    const timer = window.setTimeout(loadDashboard, 0)
+    const timer = window.setTimeout(() => loadDashboard(), 0)
     return () => window.clearTimeout(timer)
   }, [mode, loadDashboard])
 
   useEffect(() => {
     if (mode !== 'COMPARE') return
-    const timer = window.setTimeout(loadCompare, 0)
+    const timer = window.setTimeout(() => loadCompare(), 0)
     return () => window.clearTimeout(timer)
   }, [mode, loadCompare])
 
@@ -306,10 +334,17 @@ export default function PharmacyReportsPage() {
   }, [sortedAnalysisRows])
 
   const openStore = (row: PharmacyReportStoreSummary) => {
+    const key = reportKeys.storeAnalysis(tenantId, row.StoreId, range.fromMonth, range.toMonth, source)
+    const hit = peek<PharmacyStoreAnalysisResponse>(key)
+    if (hit) setAnalysis(hit)
     setAnalysisLoading(true)
     setError(null)
-    procurementReportsService.storeAnalysis(tenantId, row.StoreId, range.fromMonth, range.toMonth, source)
-      .then(setAnalysis)
+    window.setTimeout(() => document.getElementById('reportArea')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+    cached(key, () => procurementReportsService.storeAnalysis(tenantId, row.StoreId, range.fromMonth, range.toMonth, source), { ttlMs: 2 * 60_000 })
+      .then((res) => {
+        setAnalysis(res)
+        window.setTimeout(() => document.getElementById('reportArea')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+      })
       .catch((e) => {
         setAnalysis(null)
         setError(e instanceof Error ? e.message : 'Failed to load store analysis.')
@@ -339,50 +374,82 @@ export default function PharmacyReportsPage() {
       <PageHeader title="Pharmacy Reports" breadcrumb={['Procurement', 'Pharmacy Reports']} />
 
       <FilterBar compact className="pr-toolbar" ariaLabel="Pharmacy report filters">
-        <select className="form-select form-select-sm" aria-label="Tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-          {tenants.length === 0 && <option value="">Loading...</option>}
-          {tenants.map((tenant) => <option key={tenant.tenant_id} value={tenant.tenant_id}>{tenant.tenant_name}</option>)}
-        </select>
-        <select className="form-select form-select-sm" aria-label="Report mode" value={mode} onChange={(e) => setMode(e.target.value as ReportMode)}>
-          <option value="TREND">Trend</option>
-          <option value="COMPARE">Month Compare</option>
-        </select>
-        <select className="form-select form-select-sm" aria-label="Report source" value={source} onChange={(e) => setSource(e.target.value as PharmacyReportSource)}>
-          <option value="NEXORA">Nexora Sync</option>
-          <option value="STORE_DB">Store DB</option>
-        </select>
+        <label className="pr-field pr-field--tenant">
+          <span><i className="bi bi-building" aria-hidden="true" /> Tenant</span>
+          <select className="form-select" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
+            {tenants.length === 0 && <option value="">Loading...</option>}
+            {tenants.map((tenant) => <option key={tenant.tenant_id} value={tenant.tenant_id}>{tenant.tenant_name}</option>)}
+          </select>
+        </label>
+        <div className="pr-field">
+          <span><i className="bi bi-layout-split" aria-hidden="true" /> Report</span>
+          <div className="pr-seg" role="tablist" aria-label="Report mode">
+            <button type="button" role="tab" aria-selected={mode === 'TREND'} className={mode === 'TREND' ? 'is-active' : undefined} onClick={() => setMode('TREND')}>
+              <i className="bi bi-graph-up" aria-hidden="true" /> Trend
+            </button>
+            <button type="button" role="tab" aria-selected={mode === 'COMPARE'} className={mode === 'COMPARE' ? 'is-active' : undefined} onClick={() => setMode('COMPARE')}>
+              <i className="bi bi-arrow-left-right" aria-hidden="true" /> Month Compare
+            </button>
+          </div>
+        </div>
+        <label className="pr-field">
+          <span><i className="bi bi-database" aria-hidden="true" /> Source</span>
+          <select className="form-select" value={source} onChange={(e) => setSource(e.target.value as PharmacyReportSource)}>
+            <option value="NEXORA">Nexora Sync</option>
+            <option value="STORE_DB">Store DB</option>
+          </select>
+        </label>
         {mode === 'TREND' ? (
           <>
-            <select className="form-select form-select-sm" aria-label="Period" value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
-              {PERIODS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-            </select>
+            <label className="pr-field">
+              <span><i className="bi bi-calendar3" aria-hidden="true" /> Period</span>
+              <select className="form-select" value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
+                {PERIODS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+              </select>
+            </label>
             {period === 'CUSTOM' && (
               <>
-                <input type="month" className="form-control form-control-sm" aria-label="From month" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
-                <input type="month" className="form-control form-control-sm" aria-label="To month" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
+                <label className="pr-field pr-field--month">
+                  <span>From</span>
+                  <input type="month" className="form-control" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
+                </label>
+                <label className="pr-field pr-field--month">
+                  <span>To</span>
+                  <input type="month" className="form-control" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
+                </label>
               </>
             )}
           </>
         ) : (
           <>
-            <input type="month" className="form-control form-control-sm" aria-label="Month A" value={monthA} onChange={(e) => setMonthA(e.target.value)} />
+            <label className="pr-field pr-field--month">
+              <span>Month A</span>
+              <input type="month" className="form-control" value={monthA} onChange={(e) => setMonthA(e.target.value)} />
+            </label>
             <span className="pr-vs">vs</span>
-            <input type="month" className="form-control form-control-sm" aria-label="Month B" value={monthB} onChange={(e) => setMonthB(e.target.value)} />
+            <label className="pr-field pr-field--month">
+              <span>Month B</span>
+              <input type="month" className="form-control" value={monthB} onChange={(e) => setMonthB(e.target.value)} />
+            </label>
           </>
         )}
-        <button className="btn btn-primary btn-sm" disabled={!tenantId || loading} onClick={generate}>
-          <i className="bi bi-play-fill" /> {loading ? 'Loading...' : 'Generate'}
-        </button>
-        <button
-          className="btn btn-outline-secondary btn-sm"
-          disabled={mode === 'COMPARE' ? !compare?.stores.length : !dashboard?.stores.length}
-          onClick={exportDashboard}
-        >
-          <i className="bi bi-file-earmark-excel" /> Excel
-        </button>
-        <button className="btn btn-outline-secondary btn-sm" onClick={() => window.print()}>
-          <i className="bi bi-printer" /> PDF
-        </button>
+        <div className="pr-toolbar__actions">
+          {refreshing && !loading && <span className="pr-refreshing"><span className="spinner-border spinner-border-sm" aria-hidden="true" /> Updating</span>}
+          <button className="btn btn-primary" disabled={!tenantId || loading} onClick={generate}>
+            <i className="bi bi-play-fill" /> {loading ? 'Loading...' : 'Generate'}
+          </button>
+          <button
+            className="btn btn-outline-secondary"
+            disabled={mode === 'COMPARE' ? !compare?.stores.length : !dashboard?.stores.length}
+            onClick={exportDashboard}
+            title="Export to Excel"
+          >
+            <i className="bi bi-file-earmark-excel" /> Excel
+          </button>
+          <button className="btn btn-outline-secondary" onClick={() => window.print()} title="Print / save as PDF">
+            <i className="bi bi-printer" /> PDF
+          </button>
+        </div>
       </FilterBar>
 
       {error && <ErrorState description={error} onRetry={generate} />}
@@ -392,13 +459,30 @@ export default function PharmacyReportsPage() {
           <EmptyState icon="bi-bar-chart" title="Loading comparison" description="The month compare report will appear here." />
         ) : compare ? (
           <>
-            <section className="pr-kpis pr-kpis--compare">
+            <section className="nx-board nx-board--kpis pr-board">
               <Kpi label={`${formatMonth(`${compare.month_a}-01`)} Total Sales`} value={money(compareDisplaySummary?.SalesA)} tone="sales" />
               <Kpi label={`${formatMonth(`${compare.month_b}-01`)} Total Sales`} value={money(compareDisplaySummary?.SalesB)} tone="sales" />
               <Kpi label="Avg Sales / Day" value={`${money(compareDisplaySummary?.AvgDailySalesA)} -> ${money(compareDisplaySummary?.AvgDailySalesB)}`} tone="purchase" />
               <Kpi label="Closing Stock Movement" value={`${money(compareDisplaySummary?.StockA)} -> ${money(compareDisplaySummary?.StockB)}`} tone="stock" />
               <Kpi label="Supplier Pending Movement" value={`${money(compareDisplaySummary?.PendingA)} -> ${money(compareDisplaySummary?.PendingB)}`} tone="pending" />
               <Kpi label="Stores Included" value={String(compareDisplaySummary?.StoresIncluded ?? 0)} tone="invoice" />
+            </section>
+
+            <section className="nx-board nx-board--1-1 pr-board">
+              <ChartCard
+                title="Sales growth by store"
+                subtitle={`${formatMonth(`${compare.month_a}-01`)} → ${formatMonth(`${compare.month_b}-01`)}`}
+                icon="bi-arrow-up-right-circle"
+                accent={CHART_COLORS[2]}
+              >
+                <RankBars
+                  rows={comparePrimaryStores.filter((r) => r.Status === 'Success').map((r) => ({ key: r.StoreId, label: r.Store, sub: r.StoreCode, value: Number(r.SalesGrowthPercent || 0) }))}
+                  format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`}
+                />
+              </ChartCard>
+              <ChartCard title={`${formatMonth(`${compare.month_b}-01`)} sales share`} subtitle="Network stores" icon="bi-pie-chart" accent={CHART_COLORS[4]}>
+                <Donut parts={comparePrimaryStores.filter((r) => r.Status === 'Success').map((r) => ({ label: r.Store, value: Number(r.SalesB || 0) }))} centerLabel="Total sales" />
+              </ChartCard>
             </section>
 
             <section className="pr-gridwrap">
@@ -538,19 +622,49 @@ export default function PharmacyReportsPage() {
         <EmptyState icon="bi-bar-chart" title="Loading reports" description="The pharmacy report dashboard will appear here." />
       ) : dashboard ? (
         <>
-          <section className="pr-kpis">
-            <Kpi label="Total Sales" value={money(dashboard.kpi.Sales)} tone="sales" />
-            <Kpi label="Total Purchase" value={money(dashboard.kpi.Purchase)} tone="purchase" />
+          <section className="nx-board nx-board--kpis pr-board">
+            <Kpi label="Total Sales" value={money(dashboard.kpi.Sales)} tone="sales" hint={`${dashboard.stores.length} stores`} />
+            <Kpi label="Total Purchase" value={money(dashboard.kpi.Purchase)} tone="purchase"
+              hint={dashboard.kpi.Sales ? `${((dashboard.kpi.Purchase / dashboard.kpi.Sales) * 100).toFixed(1)}% of sales` : undefined} />
             <Kpi label="Closing Stock" value={money(dashboard.kpi.ClosingStock)} tone="stock" />
-            <Kpi label="Supplier Pending" value={money(dashboard.kpi.PendingAmount)} tone="pending" />
+            <Kpi label="Supplier Pending" value={money(dashboard.kpi.PendingAmount)} tone="pending"
+              hint={dashboard.kpi.ClosingStock ? `${((dashboard.kpi.PendingAmount / dashboard.kpi.ClosingStock) * 100).toFixed(1)}% of stock` : undefined} />
             <Kpi label="Pending Invoices" value={money(dashboard.kpi.PendingInvoices)} tone="invoice" />
-            <Kpi label="Average GP %" value={percent(dashboard.kpi.GPPercent)} tone="gp" />
+            <Kpi label="Average GP %" value={percent(dashboard.kpi.GPPercent)} tone="gp" hint={`GP ${compactNumber(Number(dashboard.kpi.GP || 0))}`} />
           </section>
 
-          <div className="pr-summary">
-            <span>Source: <strong>{sourceLabel(dashboard.source)}</strong></span>
-            <span>Period: <strong>{range.fromMonth}</strong> to <strong>{range.toMonth}</strong></span>
-          </div>
+          <section className="nx-board nx-board--2-1 pr-board">
+            <ChartCard
+              title="Sales by store"
+              subtitle={`${sourceLabel(dashboard.source)} · ${range.fromMonth} to ${range.toMonth} · click a store for monthly analysis`}
+              icon="bi-bar-chart-line"
+              accent={CHART_COLORS[0]}
+            >
+              <RankBars
+                rows={dashboard.stores.filter((s) => s.Status === 'Success').map((s) => ({ key: s.StoreId, label: s.Store, sub: s.StoreCode, value: Number(s.Sales || 0) }))}
+                onSelect={(id) => { const row = dashboard.stores.find((s) => s.StoreId === id); if (row) openStore(row) }}
+              />
+            </ChartCard>
+            <ChartCard title="Sales share" subtitle="Contribution by store" icon="bi-pie-chart" accent={CHART_COLORS[4]}>
+              <Donut parts={dashboard.stores.filter((s) => s.Status === 'Success').map((s) => ({ label: s.Store, value: Number(s.Sales || 0) }))} centerLabel="Total sales" />
+            </ChartCard>
+          </section>
+
+          <section className="nx-board nx-board--1-1 pr-board">
+            <ChartCard title="Gross profit %" subtitle="Highest margin stores" icon="bi-percent" accent={CHART_COLORS[5]}>
+              <RankBars
+                rows={dashboard.stores.filter((s) => s.Status === 'Success').map((s) => ({ key: s.StoreId, label: s.Store, sub: s.StoreCode, value: Number(s.GPPercent || 0) }))}
+                format={(v) => `${v.toFixed(1)}%`}
+                max={6}
+              />
+            </ChartCard>
+            <ChartCard title="Supplier pending" subtitle="Largest outstanding balances" icon="bi-hourglass-split" accent={CHART_COLORS[3]}>
+              <RankBars
+                rows={dashboard.stores.filter((s) => s.Status === 'Success').map((s) => ({ key: s.StoreId, label: s.Store, sub: `${money(s.PendingInvoices)} invoices`, value: Number(s.PendingAmount || 0) }))}
+                max={6}
+              />
+            </ChartCard>
+          </section>
 
           <section className="pr-gridwrap">
             <table className="pr-table">
@@ -616,26 +730,52 @@ export default function PharmacyReportsPage() {
             </div>
           </div>
 
-          <section className="pr-kpis pr-kpis--compact">
-            <Kpi label="Total Sales" value={money(analysisTotals.totalSales)} tone="sales" />
-            <Kpi label="Purchase" value={money(analysisTotals.totalPurchase)} tone="purchase" />
-            <Kpi label="Opening Stock" value={money(analysisTotals.openingStock)} tone="stock" />
-            <Kpi label="Closing Stock" value={money(analysisTotals.closingStock)} tone="pending" />
-            <Kpi label="GP %" value={percent(analysisTotals.gpAverage)} tone="gp" />
-            <Kpi label="Best Month" value={analysisTotals.bestMonth} tone="invoice" />
+          <section className="nx-board nx-board--kpis pr-board">
+            <Kpi label="Total Sales" value={money(analysisTotals.totalSales)} tone="sales" spark={series(sortedAnalysisRows, (r) => r.Sales)} delta={analysisTotals.lastMonthGrowth} />
+            <Kpi label="Purchase" value={money(analysisTotals.totalPurchase)} tone="purchase" spark={series(sortedAnalysisRows, (r) => r.Purchase)} />
+            <Kpi label="Opening Stock" value={money(analysisTotals.openingStock)} tone="stock" hint={`Closing ${compactNumber(Number(analysisTotals.closingStock || 0))}`} />
+            <Kpi label="Closing Stock" value={money(analysisTotals.closingStock)} tone="pending" spark={series(sortedAnalysisRows, (r) => r.ClosingStock)} />
+            <Kpi label="GP %" value={percent(analysisTotals.gpAverage)} tone="gp" spark={series(sortedAnalysisRows, (r) => r.GPPercent)} />
+            <Kpi label="Best Month" value={analysisTotals.bestMonth} tone="invoice" hint={`${sortedAnalysisRows.length} months · ${sourceLabel(analysis.source)}`} />
           </section>
 
-          <div className="pr-summary">
-            <span>Source: <strong>{sourceLabel(analysis.source)}</strong></span>
-            <span>Months: <strong>{sortedAnalysisRows.length}</strong></span>
-            <span>Best Month: <strong>{analysisTotals.bestMonth}</strong></span>
-            <span>Last Month Growth: <strong>{growthBadge(analysisTotals.lastMonthGrowth)}</strong></span>
-          </div>
+          <ChartCard
+            className="pr-board"
+            title="Sales vs purchase"
+            subtitle={<>Monthly · last month daily-sales growth {growthBadge(analysisTotals.lastMonthGrowth)}</>}
+            icon="bi-graph-up-arrow"
+            accent={CHART_COLORS[0]}
+          >
+            <TrendChart
+              labels={sortedAnalysisRows.map((r) => monthTick(r.MonthOfStatistics))}
+              series={[
+                { name: 'Sales', color: CHART_COLORS[0], values: series(sortedAnalysisRows, (r) => r.Sales) },
+                { name: 'Purchase', color: CHART_COLORS[1], values: series(sortedAnalysisRows, (r) => r.Purchase) },
+                { name: 'Gross profit', color: CHART_COLORS[2], values: series(sortedAnalysisRows, (r) => r.GP), style: 'line' },
+              ]}
+            />
+          </ChartCard>
 
-          <div className="pr-chart">
-            <h3>Sales Trend</h3>
-            <TrendBars rows={sortedAnalysisRows} />
-          </div>
+          <section className="nx-board nx-board--1-1 pr-board">
+            <ChartCard title="Stock vs supplier pending" subtitle="Closing stock against what is still owed" icon="bi-box-seam" accent={CHART_COLORS[2]}>
+              <TrendChart
+                height={200}
+                labels={sortedAnalysisRows.map((r) => monthTick(r.MonthOfStatistics))}
+                series={[
+                  { name: 'Closing stock', color: CHART_COLORS[2], values: series(sortedAnalysisRows, (r) => r.ClosingStock) },
+                  { name: 'Supplier pending', color: CHART_COLORS[3], values: series(sortedAnalysisRows, (r) => r.PendingAmount) },
+                ]}
+              />
+            </ChartCard>
+            <ChartCard title="Gross profit %" subtitle="Monthly margin" icon="bi-percent" accent={CHART_COLORS[5]}>
+              <TrendChart
+                height={200}
+                format={(v) => `${v.toFixed(1)}%`}
+                labels={sortedAnalysisRows.map((r) => monthTick(r.MonthOfStatistics))}
+                series={[{ name: 'GP %', color: CHART_COLORS[5], values: series(sortedAnalysisRows, (r) => r.GPPercent) }]}
+              />
+            </ChartCard>
+          </section>
 
           <section className="pr-gridwrap">
             <table className="pr-table">

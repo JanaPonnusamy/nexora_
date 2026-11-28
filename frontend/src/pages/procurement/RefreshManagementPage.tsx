@@ -10,6 +10,7 @@ import { EmptyState } from '../../components/common/EmptyState'
 import { num, date } from '../../components/stock/format'
 import '../../components/procurement/purchase-manager.css'
 import { FilterSelect } from '../../design-system/components/FilterBar'
+import { PageIcon } from '../../components/common/PageIcon'
 
 type Banner = { kind: 'success' | 'danger'; text: string } | null
 
@@ -118,7 +119,7 @@ export default function RefreshManagementPage() {
   return (
     <div className="pm-admin">
       <header className="pm-admin__head">
-        <div className="pm-admin__title"><i className="bi bi-arrow-repeat" /> Refresh Management</div>
+        <h1 className="pm-admin__title nx-page-title"><PageIcon fallbackIcon="bi-arrow-repeat" /><span className="nx-page-title__text">Refresh Management</span></h1>
         <div className="pm-admin__ctx">
           <FilterSelect ariaLabel="Tenant" value={tenantId} onChange={setTenantId}>
             {tenants.length === 0 && <option value="">Loading…</option>}

@@ -208,6 +208,7 @@ UNAUDITED_ENDPOINTS: Dict[str, str] = {
     "POST /api/sync/chunks/ack": "High-throughput protocol acknowledgment.",
     # Read-only UI status queries
     "GET /api/sync/control-center": "Read-only live dashboard state polling.",
+    "GET /api/sync/overview": "Read-only Sync Live dashboard polling.",
     "GET /api/sync/live": "Read-only live store sync monitoring stream.",
     "GET /api/audit-logs": "Interactive UI search and pagination queries.",
     "GET /api/audit-logs/filters": "Filter dropdown options population query.",

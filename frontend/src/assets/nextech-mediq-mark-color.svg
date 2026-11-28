@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="NexTech MediQ app icon">
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#14203F"/><stop offset="1" stop-color="#070D1F"/></linearGradient>
+ <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#5B8CFF"/><stop offset=".5" stop-color="#22C1E8"/><stop offset="1" stop-color="#2DD4A7"/></linearGradient>
+ <linearGradient id="slash" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#A78BFA"/><stop offset="1" stop-color="#F472B6"/></linearGradient>
+ <linearGradient id="badge" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#34D399"/><stop offset="1" stop-color="#F59E0B"/></linearGradient>
+ <radialGradient id="glow" cx=".3" cy=".2" r=".9"><stop stop-color="#5B8CFF" stop-opacity=".28"/><stop offset="1" stop-color="#5B8CFF" stop-opacity="0"/></radialGradient>
+</defs>
+<rect x="12" y="12" width="488" height="488" rx="116" fill="url(#bg)"/>
+<rect x="12" y="12" width="488" height="488" rx="116" fill="url(#glow)"/>
+<rect x="13" y="13" width="486" height="486" rx="115" fill="none" stroke="#2B3F66" stroke-width="2"/>
+<path d="M105 379V133H157L333 340V133H385V379H333L157 172V379Z" fill="url(#mark)"/>
+<path d="M157 133H194L385 356V379Z" fill="url(#slash)" opacity=".9"/>
+<g transform="translate(332 70)"><rect width="84" height="84" rx="22" fill="#0B1430" stroke="url(#badge)" stroke-width="6"/><path d="M36 16H48V36H68V48H48V68H36V48H16V36H36Z" fill="#F7FBFD"/></g>
+</svg>

@@ -61,6 +61,7 @@ import { money, num, date } from '../../components/stock/format'
 import { SegmentedTabs } from '../../design-system/components/SegmentedTabs'
 import { WorkspaceShell } from '../../design-system/components/WorkspaceShell'
 import { FilterSearch, FilterSelect, FilterTabs } from '../../design-system/components/FilterBar'
+import { PageIcon } from '../../components/common/PageIcon'
 import '../../components/procurement/purchase-manager.css'
 
 type View = 'purchase' | 'pending' | 'grn'
@@ -1955,7 +1956,7 @@ export default function PurchaseWorkspacePage() {
           cycle and refresh are selected in the entry dialog and intentionally
           stay out of this high-value vertical space. */}
       <div className="pm-header__tabs">
-        <h1 className="pm-header__title">Purchase Manager</h1>
+        <h1 className="pm-header__title nx-page-title"><PageIcon fallbackIcon="bi-cart-check" /><span className="nx-page-title__text">Purchase Manager</span></h1>
         <SegmentedTabs
           items={[
             { value: 'purchase', label: 'Purchase', description: 'Review and assign products', icon: 'bi-cart-check' },

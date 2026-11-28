@@ -11,6 +11,7 @@ import App from './App.tsx'
 // Imported after the app graph so every native and reusable grid receives the
 // same visual treatment, while feature styles can keep widths and behavior.
 import './styles/data-tables.css'
+import './styles/page-chrome.css'
 
 // Paint the stored theme before the first render so the shell never flashes
 // the wrong one.

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { NavLink } from 'react-router-dom'
 import type { NavLinkItem } from '../../types/navigation'
+import { accentStyle, destinationAccent } from './navAccent'
 
 interface NavFlyoutProps {
   /** Group title shown as the flyout's own heading. */
@@ -116,7 +117,7 @@ export function NavFlyout({
               onClose()
             }}
           >
-            <i className={`bi ${item.icon} nav-flyout__icon`} aria-hidden="true" />
+            <i className={`bi ${item.icon} nav-flyout__icon`} style={accentStyle(destinationAccent(item.to))} aria-hidden="true" />
             <span>{item.label}</span>
           </NavLink>
         ))}

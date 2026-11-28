@@ -1,3 +1,4 @@
+import logging
 import mimetypes
 import os
 import re
@@ -338,6 +339,26 @@ def _with_cors(response, request: Request):
         response.headers['Access-Control-Allow-Credentials'] = 'true'
         response.headers['Vary'] = 'Origin'
     return response
+
+_error_logger = logging.getLogger('nexora.unhandled')
+
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception):
+    # An uncaught exception is turned into a 500 by Starlette's
+    # ServerErrorMiddleware, which sits OUTSIDE CORSMiddleware - so the 500
+    # reached the browser with no Access-Control-Allow-Origin header and the
+    # desktop/web apps could only show the browser's generic "Failed to fetch"
+    # (e.g. the Procurement Workspace's Supplier Recommendation panel). Log the
+    # real traceback and return a JSON 500 carrying the same CORS headers, so
+    # the UI shows a server error instead of a fake network failure.
+    _error_logger.exception('Unhandled error on %s %s', request.method, request.url.path)
+    return _with_cors(
+        JSONResponse(
+            status_code=500,
+            content={'detail': f'Server error ({type(exc).__name__}) - see the backend log for details.'},
+        ),
+        request,
+    )
 
 @app.middleware('http')
 async def require_auth(request: Request, call_next):

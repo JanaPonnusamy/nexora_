@@ -13,6 +13,7 @@ import { num } from '../../components/stock/format'
 import '../../components/procurement/purchase-manager.css'
 import '../legacy-order/legacy-order.css'
 import { FilterSelect } from '../../design-system/components/FilterBar'
+import { PageIcon } from '../../components/common/PageIcon'
 
 type Banner = { kind: 'success' | 'danger'; text: string } | null
 
@@ -743,7 +744,7 @@ export default function CycleRefreshConsolePage() {
     <div className="legacy-order pm-console">
       <header className="lo-header">
         <div>
-          <h1><i className="bi bi-arrow-repeat" /> Cycle &amp; Refresh Console</h1>
+          <h1 className="nx-page-title"><PageIcon fallbackIcon="bi-arrow-repeat" /><span className="nx-page-title__text">Cycle &amp; Refresh Console</span></h1>
           <div className="lo-kpis">
             <span>{tenantStores.length} Stores</span>
             <span className="lo-kpi-ok"><span className="lo-dot lo-dot-ok" />{runCounts.completed} Completed</span>

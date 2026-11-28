@@ -23,6 +23,9 @@ class SyncAdminService:
     def control_center(self):
         return SyncAdminRepository().control_center()
 
+    def overview(self, tenant_id=None):
+        return SyncAdminRepository().overview(tenant_id=tenant_id)
+
     # ===== Schedules =====
 
     def get_schedules(self):

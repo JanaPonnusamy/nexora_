@@ -13,6 +13,17 @@ function qs(params: Record<string, string | number | undefined>): string {
   return parts.length ? `?${parts.join('&')}` : ''
 }
 
+/** Cache keys for the read-only report queries (see utils/queryCache). */
+export const reportKeys = {
+  tenants: () => 'tenants',
+  dashboard: (tenantId: string, fromMonth: string, toMonth: string, source: PharmacyReportSource) =>
+    `pr.dash.${tenantId}.${fromMonth}.${toMonth}.${source}`,
+  storeAnalysis: (tenantId: string, storeId: string, fromMonth: string, toMonth: string, source: PharmacyReportSource) =>
+    `pr.store.${tenantId}.${storeId}.${fromMonth}.${toMonth}.${source}`,
+  compare: (tenantId: string, monthA: string, monthB: string, source: PharmacyReportSource) =>
+    `pr.cmp.${tenantId}.${monthA}.${monthB}.${source}`,
+}
+
 export const procurementReportsService = {
   dashboard: (tenantId: string, fromMonth: string, toMonth: string, source: PharmacyReportSource) =>
     api.get<PharmacyDashboardResponse>(
