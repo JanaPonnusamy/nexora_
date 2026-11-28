@@ -6,6 +6,7 @@ pandas
 python-tds
 pydantic
 python-dotenv
+requests
 rapidfuzz
 playwright==1.63.0
 # after `pip install -r requirements.txt`, run once: python -m playwright install firefox
