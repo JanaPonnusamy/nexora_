@@ -442,6 +442,8 @@ app.include_router(procurement_router)
 app.include_router(reports_router)
 from modules.user_prefs.router import router as user_prefs_router
 app.include_router(user_prefs_router)
+from modules.user_prefs.appearance import router as user_appearance_router
+app.include_router(user_appearance_router)
 from modules.customer_enquiry.router import router as customer_enquiry_router
 app.include_router(customer_enquiry_router)
 app.include_router(expiry_report_router)

@@ -2,6 +2,7 @@ import React from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { ThemeProvider } from '../themes/ThemeContext.jsx';
 import { AuthProvider } from '../contexts/AuthContext.jsx';
+import { UserAppearanceSync } from '../themes/UserAppearanceSync.jsx';
 import { RequireAuth } from './RequireAuth.jsx';
 import { AppShell } from '../layouts/AppShell.jsx';
 import { DashboardPage } from '../modules/dashboard/DashboardPage.jsx';
@@ -59,6 +60,7 @@ export function App() {
     <ThemeProvider>
       <MaintenanceScreen getBaseUrl={resolveApiBaseUrl} />
       <AuthProvider>
+        <UserAppearanceSync />
         <HashRouter>
           <RequireAuth>
             <Routes>

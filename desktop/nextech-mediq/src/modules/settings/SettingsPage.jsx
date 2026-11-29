@@ -2,16 +2,15 @@ import './settings.css';
 import React, { useEffect, useState } from 'react';
 import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { useAuth } from '../../contexts/AuthContext.jsx';
-import { useTheme } from '../../themes/ThemeContext.jsx';
-import { THEME_IDS, themeById } from '../../themes/themeLogic.js';
-import { GlassStatusBadge } from '../../ui/glass.jsx';
 import { DEFAULT_LAN_URL, DEFAULT_PUBLIC_URL, loadSettings, saveSettings } from '../../services/settingsStore.js';
 import { TenantMailSettings } from './TenantMailSettings.jsx';
+import { AppearanceSettings } from './AppearanceSettings.jsx';
+import { UserAppearanceAdmin } from './UserAppearanceAdmin.jsx';
+import { isSuperAdmin } from '../../navigation/access.js';
 
 export function SettingsPage() {
   const { user, tenantId, tenants } = useAuth();
   const tenant = (tenants || []).find((t) => String(t.tenant_id) === String(tenantId));
-  const { preference, setPreference } = useTheme();
   const [version, setVersion] = useState('0.1.0');
   const [platform, setPlatform] = useState('');
   const [lanUrl, setLanUrl] = useState(() => loadSettings().lanUrl || DEFAULT_LAN_URL);
@@ -62,6 +61,8 @@ export function SettingsPage() {
           <p className="ntm-card__hint">{platform || 'NexTech MediQ Workspace'}</p>
         </article>
       </div>
+      <AppearanceSettings />
+      {isSuperAdmin(user) && <UserAppearanceAdmin />}
       <div className="ntm-settings__cols">
       <div className="ntm-settings__col">
       <h2 className="ntm-section-title">Connection</h2>
@@ -101,31 +102,6 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <h2 className="ntm-section-title">Theme</h2>
-      <div className="ntm-theme-grid">
-        {THEME_IDS.map((id) => {
-          const item = themeById(id);
-          const active = preference === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              className={`ntm-glass ntm-theme-swatch${active ? ' is-active' : ''}`}
-              onClick={() => setPreference(id)}
-              aria-pressed={active}
-            >
-              <div className="ntm-theme-swatch__bar" aria-hidden="true">
-                <span style={{ background: item.bg }} />
-                <span style={{ background: item.accent }} />
-                <span style={{ background: item.cyan }} />
-                <span style={{ background: item.tableBg }} />
-              </div>
-              <strong>{item.label}</strong>
-              {active ? <GlassStatusBadge tone="info">Active</GlassStatusBadge> : <em>{item.mode}</em>}
-            </button>
-          );
-        })}
-      </div>
       </div>
       <div className="ntm-settings__col">
       <h2 className="ntm-section-title">Supplier Mail Import</h2>
