@@ -35,6 +35,7 @@ from modules.procurement import pending_service
 from modules.procurement import distribution_service
 from modules.procurement import tenant_export_defaults_repository
 from modules.procurement.pm_schemas import (
+    PriceCheckRequest,
     FinalQtyUpdate, SkipRequest, ReviewedBy,
     AssignRequest, BulkAssignRequest, ChangeSupplierRequest, ExportRequest,
     ExportDocumentRequest, ShelfSortRequest, ShelfClassifyRequest, ShelfCategorySave,
@@ -170,6 +171,20 @@ def set_sale_dont_consider(
     )
 
 
+@router.post("/stores/{store_id}/price-check")
+def supplier_price_check(
+    store_id: str,
+    body: PriceCheckRequest,
+    current_user: dict = Depends(require_procurement_workspace),
+):
+    """Purchase Manager By Supplier: for every listed product, the picked
+    supplier's last purchase cost vs the cheapest other supplier's -- 'loss'
+    (another supplier was cheaper), 'best', 'only' or 'none'. Read-only; same
+    source as the Supplier Recommendation panel."""
+    assert_tenant_access(current_user, body.tenant_id)
+    return suggestion_service.price_check(body.tenant_id, store_id, body.supplier_codes, body.product_codes)
+
+
 @router.get("/stores/{store_id}/products/{product_code}/suggestions")
 def product_suggestions(
     store_id: str,
@@ -182,6 +197,22 @@ def product_suggestions(
     product, non-moving first. Read-only; not tied to a refresh."""
     assert_tenant_access(current_user, tenant_id)
     return suggestion_service.product_suggestions(tenant_id, store_id, product_code)
+
+
+@router.get("/stores/{store_id}/products/{product_code}/network-stock")
+def product_network_stock(
+    store_id: str,
+    product_code: str,
+    tenant_id: str = Query(...),
+    cover_days: int = Query(18, ge=1, le=120),
+    current_user: dict = Depends(require_procurement_workspace),
+):
+    """Deep non-moving check of this product at every other store of the
+    tenant: class, batches / expiry, value and the qty each store can spare
+    (nonmoving_network.py). Read-only."""
+    assert_tenant_access(current_user, tenant_id)
+    from modules.procurement import nonmoving_network
+    return nonmoving_network.product_network(tenant_id, store_id, product_code, cover_days)
 
 
 @router.get("/stores/{store_id}/products/{product_code}/store-trends")

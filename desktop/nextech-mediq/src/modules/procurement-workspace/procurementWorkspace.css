@@ -2022,3 +2022,245 @@ button.pw-site-chip:disabled { cursor: default; }
   .pw-whyd-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pw-whyd-formula { display: none; }
 }
+
+/* ==========================================================================
+   Header layout (2026-11-29): two compact rows, no empty gaps, no third row.
+   Row 1: [icon] Procurement | store | process tabs | search (fills) | order chip, reload, settings
+   Row 2: supplier | supplier-list tabs + cache | types | wanted | key hints (shrink) | Esc skip | actions
+   Rows never wrap: flexible items (search, key hints, supplier picker, order
+   chip) absorb or give up space instead of pushing items onto a new line.
+   ========================================================================== */
+.pw-screen .pw-topbar,
+.pw-screen .pw-filterbar { flex-wrap: nowrap; gap: 8px; min-width: 0; }
+.pw-screen .pw-topbar > *,
+.pw-screen .pw-filterbar > * { flex-shrink: 0; }
+
+.pw-title { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; letter-spacing: -0.01em; }
+.pw-title .ntm-title-icon { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 9px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.02));
+  border: 1px solid var(--nx-rule); }
+
+/* Search: fills the title row's free middle. */
+.pw-screen .pw-search.pw-search--top { flex: 1 1 260px; min-width: 160px; max-width: none; }
+.pw-screen .pw-search--top input { height: 30px; border-radius: 8px; }
+
+/* Right group of row 1 keeps one line; the order chip ellipsizes. */
+.pw-screen .pw-topbar-end { flex: 0 1 auto; flex-wrap: nowrap; margin-left: 0; min-width: 0; }
+.pw-screen .pw-order-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Row 2: one line; key hints give up width first (they're also in Help). */
+.pw-screen .pw-supplier-pick { flex: 0 1 260px; min-width: 180px; }
+.pw-screen .pw-filter-end { flex: 1 1 auto; flex-wrap: nowrap; justify-content: flex-end; margin-left: 0; min-width: 0; gap: 8px; }
+.pw-screen .pw-filter-end .pw-keys { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.pw-screen .pw-esc-skip { flex: 0 0 auto; }
+.pw-screen .pw-filter-actions { flex: 0 0 auto; flex-wrap: nowrap; }
+
+/* One control height across both rows. */
+.pw-screen .pw-topbar .pw-select,
+.pw-screen .pw-filterbar .pw-select,
+.pw-screen .pw-supplier-pick input,
+.pw-screen .pw-filter-actions .ow-btn,
+.pw-screen .pw-round-btn,
+.pw-screen .pw-order-chip { height: 30px; }
+.pw-screen .pw-filter-actions .ow-btn { display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border-radius: 8px; }
+
+/* Narrower windows: compact the action buttons before anything overflows. */
+@media (max-width: 1600px) {
+  .pw-screen .pw-filter-actions .ow-btn { padding: 0 7px; font-size: 11.5px; }
+  .pw-screen .pw-keys { font-size: 10.5px; }
+}
+
+/* Wide windows: the filter row's own controls absorb the spare width (capped
+   so they stay proportionate) instead of leaving a gap before the key hints. */
+.pw-screen .pw-filterbar .pw-supplier-pick { flex: 1 1 260px; max-width: 460px; }
+.pw-screen .pw-filterbar > .pw-select { flex: 1 1 120px; max-width: 220px; }
+.pw-screen .pw-filterbar > .pw-select.pw-wanted-select { flex: 1 1 190px; max-width: 340px; }
+.pw-screen .pw-filter-end .pw-keys { flex: 0 1 auto; }
+
+/* Procurement title: same polished tile as PageLayout titles, sized to the
+   compact header (36px tile / 28px icon -- still larger than the sidebar's 22px). */
+.pw-title { font-size: 17px; font-weight: 800; gap: 10px; }
+.pw-title .ntm-title-icon { width: 36px; height: 36px; border-radius: 11px; }
+.pw-title .ntm-title-icon::after { inset: 20% 20% -4% 20%; }
+
+/* Safety net for narrower windows: row 2 holds more than ~1700px of controls,
+   so below that it may wrap (as one right-hand group) rather than let
+   controls draw over each other. Key hints go first; they're in Help too. */
+@media (max-width: 1700px) {
+  .pw-screen .pw-filterbar { flex-wrap: wrap; }
+  .pw-screen .pw-filter-end { flex: 1 1 auto; }
+  .pw-screen .pw-filter-end .pw-keys { display: none; }
+}
+/* The picker's own box fills its (growing) slot. */
+.pw-screen .pw-supplier-pick > .ow-supplier-pick { width: 100%; max-width: none; }
+.pw-screen .pw-supplier-pick .ow-supplier-input { width: 100%; }
+
+/* ---- Store stock: green when in stock (red at zero is .ow-stock-zero) ---- */
+.pw-screen .pw-stock-pos { color: var(--nx-success, #22c55e); font-weight: 650; }
+
+/* ---- Action column (always last): Assign / Unassign + Remove × ----------- */
+.pw-act-wrap { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
+.pw-screen .pw-act-wrap .pw-mini-btn { min-width: 64px; }
+.pw-screen .pw-act-wrap .pw-icon-act { opacity: 0.55; transition: opacity 0.12s ease, color 0.12s ease; }
+.pw-screen tr:hover .pw-act-wrap .pw-icon-act,
+.pw-screen tr.ow-row-sel .pw-act-wrap .pw-icon-act { opacity: 1; }
+.pw-screen .pw-act-wrap .pw-icon-act:hover { color: var(--nx-danger, #ef4444); }
+
+/* ---- Supplier-stock suggestion strip: distinct from grid rows -------------
+   Was the same surface as the rows around it. Now a tinted inset panel with a
+   gradient edge, a labelled chip and a glass inner card, so it reads as a
+   suggestion attached to the row above, not as another product row. */
+.pw-screen .pw-grid tbody > tr.pw-cmp-tr > td {
+  padding: 2px 8px 10px 14px;
+  background:
+    linear-gradient(90deg, rgba(20, 184, 166, 0.16), rgba(99, 102, 241, 0.10) 60%, rgba(168, 85, 247, 0.06));
+  box-shadow: inset 4px 0 0 #14b8a6, inset 0 -1px 0 rgba(20, 184, 166, 0.35);
+}
+.pw-screen tr.pw-row--carded > td { background: rgba(20, 184, 166, 0.08); }
+.pw-cmp {
+  border: 1px solid rgba(20, 184, 166, 0.45);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(15, 118, 110, 0.22), rgba(15, 23, 42, 0.35));
+  box-shadow: 0 6px 18px -10px rgba(20, 184, 166, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.pw-cmp-title {
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #042f2e;
+  background: linear-gradient(135deg, #5eead4, #2dd4bf);
+  letter-spacing: 0.05em;
+}
+[data-bs-theme='light'] .pw-screen .pw-grid tbody > tr.pw-cmp-tr > td {
+  background: linear-gradient(90deg, rgba(20, 184, 166, 0.12), rgba(99, 102, 241, 0.06) 60%, transparent);
+}
+[data-bs-theme='light'] .pw-cmp { background: linear-gradient(180deg, rgba(204, 251, 241, 0.7), rgba(255, 255, 255, 0.9)); }
+
+/* ---- Supplier price check (owner 2026-11-29) ------------------------------
+   Red tone: another supplier's last purchase cost was lower (loss).
+   Green tone: this supplier is the cheapest on record (best price). */
+.pw-screen tbody tr.pw-row--price-loss > td { background: rgba(239, 68, 68, 0.24); border-bottom-color: rgba(239, 68, 68, 0.35); }
+.pw-screen tbody tr.pw-row--price-loss > td:first-child { box-shadow: inset 4px 0 0 #ef4444; }
+.pw-screen tbody tr.pw-row--price-loss:hover > td { background: rgba(239, 68, 68, 0.32); }
+.pw-screen tbody tr.pw-row--price-best > td { background: rgba(34, 197, 94, 0.2); border-bottom-color: rgba(34, 197, 94, 0.32); }
+.pw-screen tbody tr.pw-row--price-best > td:first-child { box-shadow: inset 4px 0 0 #22c55e; }
+.pw-screen tbody tr.pw-row--price-best:hover > td { background: rgba(34, 197, 94, 0.28); }
+/* The selected row keeps its price tone (the generic selection rule is !important). */
+.ow-screen.pw-screen tbody tr.pw-row--price-loss.ow-row-sel > td { background: linear-gradient(0deg, rgba(239, 68, 68, 0.34), rgba(239, 68, 68, 0.34)), var(--nx-accent-selected) !important; }
+.ow-screen.pw-screen tbody tr.pw-row--price-best.ow-row-sel > td { background: linear-gradient(0deg, rgba(34, 197, 94, 0.3), rgba(34, 197, 94, 0.3)), var(--nx-accent-selected) !important; }
+.ow-screen.pw-screen tbody tr.pw-row--price-loss.ow-row-sel > td:first-child { box-shadow: inset 4px 0 0 #ef4444; }
+.ow-screen.pw-screen tbody tr.pw-row--price-best.ow-row-sel > td:first-child { box-shadow: inset 4px 0 0 #22c55e; }
+[data-bs-theme='light'] .pw-screen tbody tr.pw-row--price-loss > td { background: rgba(239, 68, 68, 0.16); }
+[data-bs-theme='light'] .pw-screen tbody tr.pw-row--price-best > td { background: rgba(34, 197, 94, 0.15); }
+.pw-price {
+  flex: none; display: inline-flex; align-items: center; height: 18px; margin-left: 6px; padding: 0 6px;
+  border-radius: 999px; font-size: 10.5px; font-weight: 800; white-space: nowrap; cursor: help;
+}
+.pw-price--loss { color: #fecaca; background: rgba(239, 68, 68, 0.28); border: 1px solid rgba(239, 68, 68, 0.55); }
+.pw-price--best { color: #bbf7d0; background: rgba(34, 197, 94, 0.22); border: 1px solid rgba(34, 197, 94, 0.5); }
+.pw-price-chip {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px; height: 30px; padding: 0 10px;
+  border-radius: 8px; font-size: 12px; font-weight: 600; white-space: nowrap; border: 1px solid var(--nx-rule);
+}
+.pw-price-chip--loss { color: #fecaca; background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.5); }
+.pw-price-chip--ok { color: #bbf7d0; background: rgba(34, 197, 94, 0.14); border-color: rgba(34, 197, 94, 0.45); }
+.pw-price-chip--muted { color: var(--nx-text-muted); }
+.pw-price-chip__best { color: #86efac; }
+[data-bs-theme='light'] .pw-price--loss, [data-bs-theme='light'] .pw-price-chip--loss { color: #991b1b; }
+[data-bs-theme='light'] .pw-price--best, [data-bs-theme='light'] .pw-price-chip--ok { color: #166534; }
+[data-bs-theme='light'] .pw-price-chip__best { color: #15803d; }
+
+/* ---- Price "Why" (owner 2026-11-29): the badge is a button that opens the
+   two-bill comparison popup. */
+button.pw-price { gap: 5px; font-family: inherit; line-height: 1; cursor: pointer; }
+button.pw-price:hover { filter: brightness(1.18); }
+button.pw-price:focus-visible { outline: 2px solid var(--nx-accent); outline-offset: 1px; }
+.pw-price__why {
+  padding: 1px 5px; border-radius: 999px; font-size: 9.5px; font-weight: 800; letter-spacing: .02em;
+  background: rgba(255, 255, 255, 0.16); color: inherit;
+}
+[data-bs-theme='light'] .pw-price__why { background: rgba(0, 0, 0, 0.08); }
+
+.pw-pwhy { width: min(880px, 100%); }
+.pw-pwhy.is-loss .pw-whyd-reason { border-left-color: #ef4444; background: rgba(239, 68, 68, 0.12); }
+.pw-pwhy.is-best .pw-whyd-reason { border-left-color: #22c55e; background: rgba(34, 197, 94, 0.12); }
+.pw-pwhy-verdict { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; }
+.pw-pwhy-verdict .pw-price { margin-left: 0; cursor: default; }
+
+.pw-pwhy-cmp { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.pw-pwhy-cmp th, .pw-pwhy-cmp td { padding: 6px 10px; border-bottom: 1px solid var(--nx-rule); text-align: right; }
+.pw-pwhy-cmp th:first-child, .pw-pwhy-cmp td:first-child { text-align: left; color: var(--nx-text-muted); font-weight: 600; width: 34%; }
+.pw-pwhy-cmp th { vertical-align: bottom; font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--nx-text-muted); }
+.pw-pwhy-cmp th small { display: block; margin-top: 2px; font-size: 12px; letter-spacing: 0; text-transform: none; color: var(--nx-text); }
+.pw-pwhy-cmp th.is-mine, .pw-pwhy-cmp td:nth-child(2) { background: rgba(var(--nx-accent-rgb, 37, 99, 235), 0.07); }
+.pw-pwhy-cmp td { font-weight: 600; }
+.pw-pwhy-cmp td.is-better { color: #22c55e; font-weight: 800; }
+.pw-pwhy-cmp td.is-worse { color: #ef4444; font-weight: 800; }
+.pw-pwhy-cmp tr.is-key td { font-size: 13.5px; border-top: 1px solid var(--nx-rule-strong); }
+[data-bs-theme='light'] .pw-pwhy-cmp td.is-better { color: #15803d; }
+[data-bs-theme='light'] .pw-pwhy-cmp td.is-worse { color: #b91c1c; }
+
+.pw-pwhy-reasons { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; line-height: 1.45; }
+.pw-pwhy-impact { margin-top: 10px; padding: 8px 12px; border-radius: 10px; font-size: 13px; }
+.pw-pwhy-impact.is-loss { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); }
+.pw-pwhy-impact.is-best { background: rgba(34, 197, 94, 0.13); border: 1px solid rgba(34, 197, 94, 0.42); }
+
+.pw-pwhy-allwrap { overflow-x: auto; }
+.pw-pwhy-all { width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pw-pwhy-all th { padding: 4px 8px; text-align: right; font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--nx-text-muted); border-bottom: 1px solid var(--nx-rule-strong); }
+.pw-pwhy-all td { padding: 5px 8px; text-align: right; border-bottom: 1px solid var(--nx-rule); }
+.pw-pwhy-all th:nth-child(2), .pw-pwhy-all td:nth-child(2) { text-align: left; }
+.pw-pwhy-all tbody tr:first-child td { background: rgba(34, 197, 94, 0.1); }
+.pw-pwhy-all tr.is-mine td { font-weight: 700; }
+.pw-pwhy-tag { margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 800; background: var(--nx-accent-sunk); color: var(--nx-accent-ink); }
+
+/* Grid data source chip (GridCacheChip.jsx, gridRowsCache.js). */
+.pw-cache-chip {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  height: 26px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--pw-chip-tone); color: var(--pw-chip-tone);
+  background: color-mix(in srgb, var(--pw-chip-tone) 12%, transparent);
+  font: inherit; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer;
+}
+.pw-cache-chip:hover { background: color-mix(in srgb, var(--pw-chip-tone) 22%, transparent); }
+.pw-cache-chip.is-good { --pw-chip-tone: var(--nx-success, #22c55e); }
+.pw-cache-chip.is-warn { --pw-chip-tone: var(--nx-warning, #f59e0b); }
+.pw-cache-chip.is-bad { --pw-chip-tone: var(--nx-danger, #ef4444); }
+.pw-cache-chip.is-muted { --pw-chip-tone: var(--nx-text-muted, #8a94a6); }
+.pw-cache-chip__dot {
+  width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+  animation: pw-refresh-pulse 1s ease-in-out infinite;
+}
+@keyframes pw-refresh-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+
+/* ---- Fast-mover cover rule + store transfers (2026-11-29) ---- */
+.pw-cover {
+  min-width: 52px; height: 22px; padding: 0 6px; border: 1px solid var(--nx-rule-strong); border-radius: 999px;
+  background: var(--nx-surface-sunk); color: var(--nx-text-soft); font: inherit; font-size: 11px; font-weight: 700;
+  cursor: pointer; white-space: nowrap;
+}
+.pw-cover:hover:not(:disabled) { border-color: var(--nx-accent); color: var(--nx-text); }
+.pw-cover--fast { border-color: var(--nx-warning); background: rgba(var(--nx-warning-rgb), 0.16); color: var(--nx-text); }
+.pw-screen .pw-cover:disabled { cursor: default; border-style: dashed; }
+.pw-xfer { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 700; color: var(--nx-info); }
+.pw-fastcard-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--nx-rule); }
+.pw-fastcard-hint { font-size: 11px; color: var(--nx-text-muted); }
+.pw-fastcard-empty { padding: 10px 8px; font-size: 12px; color: var(--nx-text-muted); }
+.pw-fastcard-scroll { overflow: auto; }
+.pw-fastcard-table { width: 100%; }
+.pw-fastcard-table td, .pw-fastcard-table th { white-space: nowrap; }
+.pw-fastcard-table td:nth-child(2) { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.pw-fastcard-table tr.is-fast td { background: rgba(var(--nx-warning-rgb), 0.07); }
+.pw-fastcard-lock { color: var(--nx-text-muted); }
+.pw-fastcard-pins { display: flex; gap: 4px; }
+.pw-pin { width: 26px; height: 22px; padding: 0; border: 1px solid var(--nx-rule); border-radius: 6px; background: transparent; cursor: pointer; opacity: 0.45; }
+.pw-pin.is-on { opacity: 1; border-color: var(--nx-accent); background: var(--nx-accent-sunk); }
+.pw-pin:hover:not(:disabled) { opacity: 1; }
+
+.sg-net-table td { vertical-align: middle; }
+.sg-net-class { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+.sg-net-class--dead { background: rgba(var(--nx-danger-rgb), 0.16); color: var(--nx-danger); }
+.sg-net-class--risk { background: rgba(var(--nx-warning-rgb), 0.18); color: var(--nx-text); }
+.sg-net-class--over { background: rgba(var(--nx-info-rgb), 0.16); color: var(--nx-text); }
+.sg-net-class--slow, .sg-net-class--new, .sg-net-class--ok { background: var(--nx-surface-sunk); color: var(--nx-text-soft); }
+.sg-net-near { color: var(--nx-danger); font-weight: 700; }
+.sg-net-assign { width: auto; min-width: 44px; min-height: 22px; padding: 2px 8px; font-size: 11px; }

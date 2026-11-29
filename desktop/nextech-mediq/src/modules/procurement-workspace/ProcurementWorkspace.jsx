@@ -29,11 +29,15 @@ import {
   legacyUpdateQtyCheck, legacyUpdateOrderQty, legacyOrderWorkflow, legacyOrderHeader, legacyFinalizeOrder,
   legacyReopenOrder, legacyAbnormalSales, legacySetDontConsider, legacyOrderHistory, legacySuppliers,
   legacySupplierMatchCodes, legacySupplierPortal, legacyStores, legacyExportOrder, legacyExportPendingOrder, legacySupplierMailStatus, legacyProductWhy,
-  procurementExportDefaults, procurementSaveExportDefaults, listStores,
+  procurementExportDefaults, procurementSaveExportDefaults, listStores, procurementPriceCheck,
 } from '../../services/legacyOrderService.js';
 import { AbnormalMark, AbnormalSalesStrip, useAbnormalSales } from './abnormalSales.jsx';
 import { PW_DOCKS, PW_PANEL_DEFS, pwAssignRefusal, pwCollapseRows, pwColumnOrder, pwCompareSuppliers, pwColumnWidth, pwExportGuard, pwFinalizePlan, pwGrnForSelection, pwKey, pwNormalizePanels, pwOfferRemark, pwOfferText, pwQtyKeyAction, pwSupplierLine, pwWholeQty } from './procurementWorkspaceView.js';
-import { SuggestionPanel, invalidateProductSuggestions, useProductSuggestions } from './suggestionPanel.jsx';
+import { SuggestionPanel, invalidateProductSuggestions, useNetworkStock, useProductSuggestions } from './suggestionPanel.jsx';
+import {
+  CoverCell, FastMoversCard, TransferCell, TransfersCard, setCoverRule, useOpenTransfers, useOrderCover,
+} from './coverTransfers.jsx';
+import { legacyCreateTransfer } from '../../services/legacyOrderService.js';
 import { StoreTrendsPanel } from './storeTrends.jsx';
 import { SupplierCompareBadge, SupplierCompareCard, useSupplierCompare } from './supplierCompare.jsx';
 import WebPanel from './webPanel.jsx';
@@ -47,8 +51,12 @@ import { OrderIntelligence } from './OwIntelligencePanel.jsx';
 import { OwDocumentCard } from './OwDocumentCard.jsx';
 import { OrderCacheChip } from './orderCacheLocal.jsx';
 import { orderCache } from './orderCacheSync.js';
+import { clearStoreGridCache, gridCacheKey, readGridCacheEntry, writeGridCache } from './gridRowsCache.js';
+import { GridCacheChip } from './GridCacheChip.jsx';
 import OrderMailSentCard from './OrderMailSentCard.jsx';
 import { OrderWhyCard, OrderWhyDialog, invalidateOrderWhy, useOrderWhy } from './OrderWhy.jsx';
+import { PageTitleIcon } from '../../ui/PageTitleIcon.jsx';
+import { PriceMark, PriceSummaryChip, PriceWhyDialog } from './priceCheck.jsx';
 import { OwExportCard, OwSupplierPicker, OW_EXPORT_COLUMN_DEFS } from './OwSharedControls.jsx';
 import {
   owDefaultExportSettings, readOwExportSettings, writeOwExportSettings, owExportDateFolder, owSaveExport,
@@ -136,6 +144,11 @@ const PW_COLUMNS = [
   // Pack, Desc, Sls Qty, MRP, LRD, LSD, Max Qty, Wanted, then supplier extras.
   { key: 'state', label: 'State', fixed: true },
   { key: 'qty', label: 'Or Qty', width: 88, align: 'right', fixed: true },
+  // Fast-mover cover rule (owner 2026-11-29): which plan the line uses --
+  // normal (13/18) or fast (8/10) -- and a click switches it; plus the packs
+  // coming by store transfer from another store's non-moving stock.
+  { key: 'cover', label: 'Cover', width: 74, align: 'center', title: 'Days plan of the line: normal (13/18) or ⚡ fast mover (8/10). Click to switch.' },
+  { key: 'xfer', label: 'Transfer', width: 90, title: 'Packs coming from another store (store transfer request)' },
   // Export remark, next to the final qty (owner 2026-11-04): fills with the
   // offer the qty matches ("9+1"), or the operator types a short note
   // ("12%"). Export file only -- never saved to the order.
@@ -172,13 +185,21 @@ const PW_COLUMNS = [
   // Last column: the assigned supplier (owner ruling) -- it shows itself as
   // soon as any listed row is assigned (empty columns hide).
   { key: 'supplier', label: 'Supplier', width: 150 },
+  // Row actions (Assign / Unassign / Remove ×): always the LAST column (owner
+  // 2026-11-29). Not movable and never in the saved column order, so an old
+  // saved layout can't push it elsewhere; shown only while a supplier is picked.
+  { key: 'act', label: 'Action', width: 112, align: 'center', fixed: true },
 ];
 // sno + name always lead; every other column can be moved in ⚙ settings.
 const PW_LEAD_KEYS = ['sno', 'name'];
-const PW_MOVABLE_KEYS = PW_COLUMNS.map((c) => c.key).filter((k) => !PW_LEAD_KEYS.includes(k));
+const PW_TAIL_KEYS = ['act'];
+const PW_MOVABLE_KEYS = PW_COLUMNS.map((c) => c.key).filter((k) => !PW_LEAD_KEYS.includes(k) && !PW_TAIL_KEYS.includes(k));
 const PW_OPTIONAL_COLUMNS = PW_COLUMNS.filter((c) => !c.fixed);
 // Wanted is optional (off by default, owner ruling) -- enable it in ⚙.
-const PW_DEFAULT_COLUMNS = ['xremark', 'offer', 'pack', 'stock', 'sstock', 'soffer', 'sls', 'lsd', 'lrd', 'mrp', 'disc', 'minqty', 'rack', 'supplier'];
+const PW_DEFAULT_COLUMNS = ['cover', 'xfer', 'xremark', 'offer', 'pack', 'stock', 'sstock', 'soffer', 'sls', 'lsd', 'lrd', 'mrp', 'disc', 'minqty', 'rack', 'supplier'];
+// Columns added after people saved their own column list: switched on once
+// for them too (they can still untick them in ⚙).
+const PW_ADDED_COLUMNS = [['nexora.desktop.pwCoverColsAdded', ['cover', 'xfer']]];
 // Shown on an empty list (nothing to probe for data yet).
 const PW_EMPTY_LIST_COLUMNS = new Set(['xremark', 'offer', 'pack', 'unit', 'stock', 'sls', 'lsd', 'lrd', 'mrp', 'maxqty', 'wanted']);
 const PW_ROW_HEIGHT = { compact: 28, normal: 32, large: 38 };
@@ -365,10 +386,19 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const siteChecking = siteMode || (view === 'supplier' && siteCheckOn);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
+  // Cached rows are on screen while the live read runs (gridRowsCache.js).
+  const [refreshing, setRefreshing] = useState(false);
+  // Where the grid's rows came from: { source: 'cache'|'live', at, rows, failed? } (GridCacheChip).
+  const [gridInfo, setGridInfo] = useState(null);
+  const gridKeyRef = useRef(null);
+  // Row changes made while a refresh is in flight (key -> patch, or null for a
+  // dropped row), laid over the fresh rows so a save is not undone by them.
+  const localPatchesRef = useRef(new Map());
   const [error, setError] = useState('');
   const [banner, setBanner] = useState('');
   useEffect(() => {
     if (!orderAlert) return;
+    clearStoreGridCache(orderAlert.store);
     setStore(orderAlert.store);
     setProcessKey('qty');
     setReloadTick((t) => t + 1);
@@ -381,6 +411,14 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const [workflow, setWorkflow] = useState(null);
   const [orderHeader, setOrderHeader] = useState(null);
   const [reloadTick, setReloadTick] = useState(0);
+  // Fast-mover lines of the current order + open store transfers into it
+  // (coverTransfers.jsx); both follow the grid's reloads.
+  const cover = useOrderCover(store, reloadTick);
+  const transfers = useOpenTransfers(store, reloadTick);
+  const [coverBusy, setCoverBusy] = useState(null);
+  const [fastOpen, setFastOpen] = useState(false);
+  const [xferOpen, setXferOpen] = useState(false);
+  const [xferBusy, setXferBusy] = useState(false);
 
   // ---- working set (cleared on every reload) ----
   const [edits, setEdits] = useState({});
@@ -417,7 +455,14 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const [statusStyle, setStatusStyle] = useState(() => (pwLoad('nexora.desktop.pwStatusStyle2', 'tick') === 'text' ? 'text' : 'tick'));
   const [shownCols, setShownCols] = useState(() => {
     const saved = pwLoad('nexora.desktop.pwLegacyColumns4', null);
-    return Array.isArray(saved) ? saved.filter((k) => PW_OPTIONAL_COLUMNS.some((c) => c.key === k)) : PW_DEFAULT_COLUMNS;
+    if (!Array.isArray(saved)) return PW_DEFAULT_COLUMNS;
+    let kept = saved.filter((k) => PW_OPTIONAL_COLUMNS.some((c) => c.key === k));
+    PW_ADDED_COLUMNS.forEach(([flag, keys]) => {
+      if (pwLoad(flag, false) === true) return;
+      kept = [...kept, ...keys.filter((k) => !kept.includes(k))];
+      pwSave(flag, true);
+    });
+    return kept;
   });
   // Column position + width overrides (⚙ settings), saved per PC like the
   // Order Workspace grids. Keys missing from an older save keep their
@@ -443,7 +488,14 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const [compareOn, setCompareOn] = useState(() => pwLoad('nexora.desktop.pwCompareCard', true) !== false);
   // The other-supplier stock card under the current row, switched separately
   // from the compare badges (Settings: "Show other-supplier stock card").
-  const [compareCardOn, setCompareCardOn] = useState(() => pwLoad('nexora.desktop.pwCompareCardShow', true) !== false);
+  // Default (owner 2026-11-29): hidden for super admin, shown for purchase
+  // managers; either can flip it in ⚙ and the choice is kept per PC. New key
+  // (…Show2): the old one was auto-saved as "on" for everyone, which would
+  // have masked the new default.
+  const [compareCardOn, setCompareCardOn] = useState(() => {
+    const saved = pwLoad('nexora.desktop.pwCompareCardShow2', null);
+    return saved == null ? !pwIsSuperAdmin(session) : saved !== false;
+  });
   // Detail panels: show/hide, dock (middle/side/bottom) and order, saved per PC.
   const [panels, setPanels] = useState(() => pwNormalizePanels(pwLoad('nexora.desktop.pwPanels', null)));
   const setPanel = (key, patch) => setPanels((cur) => cur.map((p) => (p.key === key ? { ...p, ...patch } : p)));
@@ -499,7 +551,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   useEffect(() => { pwSave('nexora.desktop.pwWebPanel', webOn); }, [webOn]);
   useEffect(() => { pwSave('nexora.desktop.pwAssignCheckStock', assignCheckStock); }, [assignCheckStock]);
   useEffect(() => { pwSave('nexora.desktop.pwCompareCard', compareOn); }, [compareOn]);
-  useEffect(() => { pwSave('nexora.desktop.pwCompareCardShow', compareCardOn); }, [compareCardOn]);
+  useEffect(() => { pwSave('nexora.desktop.pwCompareCardShow2', compareCardOn); }, [compareCardOn]);
   useEffect(() => { pwSave('nexora.desktop.pwPanels', panels); }, [panels]);
   useEffect(() => { if (store) { try { localStorage.setItem('nexora.desktop.pwLegacyStore', store); } catch { /* best effort */ } } }, [store]);
   useEffect(() => {
@@ -618,6 +670,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         if (cancelled || fresh?.order_id == null) return;
         if (orderIdRef.current != null && String(fresh.order_id) !== String(orderIdRef.current)) {
           setBanner(`New order #${fresh.order_no ?? fresh.order_id} (${fresh.order_id}) generated — loaded.`);
+          clearStoreGridCache(store);
           setReloadTick((t) => t + 1);
           loadWorkflow();
         }
@@ -633,8 +686,20 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   useEffect(() => {
     if (!store) return undefined;
     let cancelled = false;
-    setLoading(true); setError(''); setRows([]); setEdits({}); setSelectedKey(null);
+    setError(''); setSelectedKey(null);
     setReviewedHere(new Set()); setStickyKeys(new Set()); setRemovedKeys(new Set());
+    localPatchesRef.current = new Map();
+    // A reload must not hide a qty the HO has not saved yet.
+    const pendingEdits = () => Object.fromEntries(Object.entries(unsavedRef.current)
+      .filter(([, u]) => u.store === store && u.kind === 'qty').map(([key, u]) => [key, u.value]));
+    const needsPick = view !== 'qty' && view !== 'pending' && !(view === 'supplier' && (supplierMode === 'all' || supplierMode === 'site')) && !supplier;
+    const key = needsPick ? null : gridCacheKey(store, view, supplier?.supplier_code, view === 'supplier' ? supplierMode : '');
+    gridKeyRef.current = key;
+    const entry = key ? readGridCacheEntry(key) : null;
+    const cached = entry?.rows ?? null;
+    setEdits(pendingEdits());
+    if (cached) { setRows(cached); setLoading(false); setRefreshing(true); setGridInfo({ source: 'cache', at: entry.at, rows: cached.length }); }
+    else { setRows([]); setLoading(true); setRefreshing(false); setGridInfo(null); }
     let req;
     if (view === 'qty') req = legacyQtyCheckRows(store);
     else if (view === 'pending') req = legacyPendingOrderRows(store);
@@ -646,19 +711,34 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         req = orderCache.bySupplier(store, code, supplierMode, () => legacyOrdersBySupplier(store, code, supplierMode));
       }
     } else if (supplier) req = legacyAssignedOrders(store, supplier.supplier_code);
-    if (!req) { setLoading(false); return undefined; }
+    if (!req) { setLoading(false); setRefreshing(false); return undefined; }
     req
       .then((r) => {
         if (cancelled) return;
-        setRows(pwCollapseRows(pwAsArray(r).map((row) => pwNorm(view, row))));
-        // A reload must not hide a qty the HO has not saved yet.
-        const pending = Object.entries(unsavedRef.current).filter(([, u]) => u.store === store && u.kind === 'qty');
-        if (pending.length) setEdits(Object.fromEntries(pending.map(([key, u]) => [key, u.value])));
+        const patches = localPatchesRef.current;
+        const fresh = pwCollapseRows(pwAsArray(r).map((row) => pwNorm(view, row)))
+          .filter((row) => patches.get(row.key) !== null)
+          .map((row) => (patches.has(row.key) ? { ...row, ...patches.get(row.key) } : row));
+        localPatchesRef.current = new Map();
+        setRows(fresh);
+        if (key) writeGridCache(key, fresh);
+        setGridInfo({ source: 'live', at: Date.now(), rows: fresh.length, hadCache: Boolean(cached) });
+        if (!cached) setEdits(pendingEdits());
       })
-      .catch((e) => { if (!cancelled) setError(e.message); })
-      .finally(() => { if (!cancelled) setLoading(false); });
+      .catch((e) => {
+        if (cancelled) return;
+        if (cached) setGridInfo((cur) => (cur ? { ...cur, failed: true } : cur));
+        setError(cached ? `Showing the last loaded rows — refresh failed: ${e.message}` : e.message);
+      })
+      .finally(() => { if (!cancelled) { setLoading(false); setRefreshing(false); } });
     return () => { cancelled = true; };
   }, [store, view, supplier, supplierMode, reloadTick]);
+  useEffect(() => {
+    const key = gridKeyRef.current;
+    if (!key || loading || refreshing || !rows.length) return undefined;
+    const timer = setTimeout(() => { if (gridKeyRef.current === key) writeGridCache(key, rows); }, 800);
+    return () => clearTimeout(timer);
+  }, [rows, loading, refreshing]);
   useEffect(() => { setExportOpen(false); }, [processKey]);
 
   const finalized = workflow?.status === 'FINALIZED';
@@ -732,6 +812,35 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const supplierView = view === 'supplier' || view === 'assigned';
   const compare = useSupplierCompare({ store, enabled: true, reloadKey: reloadTick });
   const currentCodes = useMemo(() => (supplier ? String(supplier.supplier_code).split(',').map((c) => c.trim()).filter(Boolean) : []), [supplier]);
+  // Price check (owner 2026-11-29): as soon as a supplier's list loads, every
+  // product's last purchase cost with THIS supplier is compared with the
+  // cheapest other supplier's (same source as the Supplier Recommendation
+  // panel). Red = another supplier was cheaper (loss), green = best price.
+  // Keyed on the joined product list, so qty edits / assigns don't refetch.
+  const [priceCheck, setPriceCheck] = useState({ byCode: {}, loading: false, error: '' });
+  const priceStoreId = platformStore?.store_id || '';
+  const priceCodesKey = useMemo(() => [...new Set(rows.map((r) => String(r.key || '').trim()).filter(Boolean))].join(','), [rows]);
+  const priceSupplierKey = currentCodes.join(',');
+  useEffect(() => {
+    if (!supplierView || !priceSupplierKey || !priceStoreId || !tenantId || !priceCodesKey) {
+      setPriceCheck({ byCode: {}, loading: false, error: '' });
+      return undefined;
+    }
+    let cancelled = false;
+    setPriceCheck((cur) => ({ ...cur, loading: true, error: '' }));
+    procurementPriceCheck(tenantId, priceStoreId, priceSupplierKey.split(','), priceCodesKey.split(','))
+      .then((r) => { if (!cancelled) setPriceCheck({ byCode: r?.products || {}, loading: false, error: '' }); })
+      .catch((e) => { if (!cancelled) setPriceCheck({ byCode: {}, loading: false, error: e?.message || 'Price check failed' }); });
+    return () => { cancelled = true; };
+  }, [supplierView, priceSupplierKey, priceStoreId, tenantId, priceCodesKey]);
+  const priceSummary = useMemo(() => {
+    let loss = 0; let best = 0;
+    visible.forEach((r) => {
+      const v = priceCheck.byCode[r.key]?.verdict;
+      if (v === 'loss') loss += 1; else if (v === 'best') best += 1;
+    });
+    return { loss, best };
+  }, [visible, priceCheck.byCode]);
   // "Last Stock Update" under Live Stock: newest SupplierStock import time
   // among the picked supplier's compare lines (each import stamps them all).
   const stockUpdatedAt = useMemo(() => {
@@ -753,20 +862,25 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   }, [supplierView, compare.byCode, currentCodes]);
   // The export remark box stays on even while every remark is empty.
   const hasValue = (r, key) => (key === 'xremark' ? true : key === 'sstock' ? supplierStock(r) != null
-    : key === 'soffer' ? Boolean(supplierStock(r)?.offer) : pwHasValue(r, key));
+    : key === 'soffer' ? Boolean(supplierStock(r)?.offer)
+      : key === 'cover' ? cover.byKey.has(r.key)
+        : key === 'xfer' ? transfers.byKey.has(r.key) : pwHasValue(r, key));
 
-  const columns = useMemo(() => [...PW_LEAD_KEYS, ...colOrder].map((k) => PW_COLUMNS.find((c) => c.key === k)).filter((c) => {
+  const columns = useMemo(() => [...PW_LEAD_KEYS, ...colOrder.filter((k) => !PW_TAIL_KEYS.includes(k)), ...PW_TAIL_KEYS].map((k) => PW_COLUMNS.find((c) => c.key === k)).filter((c) => {
     if (!c) return false;
+    if (c.key === 'act') return (view === 'supplier' || view === 'assigned') && Boolean(supplier);
     if (c.fixed) return true;
     if (!shownCols.includes(c.key)) return false;
     return rows.length ? rows.some((r) => hasValue(r, c.key)) : PW_EMPTY_LIST_COLUMNS.has(c.key);
   }).map((c) => {
-    // State holds the action buttons, so its width stays computed here.
-    // A bare tick/dash (Qty Check, Pending) needs no more than the header.
-    if (c.key === 'state') return { ...c, width: (view === 'supplier' || view === 'assigned') && supplier ? 188 : process.scope === 'rejected' ? 160 : statusStyle === 'text' ? 136 : 52 };
+    // State is just the status now (actions live in the last 'act' column).
+    // A bare tick/dash needs no more than the header.
+    if (c.key === 'state') return { ...c, width: process.scope === 'rejected' ? 160 : statusStyle === 'text' ? 136 : 52 };
+    if (c.key === 'act') return { ...c, width: siteChecking ? 150 : c.width };
     return { ...c, width: pwColumnWidth(c.width, colWidths[c.key]) };
   }),
-  [shownCols, colOrder, colWidths, rows, view, statusStyle, supplier, process.scope, supplierStock]);
+  [shownCols, colOrder, colWidths, rows, view, statusStyle, supplier, process.scope, supplierStock, siteChecking,
+    cover.byKey, transfers.byKey]);
   // The grid column is only as wide as its columns need: Product is sized to
   // the longest name in the list (190-320px), so on a wide screen the spare
   // width goes to the panels instead of an empty Product column. Narrow
@@ -902,7 +1016,11 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   }, [loading, view]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- row mutations ----
-  const patchRow = (key, patch) => setRows((cur) => cur.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const patchRow = (key, patch) => {
+    const patches = localPatchesRef.current;
+    patches.set(key, { ...(patches.get(key) || {}), ...patch });
+    setRows((cur) => cur.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  };
   const dropEdit = (key) => setEdits((cur) => { const n = { ...cur }; delete n[key]; return n; });
   const addTo = (setter, key) => setter((cur) => new Set(cur).add(key));
   const valueOf = (row) => pwWholeQty(edits[row.key] ?? row.qty);
@@ -1230,7 +1348,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         forgetUnsaved(row.key);
       }
       const res = await legacyAssignSupplier(store, row.code, sup.supplier_code, sup.supplier_name);
-      if (view === 'assigned' && res.status !== 1) setRows((cur) => cur.filter((r) => r.key !== row.key));
+      if (view === 'assigned' && res.status !== 1) { localPatchesRef.current.set(row.key, null); setRows((cur) => cur.filter((r) => r.key !== row.key)); }
       else patchRow(row.key, { status: res.status, supplier: res.status === 1 ? sup.supplier_name : null, qtycheck: 1 });
       addTo(setStickyKeys, row.key);
       setBanner(res.status === 1
@@ -1264,6 +1382,57 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const suggestRef = useRef(null);
   useEffect(() => { setZone('qty'); setSupCursor(0); setLatestGrn(null); }, [selectedKey, store]);
   useEffect(() => { invalidateProductSuggestions(); }, [reloadTick]);
+  // Deep non-moving check of the selected product across every store.
+  const network = useNetworkStock({
+    tenantId, storeId: platformStore?.store_id || '', productCode: selected ? selected.key : null,
+  });
+
+  // ---- Fast-mover plan switch (13/18 <-> 8/10) for one line ----
+  async function toggleCover(line, rule) {
+    if (!store || coverBusy) return;
+    setCoverBusy(line.product_code);
+    try {
+      const res = await setCoverRule(store, line, rule);
+      const key = pwKey(line.product_code);
+      cover.patch(line.product_code, { rule: res.rule, order_qty: res.order_qty });
+      const wanted = rule === 'FAST' ? `Fast Mover ${line.fast_days} Days` : line.normal_wanted;
+      if (rows.some((r) => r.key === key)) { patchRow(key, { qty: res.order_qty, wanted }); dropEdit(key); }
+      setBanner(`${pwCleanName(line.product_name)}: ${rule === 'FAST' ? `fast ${line.fast_days}` : `normal ${line.normal_days || ''}`} days plan → order ${res.order_qty}`
+        + `${res.order_qty === 0 ? ' (stock already covers it — the line leaves the review list; switch it back in ⚡ Fast movers)' : ''}.`);
+    } catch (e) {
+      setError(e.message || 'Could not switch the plan.');
+    } finally {
+      setCoverBusy(null);
+    }
+  }
+
+  // ---- Cover the line from another store's non-moving / surplus stock ----
+  async function transferFromStore(s, packs) {
+    if (!selected || !platformStore || xferBusy) return;
+    const name = pwCleanName(selected.name) || `#${selected.key}`;
+    const left = Math.max(0, valueOf(selected) - packs);
+    // eslint-disable-next-line no-alert
+    if (!window.confirm(`Ask ${s.store_code} for ${packs} pack(s) of ${name}?\n\n`
+      + `${s.store_code}: ${s.class_label}${s.days_since_sale != null ? `, last sale ${s.days_since_sale} days ago` : ', never sold'}, ${s.free_qty} free.\n`
+      + `The order line keeps ${left} for suppliers.`)) return;
+    setXferBusy(true);
+    try {
+      const res = await legacyCreateTransfer(store, selected.key, {
+        tenant_id: tenantId, store_id: platformStore.store_id, from_store_id: s.store_id, packs,
+      });
+      patchRow(selected.key, { qty: res.order_qty_left });
+      dropEdit(selected.key);
+      network.refresh();
+      transfers.reload();
+      cover.reload();
+      setBanner(`⇄ ${res.packs} pack(s) of ${name} requested from ${res.from_store_code} (transfer #${res.transfer_id}). `
+        + `${res.order_qty_left} left for suppliers.`);
+    } catch (e) {
+      setError(e.message || 'Could not create the transfer.');
+    } finally {
+      setXferBusy(false);
+    }
+  }
 
   // A card's real supplier code -> the store's legacy UnifiedSupplierCODE
   // (which can join several branch codes, "107,108,109"); same-name entry
@@ -1566,6 +1735,15 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
       <span className="pw-state-wrap">
         {badge}
         {skipPicker}
+      </span>
+    );
+  }
+
+  // Row actions -- the grid's LAST column (owner 2026-11-29): Assign /
+  // Unassign, then Remove ×, or the site-check mark while checking a site.
+  function renderActions(row, index) {
+    return (
+      <span className="pw-act-wrap">
         {siteChecking && supplier && row.status === 0 ? <SiteMark site={site} row={row} disabled={finalized} /> : supplierView && supplier && !finalized && (row.status === 1 ? (
           <button type="button" className="pw-mini-btn pw-mini-btn--danger" disabled={assigningKey === row.key}
             title="Unassign — back to open for any supplier"
@@ -1592,10 +1770,16 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   function renderCell(col, row, index, state) {
     switch (col.key) {
       case 'sno': return index + 1;
+      case 'cover': return (
+        <CoverCell line={cover.byKey.get(row.key)} busy={coverBusy === cover.byKey.get(row.key)?.product_code}
+          disabled={finalized || row.status !== 0} onToggle={toggleCover} />
+      );
+      case 'xfer': return <TransferCell transfers={transfers.byKey.get(row.key)} />;
       case 'name': return (
         <span className="pw-name-wrap">
           <span className="ow-cellname pw-prod-name" title={`${pwCleanName(row.name)} (#${row.key})`}>{pwCleanName(row.name) || `#${row.key}`}</span>
           <AbnormalMark info={abnInfo(row.key)} />
+          {supplierView && <PriceMark info={priceCheck.byCode[row.key]} onWhy={() => setPriceWhyKey(row.key)} />}
           {supplierView && compareOn && row.status === 0 && (
             <SupplierCompareBadge lines={compare.byCode[row.key]} currentCodes={currentCodes} orderQty={valueOf(row)} />
           )}
@@ -1604,7 +1788,8 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
       case 'offer': return row.offer ? <span title="Has had a free-qty offer in purchase history">🎁</span> : null;
       case 'pack': return pwQty(row.pack);
       case 'unit': return <span className="ow-cellname">{row.unit || '—'}</span>;
-      case 'stock': return <span className={row.stock != null && Number(row.stock) <= 0 ? 'ow-stock-zero' : undefined}>{pwQty(row.stock)}</span>;
+      // Store stock: green when in stock, red at zero (owner 2026-11-29).
+      case 'stock': return <span className={row.stock == null ? undefined : Number(row.stock) <= 0 ? 'ow-stock-zero' : 'pw-stock-pos'}>{pwQty(row.stock)}</span>;
       case 'sls': return pwQty(row.sls);
       case 'lsd': return pwDaysAgo(row.lsd);
       case 'lrd': return pwDaysAgo(row.lrd);
@@ -1678,6 +1863,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         );
       }
       case 'state': return renderState(row, index, state);
+      case 'act': return renderActions(row, index);
       default: return null;
     }
   }
@@ -1687,6 +1873,10 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const whyLoader = useCallback((st, code) => legacyProductWhy(st, code), []);
   const why = useOrderWhy(store, selected?.code ?? null, whyLoader);
   const [whyOpen, setWhyOpen] = useState(false);
+  // Price-check "Why" popup: the product key whose two bills are compared.
+  const [priceWhyKey, setPriceWhyKey] = useState(null);
+  const closePriceWhy = useCallback(() => setPriceWhyKey(null), []);
+  const priceWhyRow = priceWhyKey == null ? null : visible.find((r) => r.key === priceWhyKey) || null;
   useEffect(() => { setWhyOpen(false); }, [selected?.key]);
   useEffect(() => { invalidateOrderWhy(); }, [reloadTick, store]);
   const otherStores = suggestions.otherStores;
@@ -1764,6 +1954,11 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
               assignedSupplier={assignedCardCode}
               canAssign={Boolean(selected) && !finalized && selected.status === 0 && assignQty > 0}
               busy={cardBusy}
+              network={network}
+              pack={selected?.pack ?? 1}
+              canTransfer={Boolean(selected) && !finalized && selected.status === 0 && assignQty > 0}
+              transferBusy={xferBusy}
+              onTransfer={transferFromStore}
             />
           ) : (
             <section className="sg-panel">
@@ -1853,7 +2048,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   return (
     <section className={`screen-panel ow-screen pw-screen ow-rows-${layout.rowSize} ow-weight-${layout.rowWeight}${hidden ? ' ow-screen-hidden' : ''}`}>
       <div className="pw-topbar">
-        <h2 className="pw-title">Procurement</h2>
+        <h2 className="pw-title"><PageTitleIcon fallback="workspace" size={28} /><span>Procurement</span></h2>
         <select className="pw-select pw-store-select" value={store} onChange={(e) => setStore(e.target.value)} aria-label="Store" title="Store">
           {!stores.length && <option value="">No stores</option>}
           {stores.map((s) => <option key={s.store_name} value={s.store_name}>{s.store_name}</option>)}
@@ -1871,8 +2066,17 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
             </button>
           ))}
         </span>
-        {/* Order chip + reload + settings stay together at the right edge
-            (wrapping as one unit), so the settings card opens on-screen. */}
+        {/* Search fills the middle of the title row (it used to sit in the
+            filter row, leaving a wide empty gap here and pushing the action
+            buttons onto a third row). */}
+        {/* Price check summary sits in the title row (spare width there). */}
+        {supplierView && supplier && <PriceSummaryChip check={priceCheck} summary={priceSummary} />}
+        <span className="pw-search pw-search--top">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5" /></svg>
+          <input type="search" placeholder="Search product or code…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </span>
+        {/* Order chip + reload + settings stay together at the right edge,
+            so the settings card opens on-screen. */}
         <span className="pw-topbar-end">
         {unsavedCount > 0 && (
           <button type="button" className="pw-unsaved-chip" title={Object.values(unsaved).map((u) => `${u.name}: ${u.kind === 'skip' ? 'skip' : `qty ${u.value}`}`).join('\n')}
@@ -2041,10 +2245,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
           </span>
         )}
         {view === 'supplier' && <OrderCacheChip cache={orderCache} store={store} onChange={() => setReloadTick((t) => t + 1)} />}
-        <span className="pw-search">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5" /></svg>
-          <input type="search" placeholder="Search product or code…" value={search} onChange={(e) => setSearch(e.target.value)} />
-        </span>
+        {view !== 'supplier' && <GridCacheChip info={gridInfo} refreshing={refreshing} loading={loading} onReload={() => setReloadTick((t) => t + 1)} />}
         <select className="pw-select" value={productType} onChange={(e) => setProductType(e.target.value)} aria-label="Product type"
           title={productScope ? `Your default is ${productScope}` : undefined}>
           {PW_PRODUCT_TYPES.map((t) => <option key={t} value={t}>{t === 'All' ? 'All types' : t}</option>)}
@@ -2099,6 +2300,20 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
             <button type="button" className={`ow-btn ow-btn-sm${bulkOpen ? ' ow-btn-primary' : ''}`} disabled={finalized} aria-pressed={bulkOpen}
               title="Assign every reviewed product to the best supplier by purchase history — one click, no website, no screen switching"
               onClick={() => setBulkOpen((v) => !v)}>⚡ Auto Assign</button>
+          )}
+          {cover.lines.length > 0 && (
+            <button type="button" className={`ow-btn ow-btn-sm${fastOpen ? ' ow-btn-primary' : ''}`} aria-pressed={fastOpen}
+              title="Fast-mover lines of this order: switch 13/18 ↔ 8/10 days, pin products"
+              onClick={() => { setFastOpen((v) => !v); setXferOpen(false); }}>
+              ⚡ Fast movers {cover.lines.filter((l) => l.rule === 'FAST').length}/{cover.lines.length}
+            </button>
+          )}
+          {transfers.list.length > 0 && (
+            <button type="button" className={`ow-btn ow-btn-sm${xferOpen ? ' ow-btn-primary' : ''}`} aria-pressed={xferOpen}
+              title="Store transfer requests into this store"
+              onClick={() => { setXferOpen((v) => !v); setFastOpen(false); }}>
+              ⇄ Transfers{transfers.openCount ? ` ${transfers.openCount}` : ''}
+            </button>
           )}
           <button type="button" className="ow-btn ow-btn-sm" aria-pressed={webOn} onClick={() => setWebOn((v) => !v)}
             title={webOn ? 'Back to supplier cards and product details' : 'Supplier websites beside the grid'}>🌐 Sites</button>
@@ -2167,7 +2382,33 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         />
       )}
       <OrderMailSentCard sent={mailSent} onClose={closeMailSent} />
+      {priceWhyKey != null && priceCheck.byCode[priceWhyKey] && (
+        <PriceWhyDialog
+          info={priceCheck.byCode[priceWhyKey]}
+          productName={pwCleanName(priceWhyRow?.name)}
+          productCode={priceWhyKey}
+          orderQty={priceWhyRow ? valueOf(priceWhyRow) : null}
+          onClose={closePriceWhy}
+        />
+      )}
       {whyOpen && <OrderWhyDialog why={why} finalQty={selected ? valueOf(selected) : null} onClose={() => setWhyOpen(false)} />}
+      {fastOpen && (
+        <FastMoversCard store={store} cover={cover} finalized={finalized} onToggle={toggleCover} busyCode={coverBusy}
+          onClose={() => setFastOpen(false)} onError={setError}
+          onPinned={(line, pin) => setBanner(pin
+            ? `${pwCleanName(line.product_name)} is pinned ${pin === 'FAST' ? 'always fast' : 'never fast'} from the next order.`
+            : `${pwCleanName(line.product_name)}: pin removed (top-products rule decides again).`)} />
+      )}
+      {xferOpen && (
+        <TransfersCard store={store} transfers={transfers} onClose={() => setXferOpen(false)} onError={setError}
+          onChanged={(t, res) => {
+            transfers.reload();
+            if (res?.restored_to_order) { setReloadTick((n) => n + 1); }
+            setBanner(res?.status === 'CANCELLED'
+              ? `Transfer #${t.transfer_id} cancelled${res.restored_to_order ? ` — ${t.packs} pack(s) back on the order for suppliers` : ''}.`
+              : `Transfer #${t.transfer_id} marked as sent by ${t.from_store_code}.`);
+          }} />
+      )}
       {bulkOpen && (
         <div className="pw-bulkcard">
           <div className="pw-bulkcard-head">
@@ -2269,12 +2510,13 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
                   // rate in stock for this product (same "switch" verdict the
                   // ▲X% badge already uses) -- not just a small badge, so a
                   // bad-rate pick is obvious at a glance in the grid.
+                  const priceVerdict = supplierView ? priceCheck.byCode[row.key]?.verdict : null;
                   const cheaperElsewhere = supplierView && compareOn && row.status === 0
                     && pwCompareSuppliers(compare.byCode[row.key], currentCodes, valueOf(row)).verdict.kind === 'switch';
                   return (
                     <Fragment key={row.key}>
                     <tr data-index={index} ref={withCard ? undefined : virt.measureElement}
-                      className={`pw-row pw-row--${state}${selectedKey === row.key ? ' ow-row-sel' : ''}${withCard ? ' pw-row--carded' : ''}${cheaperElsewhere ? ' pw-row--cheaper-elsewhere' : ''}`}
+                      className={`pw-row pw-row--${state}${selectedKey === row.key ? ' ow-row-sel' : ''}${withCard ? ' pw-row--carded' : ''}${cheaperElsewhere ? ' pw-row--cheaper-elsewhere' : ''}${priceVerdict === 'loss' ? ' pw-row--price-loss' : priceVerdict === 'best' ? ' pw-row--price-best' : ''}`}
                       onClick={() => focusRow(index)}>
                       {columns.map((c, ci) => (
                         <td key={c.key}

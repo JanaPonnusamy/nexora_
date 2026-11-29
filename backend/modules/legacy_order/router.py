@@ -240,6 +240,19 @@ router = APIRouter(
 )
 
 
+def _tag_origin(job_id, request: Request | None, current_user: dict | None):
+    """Record who started a job and from which client (X-Nexora-Client:
+    'mediq' from the desktop app, 'web' from the web console), so any other
+    client watching /jobs can show where a running Order Process came from."""
+    if not job_id:
+        return job_id
+    header = request.headers.get("x-nexora-client") if request is not None else None
+    source = (header or "").strip().lower()[:20] or None
+    user = current_user or {}
+    service.tag_job(job_id, started_by=user.get("username") or user.get("sub"), source=source)
+    return job_id
+
+
 # ---- Legacy DB health & recovery (RECOVERY_PENDING / single-user / repair) ----
 
 @router.get("/db/health")
@@ -568,9 +581,10 @@ def defaults():
 
 
 @router.post("/sync", response_model=JobStarted)
-def start_sync(payload: SyncRequest):
+def start_sync(payload: SyncRequest, current_user: dict = Depends(get_current_user), request: Request = None):
     try:
-        return JobStarted(job_id=service.start_sync(payload.store_name, payload.tables))
+        job_id = service.start_sync(payload.store_name, payload.tables)
+        return JobStarted(job_id=_tag_origin(job_id, request, current_user))
     except ConnectionError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     except ValueError as exc:
@@ -580,7 +594,7 @@ def start_sync(payload: SyncRequest):
 
 @router.post("/order-process", response_model=JobStarted)
 def start_order_process(
-    payload: OrderProcessRequest, current_user: dict = Depends(get_current_user),
+    payload: OrderProcessRequest, current_user: dict = Depends(get_current_user), request: Request = None,
 ):
     try:
         job_id = service.start_order_process(
@@ -596,8 +610,9 @@ def start_order_process(
             compare_mode=payload.compare_mode,
             last_bill=payload.last_bill,
             last_grn=payload.last_grn,
+            fast_rule=payload.fast_rule,
         )
-        return JobStarted(job_id=job_id)
+        return JobStarted(job_id=_tag_origin(job_id, request, current_user))
     except service.QtyCheckConfirmationRequired as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except service.StaleCurrentOrder as exc:
@@ -920,13 +935,14 @@ def supplier_stock_count(store_name: str, supplier_code: str):
 
 
 @router.post("/stock-update", response_model=JobStarted)
-def start_stock_update(payload: StockUpdateRequest):
+def start_stock_update(payload: StockUpdateRequest, current_user: dict = Depends(get_current_user),
+                       request: Request = None):
     """Push the source ("HO") store's own branch stock into this store's
     central SupplierStock rows -- the web trigger for the Universal Supplier
     Stock Distribution feature, scoped to one store."""
     try:
         job_id = service.start_stock_update(payload.store_name, payload.source_store_name)
-        return JobStarted(job_id=job_id)
+        return JobStarted(job_id=_tag_origin(job_id, request, current_user))
     except ConnectionError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     except ValueError as exc:
@@ -937,14 +953,18 @@ def start_stock_update(payload: StockUpdateRequest):
 
 
 @router.post("/stock-update-all", response_model=StockUpdateAllStarted)
-def start_stock_update_all(payload: StockUpdateAllRequest):
+def start_stock_update_all(payload: StockUpdateAllRequest, current_user: dict = Depends(get_current_user),
+                           request: Request = None):
     """Push the tenant's warehouse stock into EVERY other active store's
     SupplierStock in one click (e.g. SHP -> SMA/SMF/SMG for SMS), instead of
     clicking "Stock update only" once per store. The warehouse/source store is
     resolved per the tenant currently in scope (router._scope_tenant) unless
     the caller passes one explicitly."""
     try:
-        return service.start_stock_update_all(payload.source_store_name)
+        result = service.start_stock_update_all(payload.source_store_name)
+        for started in result.get("started", []):
+            _tag_origin(started.get("job_id"), request, current_user)
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -1310,6 +1330,14 @@ def _portal_call(fn, *args):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/supplier-portals")
+def list_supplier_portals(store: str = "", current_user: dict = Depends(get_current_user)):
+    """All suppliers with a saved web portal (any store), this store's first.
+    Lets a screen run a website check without one /portal call per supplier,
+    and still find a portal that was only saved under another store."""
+    return {"items": _portal_call(supplier_portal.list_portals, store)}
 
 
 @router.get("/orders/{store_name}/suppliers/{supplier_code}/portal")
@@ -1876,7 +1904,7 @@ def pm_order_entry_recent(store_name: str, limit: int = 50):
 
 @router.post("/orders/{store_name}/order-entry")
 def pm_start_order(store_name: str, payload: PmOrderRequest,
-                   current_user: dict = Depends(require_admin_or_store_pm)):
+                   current_user: dict = Depends(require_admin_or_store_pm), request: Request = None):
     try:
         service.require_gap_review(store_name)
         automation = auto_order_entry.get_automation(store_name)
@@ -1890,8 +1918,9 @@ def pm_start_order(store_name: str, payload: PmOrderRequest,
         # submit exists only to feed the silent automated order.
         if not has_unrestricted_scope(current_user):
             raise HTTPException(status_code=403, detail="Order start is not enabled for this store.")
-        return {"queued": False, "job_id": service.start_pm_order(
-            store_name, payload.last_bill, payload.last_grn, payload.order_type, payload.confirmed)}
+        job_id = service.start_pm_order(
+            store_name, payload.last_bill, payload.last_grn, payload.order_type, payload.confirmed)
+        return {"queued": False, "job_id": _tag_origin(job_id, request, current_user)}
     except (service.PreviousOrderNotFinalized, service.QtyCheckConfirmationRequired,
             service.StaleCurrentOrder, service.GapReviewRequired) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -2018,5 +2047,139 @@ def received_not_ordered(store_name: str, product_type: str = "pharma"):
         return repository.received_not_ordered(store_name, product_type)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# ---- Fast-mover cover rule (fast_mover.py) and store transfers (2026-11-29) ----
+
+from modules.legacy_order import fast_mover, store_transfer  # noqa: E402
+from modules.legacy_order.schemas import (  # noqa: E402
+    CoverRuleRequest, FastPinRequest, FastRuleSettingsRequest, StoreTransferRequestBody, TransferStatusRequest,
+)
+
+
+def _actor(current_user):
+    return current_user.get("username") or current_user.get("sub")
+
+
+@router.get("/engine/{store_name}/fast-rule")
+def get_fast_rule(store_name: str, current_user: dict = Depends(get_current_user)):
+    try:
+        return fast_mover.get_settings(store_name)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.put("/engine/{store_name}/fast-rule")
+def set_fast_rule(store_name: str, payload: FastRuleSettingsRequest, current_user: dict = Depends(require_admin)):
+    """The store's Fast-mover defaults: on for manual runs, on for automatic
+    runs, fast min/max days and how many top products (admin only)."""
+    try:
+        return fast_mover.save_settings(
+            store_name, payload.enabled, payload.auto_enabled, payload.min_days, payload.max_days,
+            payload.top_n, _actor(current_user),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/engine/{store_name}/fast-pins")
+def get_fast_pins(store_name: str, current_user: dict = Depends(get_current_user)):
+    try:
+        return fast_mover.list_pins(store_name)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.put("/engine/{store_name}/fast-pins/{product_code}")
+def set_fast_pin(store_name: str, product_code: int, payload: FastPinRequest,
+                 current_user: dict = Depends(get_current_user)):
+    """Always fast (FAST), never fast (NEVER) or back to automatic (None)."""
+    try:
+        return fast_mover.set_pin(store_name, product_code, payload.pin, payload.product_name, _actor(current_user))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/orders/{store_name}/cover")
+def get_order_cover(store_name: str, current_user: dict = Depends(get_current_user)):
+    """The current order's fast-mover lines (both quantities, the rule in use,
+    open transfers) plus the store's settings."""
+    try:
+        return {"settings": fast_mover.get_settings(store_name), "lines": fast_mover.cover_lines(store_name)}
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.put("/orders/{store_name}/{product_code}/cover")
+def set_order_cover(store_name: str, product_code: int, payload: CoverRuleRequest,
+                    current_user: dict = Depends(get_current_user)):
+    """Switch one open line between 13/18 (NORMAL) and 8/10 (FAST)."""
+    try:
+        result = fast_mover.set_line_rule(store_name, product_code, payload.rule, _actor(current_user))
+        service._push_to_mirrors(store_name)
+        return result
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/orders/{store_name}/{product_code}/transfer")
+def create_store_transfer(store_name: str, product_code: int, payload: StoreTransferRequestBody,
+                          current_user: dict = Depends(get_current_user)):
+    """Cover the line from another store's non-moving / surplus stock: the
+    giving store's free qty is re-checked here, never taken from the client."""
+    from dependencies.store_scope import assert_tenant_access
+    from modules.procurement import nonmoving_network
+    assert_tenant_access(current_user, payload.tenant_id)
+    try:
+        giver = nonmoving_network.free_for(
+            payload.tenant_id, payload.store_id, product_code, payload.from_store_id, payload.cover_days,
+        )
+        result = store_transfer.create_transfer(
+            store_name, product_code, giver, payload.packs, payload.tenant_id, payload.store_id,
+            payload.note, _actor(current_user),
+        )
+        service._push_to_mirrors(store_name)
+        return result
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/transfers")
+def list_store_transfers(
+    store_name: Optional[str] = None, from_store_code: Optional[str] = None,
+    status: Optional[str] = None, product_code: Optional[int] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    try:
+        return store_transfer.list_transfers(store_name, from_store_code, status, product_code)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/transfers/{transfer_id}/status")
+def close_store_transfer(transfer_id: int, payload: TransferStatusRequest,
+                         current_user: dict = Depends(get_current_user)):
+    """DONE (the giving store sent it) or CANCELLED (packs go back to the line)."""
+    try:
+        result = store_transfer.close_transfer(transfer_id, payload.status, _actor(current_user))
+        return result
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

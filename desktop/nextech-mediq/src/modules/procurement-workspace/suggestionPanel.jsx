@@ -3,7 +3,7 @@
 // Only change: api.procurementProductSuggestions(…, session) -> a direct
 // service import with session dropped.
 import { useEffect, useRef, useState } from 'react';
-import { procurementProductSuggestions } from '../../services/legacyOrderService.js';
+import { procurementNetworkStock, procurementProductSuggestions } from '../../services/legacyOrderService.js';
 import { pwIsWarehouseCard } from './procurementWorkspaceView.js';
 
 const TAG_LABEL = { best: 'Best', frequent: 'Frequent', latest: 'Latest', live: 'Live', warehouse: 'Warehouse' };
@@ -37,7 +37,96 @@ export function useProductSuggestions({ tenantId, storeId, productCode }) {
   return { ...state, suppliers: state.data?.suppliers || [], otherStores: state.data?.other_stores || [] };
 }
 
-export function invalidateProductSuggestions() { cache.clear(); }
+export function invalidateProductSuggestions() { cache.clear(); netCache.clear(); }
+
+// Deep non-moving check of the product at every other store of the tenant
+// (procurement/nonmoving_network.py): class, expiry, value, free qty.
+const netCache = new Map();
+export function useNetworkStock({ tenantId, storeId, productCode }) {
+  const [state, setState] = useState({ loading: false, error: '', data: null });
+  const [tick, setTick] = useState(0);
+  const key = tenantId && storeId && productCode != null ? `${tenantId}|${storeId}|${productCode}` : '';
+  useEffect(() => {
+    if (!key) { setState({ loading: false, error: '', data: null }); return undefined; }
+    const hit = netCache.get(key);
+    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ loading: false, error: '', data: hit.data }); return undefined; }
+    let cancelled = false;
+    setState({ loading: true, error: '', data: null });
+    const t = setTimeout(() => {
+      procurementNetworkStock(tenantId, storeId, productCode)
+        .then((data) => { netCache.set(key, { at: Date.now(), data }); if (!cancelled) setState({ loading: false, error: '', data }); })
+        .catch((e) => { if (!cancelled) setState({ loading: false, error: e.message || 'Could not check the other stores.', data: null }); });
+    }, 150);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [key, tenantId, storeId, productCode, tick]);
+  const refresh = () => { netCache.delete(key); setTick((n) => n + 1); };
+  return { ...state, stores: state.data?.stores || [], refresh };
+}
+
+const NET_CLASS_TONE = {
+  DEAD: 'dead', NON_MOVING: 'dead', NO_SALES: 'dead', NM_RISK: 'risk', OVERSTOCK: 'over',
+  VERY_SLOW: 'slow', SLOW: 'slow', NEW: 'new', ACTIVE: 'ok',
+};
+
+function NetworkStock({ network, pack, transferQty, canTransfer, transferBusy, onTransfer, fallback }) {
+  if (network.loading) return <div className="sg-none">Checking every store for non-moving stock…</div>;
+  if (network.error || !network.data) return fallback;
+  const rows = network.stores;
+  const giving = rows.filter((s) => s.can_give);
+  const rest = rows.filter((s) => !s.can_give);
+  const unit = Number(pack) > 0 ? Number(pack) : 1;
+  return (
+    <>
+      <div className="sg-stores-title">
+        All stores — non-moving / surplus
+        {giving.length > 0 && <b className="sg-nm-total">{qty(network.data.total_free)} free in {giving.length} store{giving.length === 1 ? '' : 's'}</b>}
+      </div>
+      {giving.length > 0 ? (
+        <table className="ow-intel-table sg-stores-table sg-net-table">
+          <thead><tr><th>Store</th><th>Class</th><th className="ow-num">Stock</th><th className="ow-num">Free</th><th className="ow-num">Sale</th><th>Expiry</th><th /></tr></thead>
+          <tbody>
+            {giving.map((s) => {
+              const packs = Math.min(Math.max(0, Math.floor(Number(transferQty) || 0)), Math.floor(Number(s.free_qty) / unit));
+              const title = [
+                `${s.store_name || s.store_code} · ${s.product_name || ''} (their #${s.product_code})`,
+                `${s.class_label}${s.days_since_sale != null ? ` · last sale ${s.days_since_sale} days ago` : ' · never sold'}`,
+                `Sold ${qty(s.window_sales_qty)} in 90 days${s.held_days != null ? ` · holds ${s.held_days} days of its own sales` : ''}`,
+                `Own need ${qty(s.own_need)} (${network.data.cover_days} days)${s.reserved ? ` · ${qty(s.reserved)} already promised` : ''}${s.expired_qty ? ` · ${qty(s.expired_qty)} expired` : ''}`,
+                `Value at cost ₹${qty(s.cost_value)} · MRP ₹${qty(s.mrp_value)}`,
+                s.near_expiry_qty ? `${qty(s.near_expiry_qty)} expire within 90 days` : '',
+                `Last purchase ${dmy(s.last_purchase_date)}`,
+              ].filter(Boolean).join('\n');
+              return (
+                <tr key={s.store_id} title={title}>
+                  <td><b>{s.store_code}</b></td>
+                  <td><span className={`sg-net-class sg-net-class--${NET_CLASS_TONE[s.class] || 'ok'}`}>{s.class_label}</span></td>
+                  <td className="ow-num">{qty(s.stock)}</td>
+                  <td className="ow-num"><b>{qty(s.free_qty)}</b></td>
+                  <td className="ow-num">{s.days_since_sale == null ? 'never' : `${s.days_since_sale}d`}</td>
+                  <td className={s.near_expiry_qty ? 'sg-net-near' : undefined}>{s.earliest_expiry ? dmy(s.earliest_expiry) : '—'}</td>
+                  <td>
+                    <button type="button" className="sg-assign sg-net-assign"
+                      disabled={!canTransfer || transferBusy || packs < 1}
+                      title={!canTransfer ? 'Nothing left to order on this line (or it is already assigned)'
+                        : packs < 1 ? `Less than one pack (${unit}) free` : `Ask ${s.store_code} for ${packs} pack(s); the line keeps the rest for suppliers`}
+                      onClick={() => onTransfer(s, packs)}>
+                      {transferBusy ? '…' : `⇄ ${packs >= 1 ? packs : ''}`.trim()}
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : <div className="sg-none">No other store has spare stock of this product.</div>}
+      {rest.length > 0 && (
+        <div className="sg-moving" title="Stores that hold this product and still need it (selling / no spare stock)">
+          Holding, no spare: {rest.map((s) => `${s.store_code} ${qty(s.stock)} (${s.class_label.toLowerCase()})`).join(' · ')}
+        </div>
+      )}
+    </>
+  );
+}
 
 function qty(v) {
   const n = Number(v);
@@ -63,6 +152,7 @@ function marginOf(ptr, cost, mrp) {
 export function SuggestionPanel({
   suggestions, active, cursor, onCursor, onAssign, onExit, assignQty, assignedSupplier, canAssign, busy, panelRef,
   productMrp = null, hasProduct = true,
+  network = null, pack = 1, canTransfer = false, transferBusy = false, onTransfer = null,
 }) {
   const { loading, error, suppliers, otherStores } = suggestions;
   const rowRefs = useRef([]);
@@ -145,6 +235,12 @@ export function SuggestionPanel({
             </div>
 
             <div className="sg-stores">
+              {network && onTransfer ? (
+                <NetworkStock network={network} pack={pack} transferQty={assignQty} canTransfer={canTransfer}
+                  transferBusy={transferBusy} onTransfer={onTransfer}
+                  fallback={<div className="sg-none">{network.error || 'Could not check the other stores.'}</div>} />
+              ) : (
+              <>
               <div className="sg-stores-title">
                 Other stores — non-moving stock
                 {nonMoving.length > 0 && <b className="sg-nm-total">{qty(nonMoving.reduce((t, s) => t + Number(s.stock || 0), 0))} available</b>}
@@ -169,6 +265,8 @@ export function SuggestionPanel({
                 <div className="sg-moving" title="Stores that hold this product and are still selling it">
                   Selling elsewhere: {moving.map((s) => `${s.store_code} ${qty(s.stock)}`).join(' · ')}
                 </div>
+              )}
+              </>
               )}
             </div>
           </>

@@ -249,6 +249,12 @@ export function legacySupplierPortal(storeName, supplierCode) {
   return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/suppliers/${encodeURIComponent(supplierCode)}/portal`);
 }
 
+// Every supplier with a saved web portal (any store), this store's first.
+// Each item's store_name is the store the portal + login are saved under.
+export function legacySupplierPortals(storeName) {
+  return apiGet(`/api/legacy-order/supplier-portals${qs({ store: storeName || '' })}`).then((r) => r?.items || []);
+}
+
 export function legacySupplierPortalLogin(storeName, supplierCode) {
   return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/suppliers/${encodeURIComponent(supplierCode)}/portal/login`);
 }
@@ -387,6 +393,17 @@ export async function legacyExportPendingOrder(storeName, splitSize, options = {
 
 export function procurementStoreTrends(tenantId, storeId, productCode) {
   return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/store-trends${qs({ tenant_id: tenantId })}`);
+}
+
+// By Supplier price check: for every listed product, the picked supplier's
+// last purchase cost vs the cheapest other supplier's (pm_router
+// POST /stores/{store_id}/price-check). Returns {tolerance_pct, products:
+// {code: {verdict: loss|best|only|none, current_cost, best_cost,
+// best_supplier_name, diff_pct, ...}}}.
+export function procurementPriceCheck(tenantId, storeId, supplierCodes, productCodes) {
+  return apiPost(`/api/procurement/stores/${encodeURIComponent(storeId)}/price-check`, {
+    tenant_id: tenantId, supplier_codes: supplierCodes, product_codes: productCodes,
+  });
 }
 
 export function procurementProductSuggestions(tenantId, storeId, productCode) {
@@ -706,4 +723,50 @@ export function exportSettingsSave(body) {
 
 export function exportSettingsDelete(storeName, supplierCode) {
   return apiDelete(`/api/legacy-order/export-settings${qs({ store_name: storeName, supplier_code: supplierCode })}`);
+}
+
+// ---- Fast-mover cover rule + store transfers (2026-11-29) -------------------
+// Deep non-moving check of a product at every other store of the tenant
+// (procurement/nonmoving_network.py): class, expiry, value, free qty.
+export function procurementNetworkStock(tenantId, storeId, productCode, coverDays = 18) {
+  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/network-stock${qs({ tenant_id: tenantId, cover_days: coverDays })}`);
+}
+
+// The current order's fast-mover lines (normal 13/18 vs fast 8/10 qty).
+export function legacyOrderCover(storeName) {
+  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/cover`);
+}
+
+export function legacySetCoverRule(storeName, productCode, rule) {
+  return apiPut(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/${productCode}/cover`, { rule });
+}
+
+export function legacyFastRule(storeName) {
+  return apiGet(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`);
+}
+
+export function legacySetFastRule(storeName, settings) {
+  return apiPut(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`, settings);
+}
+
+export function legacyFastPins(storeName) {
+  return apiGet(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-pins`);
+}
+
+/** pin: 'FAST' (always fast), 'NEVER' (never fast) or null (automatic). */
+export function legacySetFastPin(storeName, productCode, pin, productName = null) {
+  return apiPut(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-pins/${productCode}`, { pin, product_name: productName });
+}
+
+export function legacyCreateTransfer(storeName, productCode, body) {
+  return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/${productCode}/transfer`, body);
+}
+
+export function legacyTransfers(params = {}) {
+  return apiGet(`/api/legacy-order/transfers${qs(params)}`);
+}
+
+/** status: 'DONE' (sent) or 'CANCELLED' (packs go back to the order line). */
+export function legacySetTransferStatus(transferId, status) {
+  return apiPost(`/api/legacy-order/transfers/${transferId}/status`, { status });
 }

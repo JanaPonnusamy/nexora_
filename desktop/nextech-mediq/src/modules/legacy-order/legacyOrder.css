@@ -494,3 +494,9 @@
 .mao-badge--done { background: var(--ntm-success); color: #fff; }
 .mao-badge--failed { background: var(--ntm-error); color: #fff; }
 .mao-badge--manual { background: rgba(224, 164, 0, 0.2); color: var(--ntm-warning); }
+
+/* Fast-mover rule (2026-11-29) */
+.lgo-fast-days { white-space: nowrap; }
+.lgo-fast-days span { margin: 0 3px; color: var(--nx-text-muted); }
+.lgo-fast-days .lgo-set-num { width: 46px; }
+.lgo-fast { gap: 4px; white-space: nowrap; font-size: 12px; }

@@ -92,8 +92,26 @@ def _new_job(kind, store_name, total_steps):
             "warning": None,
             "started_at": datetime.datetime.now(),
             "finished_at": None,
+            # Who/where started it, so every client (web console, MediQ, PM
+            # entry) can show a run it did not start itself. tenant_id is
+            # captured from the request (or tenant_scoped thread) that
+            # created the job and scopes list_jobs.
+            "tenant_id": database.active_tenant(),
+            "started_by": None,
+            "source": None,
         }
     return job_id
+
+
+def tag_job(job_id, **fields):
+    """Attach origin details (started_by / source) after a route started a job."""
+    allowed = {k: v for k, v in fields.items() if k in ("started_by", "source") and v}
+    if not allowed:
+        return
+    with _lock:
+        job = _jobs.get(job_id)
+        if job:
+            job.update(allowed)
 
 
 def _update(job_id, **fields):
@@ -210,8 +228,13 @@ def latest_job(store_name, kind="order"):
 
 
 def list_jobs(limit=20):
+    """Newest first. A tenant-scoped caller sees only its own tenant's jobs; a
+    platform caller (no tenant in scope) sees every job on this HO."""
+    tenant = database.active_tenant()
     with _lock:
         jobs = sorted(_jobs.values(), key=lambda j: j["started_at"], reverse=True)
+        if tenant:
+            jobs = [j for j in jobs if (j.get("tenant_id") or None) == tenant]
         return [dict(j) for j in jobs[:limit]]
 
 
@@ -388,12 +411,22 @@ class StaleCurrentOrder(ValueError):
         super().__init__(f"{reason} Confirm Order & Process to continue anyway.")
 
 
+def _set_fast_override(store_name, fast_rule):
+    """A manual run's one-off Fast-mover on/off (None = the store setting)."""
+    try:
+        from modules.legacy_order import fast_mover
+        fast_mover.set_run_override(store_name, fast_rule)
+    except Exception:  # noqa: BLE001 - the order runs on the store setting
+        logger.exception("fast-mover override not set for %s", store_name)
+
+
 def start_order_process(store_name, min_days=None, max_days=None, mode="local",
                          confirmed=False,
                          confirmed_order_id=None, confirmed_count=None,
                          confirmed_stale_order=False, engine=None, recency_days=None,
                          compare_today_previous=None, last_bill=None, last_grn=None,
-                         compare_mode=None, trigger="manual", require_today_bill=False, notify_group=True):
+                         compare_mode=None, trigger="manual", require_today_bill=False, notify_group=True,
+                         fast_rule=None):
     """recency_days: only products sold in the last N days are ordered (the
     store's Order settings); None = default_recency_days(store_name).
     last_bill/last_grn: the store's last sale bill and last GRN as the
@@ -518,6 +551,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
         plan = list(sync_engine.TABLE_PLAN)
         job_id = _new_job("order", store_name, len(plan) + 4)
         _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
+        _set_fast_override(store_name, fast_rule)
         threading.Thread(
             target=database.tenant_scoped(store, _run_agent_sync_then_order),
             args=(job_id, store, store_id, plan, min_days, max_days, mode,
@@ -595,6 +629,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
         plan = list(sync_engine.TABLE_PLAN)
         job_id = _new_job("order", store_name, len(plan) + 4)
         _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
+        _set_fast_override(store_name, fast_rule)
         threading.Thread(
             target=database.tenant_scoped(store, _run_agent_sync_then_order),
             args=(job_id, store, store_id, plan, min_days, max_days, mode,
@@ -612,6 +647,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
     plan = list(sync_engine.TABLE_PLAN)
     job_id = _new_job("order", store_name, len(plan) + 3)
     _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
+    _set_fast_override(store_name, fast_rule)
     threading.Thread(
         target=database.tenant_scoped(store, _run_sync_then_order),
         args=(job_id, store, plan, min_days, max_days, mode, warehouse, recency_days,

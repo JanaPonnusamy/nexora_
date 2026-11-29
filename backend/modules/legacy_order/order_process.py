@@ -557,7 +557,7 @@ def _sync_agent_source_stock_blocking(store_name, store_id, on_progress=None):
 
 def _sync_agent_source_stock(source_store, on_progress=None):
     """Kick off a live device sync of just the stock-relevant tables
-    (Products/PurchaseTrans/Batches) for an AGENT-connection-type warehouse
+    (Products/Batches -- see _WAREHOUSE_STOCK_SYNC_PLAN) for an AGENT-connection-type warehouse
     source (e.g. SHP under the SMS tenant, or any future agent-synced
     warehouse -- never hardcoded to one tenant/store), WITHOUT waiting for it
     -- every retail store sharing that source (SMA/SMF/SMG against SHP) reads
@@ -849,6 +849,32 @@ def run_order_process(store, min_days, max_days, mode, on_progress=None,
         )
         report(f"Order query returned {len(rows)} rows.")
 
+    # Fast-mover cover rule (fast_mover.py): optional per store, never for a
+    # warehouse. A failure here leaves the order exactly as calculated.
+    fast_records, fast_summary = [], None
+    if not is_warehouse:
+        try:
+            from modules.legacy_order import fast_mover
+            if rulebook_summary:
+                rp = rulebook_summary.get("params") or {}
+                normal_days = f"{rp.get('min_days')}/{rp.get('max_days')}"
+            else:
+                normal_days = f"{min_days}/{max_days}"
+            rows, fast_records, fast_summary = fast_mover.apply_to_order(
+                store["store_name"], columns, rows, trigger=trigger, normal_days=normal_days,
+            )
+            st = fast_summary["settings"]
+            if fast_summary["active"]:
+                report(f"Fast-mover rule {st['min_days']}/{st['max_days']} days on {fast_summary['fast_lines']} lines "
+                       f"({fast_summary['packs_saved']} packs less; {fast_summary['zero_lines']} lines already covered).")
+            elif fast_records:
+                report(f"Fast-mover rule off for this run ({len(fast_records)} lines can be switched to "
+                       f"{st['min_days']}/{st['max_days']} days in review).")
+        except Exception as exc:  # noqa: BLE001 - never stop the order
+            logger.exception("fast-mover rule failed for %s", store["store_name"])
+            report(f"Fast-mover rule skipped: {exc}")
+            fast_records, fast_summary = [], None
+
     # The pending-supplier-assignment warning was already confirmed (or
     # admin-overridden) at request time in service.start_order_process --
     # there is nothing left to re-check here. insert_data_into_destination
@@ -871,6 +897,17 @@ def run_order_process(store, min_days, max_days, mode, on_progress=None,
     result = {"rows": inserted, "odata": odata, "header": header, "engine": engine}
     if rulebook_summary:
         result["rulebook"] = rulebook_summary
+    if not is_warehouse:
+        try:
+            from modules.legacy_order import fast_mover
+            pos = next((i for i, c in enumerate(columns) if c.lower() == "orderid"), None)
+            order_id = rows[0][pos] if rows and pos is not None else None
+            fast_mover.save_cover(store["store_name"], order_id, fast_records)
+            if fast_summary:
+                result["fast_mover"] = {k: v for k, v in fast_summary.items() if k != "settings"}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("saving fast-mover lines failed for %s", store["store_name"])
+            report(f"Fast-mover lines not saved (review switch unavailable for this order): {exc}")
 
     # Local SQLite order cache (plan doc: Order_Sync_Redesign_Plan.md
     # section 3.3) -- additive, opt-in per the "keep existing one for safe"

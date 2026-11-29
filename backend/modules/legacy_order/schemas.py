@@ -47,6 +47,9 @@ class OrderProcessRequest(BaseModel):
     # PREVIOUS_PENDING / TODAY / NONE / HO for this run; None = the store's
     # saved Compare mode (rulebook_order.COMPARE_MODES). Wins over the flag above.
     compare_mode: Optional[str] = None
+    # Fast-mover cover rule (8/10 days for top products) for this run only;
+    # None = the store's saved setting (fast_mover.py).
+    fast_rule: Optional[bool] = None
     # The store's last sale bill (C01042645, or just 42645) and last GRN as
     # read off its POS. After the pre-order sync both must be in OrderNMC or
     # no order is generated; None = no check (service.start_order_process).
@@ -371,3 +374,35 @@ class MessageSettingRequest(BaseModel):
 
 class CompareModeRequest(BaseModel):
     mode: str  # PREVIOUS_PENDING / TODAY / PENDING_LIST / TODAY_PENDING / NONE / HO
+
+
+# ---- Fast-mover cover rule and store transfers (2026-11-29) -----------------
+
+class FastRuleSettingsRequest(BaseModel):
+    enabled: bool = False          # manual Order Process runs
+    auto_enabled: bool = False     # morning / evening / Saturday / auto order entry
+    min_days: int = 8
+    max_days: int = 10
+    top_n: int = 100
+
+
+class FastPinRequest(BaseModel):
+    pin: Optional[str] = None      # FAST / NEVER; None removes the pin
+    product_name: Optional[str] = None
+
+
+class CoverRuleRequest(BaseModel):
+    rule: str                      # FAST (8/10) or NORMAL (13/18)
+
+
+class StoreTransferRequestBody(BaseModel):
+    tenant_id: str
+    store_id: str                  # platform store_id of the ordering store
+    from_store_id: str             # platform store_id of the giving store
+    packs: Optional[int] = None    # None = as much as it can spare, up to the open qty
+    cover_days: int = 18
+    note: Optional[str] = None
+
+
+class TransferStatusRequest(BaseModel):
+    status: str                    # DONE or CANCELLED
