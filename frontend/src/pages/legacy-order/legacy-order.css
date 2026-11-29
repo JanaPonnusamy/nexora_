@@ -2104,3 +2104,24 @@ select.qc-col-filter--select { padding: 0 0.25rem; }
   border-top: 1px solid var(--bs-border-color);
 }
 .lo-foot-msg { margin-right: auto; font-size: 0.8rem; }
+
+/* ----- job origin + live log (jobLive.tsx) ----- */
+.lo-job-meta { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin: 0.35rem 0 0.1rem; font-size: 0.74rem; opacity: 0.85; }
+.lo-origin {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  padding: 0.08rem 0.45rem; border-radius: 999px;
+  font-size: 0.7rem; font-weight: 700; white-space: nowrap;
+  color: #2563eb; background: rgba(37, 99, 235, 0.12);
+}
+.lo-origin--mediq { color: #7c3aed; background: rgba(124, 58, 237, 0.14); }
+.lo-origin--auto { color: #0d9488; background: rgba(13, 148, 136, 0.13); }
+[data-bs-theme="dark"] .lo-origin { color: #60a5fa; }
+[data-bs-theme="dark"] .lo-origin--mediq { color: #a78bfa; }
+[data-bs-theme="dark"] .lo-origin--auto { color: #2dd4bf; }
+.lo-live-dot {
+  display: inline-block; width: 7px; height: 7px; margin-right: 0.4rem; border-radius: 50%;
+  background: #22c55e; box-shadow: 0 0 6px #22c55e; vertical-align: middle;
+  animation: lo-live-pulse 1.4s ease-in-out infinite;
+}
+@keyframes lo-live-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .lo-live-dot { animation: none; } }

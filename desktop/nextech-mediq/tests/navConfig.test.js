@@ -17,6 +17,7 @@ test('navigation groups cover the Phase 3 product map', () => {
     'Inventory',
     'Procurement & Suppliers',
     'Sales & Reports',
+    'Admin Reports',
     'AI Intelligence',
     'System & Administration',
   ]);

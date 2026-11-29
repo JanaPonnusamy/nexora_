@@ -214,3 +214,13 @@ class DontConsiderUpdate(BaseModel):
     bill_no: str = Field(..., min_length=1, max_length=100)
     bill_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
     dont_consider: bool
+
+
+# --- Supplier price check (By Supplier assignment) --------------------------
+
+class PriceCheckRequest(BaseModel):
+    """Products on screen + the picked supplier's code(s) (a unified supplier
+    can carry several member codes)."""
+    tenant_id: str = Field(..., min_length=1)
+    supplier_codes: List[str] = Field(default_factory=list, max_length=50)
+    product_codes: List[str] = Field(default_factory=list, max_length=2000)

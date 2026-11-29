@@ -151,6 +151,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
 }
 
 .ntm-theme-menu__item {

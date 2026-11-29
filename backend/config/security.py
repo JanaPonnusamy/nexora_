@@ -47,7 +47,22 @@ def setup_access_checksum(
 
 
 def decode_access_token(token: str) -> dict:
-    return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    """Verify a bearer token minted by THIS HO -- or, failing that, a
+    federation assertion from the platform HO (modules.ho_federation.
+    assertion), which maps to super-admin claims. Expiry of either raises
+    ExpiredSignatureError; anything else that is neither raises the original
+    InvalidTokenError."""
+    try:
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise
+    except jwt.InvalidTokenError:
+        from modules.ho_federation.assertion import decode_assertion
+
+        claims = decode_assertion(token)
+        if claims is None:
+            raise
+        return claims
 
 
 def decode_setup_token(token: str) -> dict:

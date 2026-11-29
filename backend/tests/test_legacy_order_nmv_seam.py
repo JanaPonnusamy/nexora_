@@ -187,7 +187,7 @@ def process_env(monkeypatch):
     def fake_insert(columns, rows, store_name):
         return 0
 
-    def fake_header(source_cs, store_name, min_days, max_days, from_central=False):
+    def fake_header(source_cs, store_name, min_days, max_days, from_central=False, trigger="manual"):
         captured["header_kwargs"] = {"source_cs": source_cs, "from_central": from_central}
         return None
 

@@ -77,6 +77,16 @@ export interface ReceivedNotOrdered {
 
 export type OrderEngine = 'LEGACY' | 'RULEBOOK'
 
+/** Evening auto-order schedule, as returned by GET and PUT /schedule/evening. */
+export interface EveningScheduleState {
+  enabled: boolean; run_at: string; stores: string[] | null
+  last_run_date: string | null; last_run_started_at: string | null; last_run_finished_at: string | null
+  last_run: { trigger: string; started_at: string; finished_at: string | null
+    stores: { store_name: string; status: string; job_id?: string; rows?: number; error?: string
+      compare?: { order_id: number; affected_rows: number } }[] } | null
+  next_run: string | null; running: boolean; catch_up_minutes: number
+}
+
 export const legacyOrderService = {
   listStores: (activeOnly = true) =>
     api.get<LegacyStore[]>(`${BASE}/stores?active_only=${activeOnly}`),
@@ -149,16 +159,10 @@ export const legacyOrderService = {
   // grid). Settings live centrally in OrderNMC so web and every desktop
   // client share one schedule.
   eveningSchedule: () =>
-    api.get<{
-      enabled: boolean; run_at: string; stores: string[] | null
-      last_run_date: string | null; last_run_started_at: string | null; last_run_finished_at: string | null
-      last_run: { trigger: string; started_at: string; finished_at: string | null
-        stores: { store_name: string; status: string; job_id?: string; rows?: number; error?: string
-          compare?: { order_id: number; affected_rows: number } }[] } | null
-      next_run: string | null; running: boolean; catch_up_minutes: number
-    }>(`${BASE}/schedule/evening`),
+    api.get<EveningScheduleState>(`${BASE}/schedule/evening`),
+  // PUT returns the refreshed schedule (backend: evening_order.set_schedule -> get_schedule()).
   saveEveningSchedule: (payload: { enabled: boolean; run_at: string; stores: string[] | null }) =>
-    api.put(`${BASE}/schedule/evening`, payload),
+    api.put<EveningScheduleState>(`${BASE}/schedule/evening`, payload),
   runEveningNow: () => api.post<{ started: boolean; stores: string[] }>(`${BASE}/schedule/evening/run`, {}),
   // Dry run: legacy vs rule-book order as Excel; writes nothing.
   compareEnginesXlsx: (storeName: string, recencyDays?: number) =>
@@ -220,6 +224,8 @@ export const legacyOrderService = {
     ),
 
   getJob: (jobId: string) => api.get<LegacyJob>(`${BASE}/jobs/${jobId}`),
+  /** Every job on HO, newest first -- including runs started from MediQ or another browser. */
+  listJobs: (limit = 50, signal?: AbortSignal) => api.get<LegacyJob[]>(`${BASE}/jobs?limit=${limit}`, { signal }),
 
   supplierStockCount: (storeName: string, supplierCode: string) =>
     api.get<{ store_name: string; supplier_code: string; count: number }>(

@@ -22,6 +22,7 @@
   --c-orange: #f97316; --c-orange-soft: #ffedd9;
   --c-pink: #db2777;   --c-pink-soft: #fde7f2;
   --c-slate: #94a3b8;  --c-slate-soft: #eef2f6;
+  --sd-pulse-grid: rgba(37, 99, 235, 0.06);
 
   display: flex;
   flex-direction: column;
@@ -43,6 +44,7 @@
   --c-orange: #fb923c; --c-orange-soft: rgba(251, 146, 60, 0.15);
   --c-pink: #f472b6;   --c-pink-soft: rgba(244, 114, 182, 0.15);
   --c-slate: #94a3b8;  --c-slate-soft: rgba(148, 163, 184, 0.14);
+  --sd-pulse-grid: rgba(96, 165, 250, 0.06);
 }
 
 /* ---- tone helpers ---- */
@@ -74,7 +76,7 @@
 
 @keyframes sd-spin { to { transform: rotate(360deg); } }
 .sd-spin { display: inline-block; animation: sd-spin 1.1s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .sd-spin, .sd-live__dot, .sd-progress__bar.is-live { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .sd-spin, .sd-live__dot { animation: none !important; } }
 
 /* ---- toolbar ---- */
 .sd-toolbar {
@@ -156,7 +158,7 @@
 .sd-card__title i { color: var(--c-blue); font-size: 0.95rem; }
 
 /* ---- KPI tiles ---- */
-.sd-kpis, .sd-metrics {
+.sd-kpis {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 14px;
@@ -173,6 +175,10 @@
   overflow: hidden;
   transition: transform 0.15s, box-shadow 0.15s;
 }
+.sd-metrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.sd-metric { padding: 10px 12px; box-shadow: none; background: var(--sd-canvas); }
+.sd-metric .sd-metric__icon { width: 38px; height: 38px; font-size: 1.05rem; }
+.sd-metric .sd-metric__value { font-size: 1.2rem; margin: 0 0 2px; }
 .sd-kpi::before {
   content: '';
   position: absolute; inset: 0 0 auto 0; height: 3px;
@@ -200,7 +206,8 @@
 /* ---- rows ---- */
 .sd-row { display: grid; gap: 16px; align-items: stretch; }
 .sd-row--overview { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.8fr) minmax(0, 1.35fr); }
-.sd-row--main { grid-template-columns: minmax(0, 2.1fr) minmax(280px, 1fr); align-items: start; }
+.sd-row--main { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); align-items: start; }
+.sd-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .sd-scroll-anchor { min-width: 0; scroll-margin-top: 80px; }
 
 /* ---- platform donut ---- */
@@ -307,8 +314,9 @@
 
 .sd-code { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
 .sd-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.sd-name { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
-.sd-tenant-cell { max-width: 150px; overflow: hidden; text-overflow: ellipsis; color: var(--sd-muted); font-size: 0.8rem; text-transform: uppercase; }
+.sd-storecell { max-width: 240px; }
+.sd-storecell__sub { display: block; margin: 1px 0 0 16px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; font-size: 0.76rem; color: var(--sd-muted); }
+.sd-storecell__tenant { color: var(--sd-faint); font-size: 0.7rem; text-transform: uppercase; }
 .sd-when { color: var(--sd-muted); font-size: 0.8rem; }
 
 .sd-agent { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.8rem; }
@@ -320,12 +328,25 @@
 .sd-progress { display: flex; align-items: center; gap: 8px; }
 .sd-progress__track { flex: 1; height: 7px; border-radius: 999px; background: var(--c-slate-soft); overflow: hidden; }
 .sd-progress__bar { height: 100%; border-radius: 999px; transition: width 0.6s ease; }
-.sd-progress__bar.is-live {
-  background-image: linear-gradient(45deg, rgba(255, 255, 255, 0.28) 25%, transparent 25%, transparent 50%, rgba(255, 255, 255, 0.28) 50%, rgba(255, 255, 255, 0.28) 75%, transparent 75%);
-  background-size: 14px 14px;
-  animation: sd-stripes 0.8s linear infinite;
+
+/* live sync: bedside-monitor trace (SyncPulse) + real progress underline */
+.sd-monitor { display: flex; align-items: center; gap: 8px; }
+.sd-monitor__screen {
+  position: relative; flex: 1; min-width: 92px; height: 30px;
+  border-radius: 6px; overflow: hidden;
+  background: color-mix(in srgb, var(--c-blue) 5%, var(--sd-canvas));
+  border: 1px solid color-mix(in srgb, var(--c-blue) 28%, transparent);
+  box-shadow: inset 0 0 10px -4px color-mix(in srgb, var(--c-blue) 40%, transparent);
 }
-@keyframes sd-stripes { to { background-position: 14px 0; } }
+.sd-pulse { display: block; width: 100%; height: 100%; }
+.sd-monitor__fill {
+  position: absolute; left: 0; bottom: 0; height: 2px;
+  background: var(--c-blue); box-shadow: 0 0 6px var(--c-blue);
+  transition: width 0.6s ease;
+}
+.sd-monitor__read { display: flex; flex-direction: column; align-items: flex-end; min-width: 40px; line-height: 1.15; }
+.sd-monitor__read strong { font-size: 0.8rem; color: var(--c-blue); }
+.sd-monitor__read span { font-size: 0.66rem; color: var(--sd-muted); white-space: nowrap; }
 .sd-progress__pct { width: 36px; text-align: right; font-size: 0.76rem; font-weight: 600; color: var(--sd-muted); }
 .sd-progress__table { font-size: 0.7rem; color: var(--c-blue); margin-top: 2px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 
@@ -393,9 +414,10 @@
 
 /* ---- responsive ---- */
 @media (max-width: 1440px) {
-  .sd-kpis, .sd-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .sd-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 1200px) {
+  .sd-side { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; }
   .sd-row--overview { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .sd-row--overview > .sd-card--recent { grid-column: 1 / -1; }
   .sd-row--main { grid-template-columns: minmax(0, 1fr); }
@@ -403,7 +425,8 @@
 }
 @media (max-width: 768px) {
   .sd { gap: 12px; }
-  .sd-kpis, .sd-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .sd-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .sd-side { grid-template-columns: minmax(0, 1fr); }
   .sd-row--overview { grid-template-columns: minmax(0, 1fr); }
   .sd-quick { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sd-kpi, .sd-metric { padding: 14px; gap: 10px; }
@@ -417,5 +440,108 @@
   .sd-tenant select { flex: 1; min-width: 0; }
 }
 @media (max-width: 460px) {
-  .sd-kpis, .sd-metrics, .sd-quick { grid-template-columns: minmax(0, 1fr); }
+  .sd-kpis, .sd-quick { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ============================================================
+   Fit-to-window layout (desktop): the dashboard fills the host
+   height exactly. KPIs + overview take fixed space; the store
+   table and side column take the rest and scroll internally, so
+   nothing grows past the bottom edge.
+   ============================================================ */
+@media (min-width: 1201px) and (min-height: 700px) {
+  .sd { flex: 1 1 auto; min-height: 0; height: 100%; gap: 10px; overflow: hidden; }
+  .sd > * { flex: none; }
+
+  .sd-toolbar { gap: 8px; }
+  .sd-tenant select { padding-top: 5px; padding-bottom: 5px; }
+  .sd-iconbtn { width: 30px; height: 30px; }
+
+  /* compact KPI strip: always one row of six */
+  .sd-kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+  .sd-kpi { padding: 11px 14px; gap: 12px; }
+  .sd-kpi__icon { width: 42px; height: 42px; font-size: 1.2rem; border-radius: 12px; }
+  .sd-kpi__value { font-size: 1.45rem; margin: 0 0 2px; }
+
+  .sd-card { padding: 13px 16px; }
+  .sd-card__head { margin-bottom: 10px; }
+  .sd-card__title { font-size: 0.95rem; }
+
+  /* overview row: fixed band, every card the same height */
+  .sd-row { gap: 10px; }
+  .sd-row--overview { height: clamp(196px, 25vh, 258px); grid-template-rows: minmax(0, 1fr); }
+  .sd-row--overview > .sd-card { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .sd-platform { flex: 1; min-height: 0; flex-wrap: nowrap; gap: 18px; }
+  .sd-donut { width: auto; height: 100%; max-width: 150px; aspect-ratio: 1; }
+  .sd-legend { gap: 10px; min-width: 150px; }
+  .sd-today { flex: 1; min-height: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 8px; }
+  .sd-today__item { padding: 6px 8px; gap: 10px; background: var(--sd-canvas); }
+  .sd-today__icon { width: 34px; height: 34px; font-size: 0.95rem; }
+  .sd-today__value { font-size: 1.15rem; }
+  .sd-today__label { font-size: 0.74rem; line-height: 1.15; }
+  .sd-activity { flex: 1; min-height: 0; max-height: none; }
+  .sd-activity__row { padding: 7px 2px; }
+  .sd-activity__icon { width: 28px; height: 28px; font-size: 0.8rem; }
+
+  /* main row takes everything that is left */
+  .sd-row--main {
+    flex: 1 1 0; min-height: 340px;
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 23vw, 370px);
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .sd-scroll-anchor { display: flex; min-height: 0; }
+  .sd-card--table { flex: 1; display: flex; flex-direction: column; min-height: 0; padding-top: 13px; }
+  .sd-card--table > * { flex: none; }
+  .sd-filters { margin-bottom: 10px; gap: 6px; }
+  .sd-filter { padding: 3px 10px; }
+  .sd-search { padding: 4px 10px; }
+  .sd-card--table > .sd-tablewrap { flex: 1 1 0; min-height: 0; overflow: auto; }
+  .sd-table th { position: sticky; top: 0; z-index: 1; padding: 8px 10px; }
+  .sd-table td { padding: 6px 10px; }
+  /* fixed monitor width; spare width goes to the store column instead */
+  .sd-table .sd-col-progress { width: 230px; min-width: 190px; }
+  .sd-storecell { max-width: none; }
+  .sd-storecell__sub { max-width: 300px; }
+  .sd-tablefoot { padding: 8px 16px; border-top: 1px solid var(--sd-border); }
+
+  .sd-side { min-height: 0; gap: 10px; overflow-y: auto; }
+  .sd-side > .sd-card { flex: none; }
+  .sd-side > .sd-card--perf { flex: 1 0 auto; display: flex; flex-direction: column; }
+  /* performance: three compact stat tiles side by side */
+  .sd-card--perf .sd-metrics { flex: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-content: stretch; }
+  .sd-card--perf .sd-metric { flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; padding: 10px; }
+  .sd-card--perf .sd-metric__icon { width: 30px; height: 30px; font-size: 0.9rem; }
+  .sd-card--perf .sd-metric__body { flex: none; }
+  .sd-card--perf .sd-metric__label { font-size: 0.72rem; }
+  .sd-card--perf .sd-metric__value { font-size: 1.1rem; }
+  .sd-card--perf .sd-delta { font-size: 0.7rem; }
+  .sd-card--perf .sd-delta__vs { display: none; }
+
+  .sd-card--perf .sd-metric__label { white-space: normal; line-height: 1.2; }
+
+  /* quick actions: 3×2 launcher tiles (icon over title, details in tooltip) */
+  .sd-quick { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .sd-quick__tile { flex-direction: column; justify-content: center; gap: 6px; padding: 10px 6px; text-align: center; }
+  .sd-quick__icon { width: 34px; height: 34px; font-size: 1rem; border-radius: 10px; }
+  .sd-quick__text { align-items: center; }
+  .sd-quick__text strong { font-size: 0.78rem; line-height: 1.2; }
+  .sd-quick__text span { display: none; }
+  .sd-quick__badge { top: -6px; right: -6px; }
+
+  .sd-skel--tall { min-height: 0; height: 100%; }
+  .sd-skel--table { min-height: 0; }
+}
+
+/* Short-but-wide windows: keep the fit layout, squeeze the overview band. */
+@media (min-width: 1201px) and (min-height: 700px) and (max-height: 860px) {
+  .sd-row--overview { height: 184px; }
+  .sd-today__item { padding: 4px 8px; }
+  .sd-card__head { margin-bottom: 8px; }
+  .sd-quick__tile { padding: 7px 4px; gap: 4px; }
+  .sd-quick__icon { width: 26px; height: 26px; font-size: 0.85rem; border-radius: 8px; }
+  .sd-quick__text strong { font-size: 0.74rem; }
+  .sd-card--perf .sd-metric { padding: 7px 8px; gap: 2px; }
+  .sd-card--perf .sd-metric__icon { display: none; }
+  .sd-card--perf .sd-metric__label { white-space: nowrap; }
 }

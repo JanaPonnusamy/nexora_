@@ -188,11 +188,13 @@ def test_excluded_recently_received():
     assert out["suggested_qty"] == 0
 
 
-def test_excluded_missing_grn_watermark():
-    # sold recently but no GRN watermark at all -> NULL comparison excludes,
-    # exactly as the legacy LEFT JOIN does.
+def test_missing_grn_watermark_is_not_recently_received():
+    # Sold recently but no GRN watermark at all: Rule 2 ("no sale after the
+    # latest GRN") does not apply when no GRN exists (decision_rules.evaluate,
+    # commit 6b9ee08c "precise hard-skip gates"), so the product is NOT
+    # excluded as recently received.
     out = rules.evaluate(_para500(last_received_date=None), _params())
-    assert out["reason_code"] == rules.EXCLUDED_RECENTLY_RECEIVED
+    assert out["reason_code"] != rules.EXCLUDED_RECENTLY_RECEIVED
 
 
 def test_excluded_inactive_and_flagged():
@@ -209,9 +211,11 @@ def test_spike_floor_included_binding():
                  reserved=0, max_day_sale_qty=40, max_bill_qty=5),
         _params(min_days=20, max_days=10),
     )
-    # avg=1, eff=8, cover=8<20 include; target=10; coverage=2; max(2,40,5)=40
+    # avg=1, eff=8, cover=8<20 include; target=10; gross target =
+    # max(10, 40, 5) = 40; stock is subtracted ONCE (legacy parity, commit
+    # 6b9ee08c "stock-netted demand floor"): 40 - 8 = 32.
     assert out["procurement_action"] == rules.ACTION_INCLUDE
-    assert out["final_required_qty"] == 40
+    assert out["final_required_qty"] == 32
     assert out["trigger_reason"] == rules.SPIKE_PROTECTION
 
 

@@ -50,6 +50,10 @@ export function AppShell() {
   return (
     <div className={`ntm-shell${collapsed ? ' ntm-shell--collapsed' : ''}`}>
       <Sidebar collapsed={collapsed} onToggle={toggleCollapsed} />
+      {/* Photo glass backdrop behind everything (Settings > Appearance). */}
+      <div className="ntm-backdrop" aria-hidden="true" />
+      {/* Theme-tinted watermark over the whole window (Settings > Appearance). */}
+      <div className="ntm-watermark" aria-hidden="true" />
       <div className="ntm-shell__main">
         <TopBar />
         <main className="ntm-shell__content">

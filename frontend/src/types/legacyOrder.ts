@@ -63,6 +63,9 @@ export interface LegacyJob {
   warning: string | null
   started_at: string
   finished_at: string | null
+  /** Who started it and from which client ('web' | 'mediq'); null for scheduled runs. */
+  started_by?: string | null
+  source?: string | null
 }
 
 export interface OrderRow {

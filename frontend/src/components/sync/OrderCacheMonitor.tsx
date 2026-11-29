@@ -5,9 +5,8 @@ import { EmptyState } from '../common/EmptyState'
 import { ErrorState } from '../common/ErrorState'
 import { TableSkeleton } from '../common/TableSkeleton'
 import { formatDateTime } from '../../utils/format'
-import { SxButton, SxCard, SxCardBody, SxCardHead, SxChip, SxTable, type Tone } from './ui'
+import { SxChip, SxStat, type Tone } from './ui'
 
-const connectionTone = (status?: string): Tone => (status === 'ok' ? 'success' : 'danger')
 const writebackTone = (status?: string | null): Tone =>
   status === 'ok' ? 'success' : status === 'failed' ? 'danger' : 'muted'
 
@@ -19,7 +18,17 @@ function ageLabel(seconds?: number) {
   return `${Math.floor(seconds / 86400)}d ago`
 }
 
-// Order cache monitor (Sync > Order Cache Monitor): one row per store's local
+type CardState = 'empty' | 'bad' | 'warn' | 'good'
+
+// Columns that leave no half-empty last row for small fleets (6 → 3×2).
+function gridColumns(count: number): number {
+  if (count <= 3) return Math.max(1, count)
+  if (count === 4) return 2
+  if (count <= 6) return 3
+  return 4
+}
+
+// Order cache monitor (Sync > Order Cache Monitor): one card per store's local
 // SQLite order cache -- file age, last write-back status/time, how many
 // order_lines rows have a local edit not yet synced (updated_at > synced_at),
 // and connection status. Force actions (pull/push/export/send/import) all
@@ -103,10 +112,9 @@ export function OrderCacheMonitor() {
   if (monitorQuery.error) {
     return (
       <ErrorState
-        icon="bi-exclamation-triangle"
         title="Could not load order cache status"
         description={monitorQuery.error}
-        action={{ label: 'Try again', icon: 'bi-arrow-clockwise', onClick: () => { void monitorQuery.reload() } }}
+        onRetry={() => { void monitorQuery.reload() }}
       />
     )
   }
@@ -120,85 +128,133 @@ export function OrderCacheMonitor() {
     )
   }
 
+  const present = rows.filter((r) => r.exists)
+  const unsyncedTotal = present.reduce((sum, r) => sum + (r.unsynced_row_count ?? 0), 0)
+  const issues = present.filter((r) => r.connection_status === 'broken' || r.last_writeback_status === 'failed').length
+
   return (
-    <SxCard>
-      <SxCardHead
-        title="Order Cache Monitor"
-        icon="bi-sd-card"
-        sub={<span className="sx-card__sub">Per-store local SQLite order cache: file age, last write-back, unsynced rows</span>}
-      />
-      <SxCardBody flush>
+    <div className="ocm">
+      <div className="ocm-stats">
+        <SxStat icon="bi-shop" tone="indigo" value={rows.length} label="Active Stores" sub="Monitored by the cache" />
+        <SxStat icon="bi-sd-card" tone="teal" value={present.length} label="Cache Files" sub={`${rows.length - present.length} not created yet`} />
+        <SxStat icon="bi-hourglass-split" tone={unsyncedTotal ? 'warning' : 'success'} value={unsyncedTotal} label="Unsynced Rows" sub={unsyncedTotal ? 'Local edits waiting for HO' : 'Everything pushed'} />
+        <SxStat icon="bi-exclamation-triangle" tone={issues ? 'danger' : 'success'} value={issues} label="Issues" sub={issues ? 'Broken link or failed write-back' : 'All healthy'} />
+      </div>
+
+      <section className="ocm-panel">
+        <header className="ocm-panel__head">
+          <h3><i className="bi bi-hdd-stack" aria-hidden="true" />Store Caches</h3>
+          <span className="ocm-dim">Pull rebuilds from central · Push drains local edits to HO · file actions are the offline fallback</span>
+          <button type="button" className="ocm-act ocm-act--refresh" onClick={() => { void monitorQuery.reload() }} title="Refresh">
+            <i className="bi bi-arrow-clockwise" aria-hidden="true" />Refresh
+          </button>
+        </header>
         <input ref={fileInputRef} type="file" accept=".sqlite,.db" hidden onChange={(e) => { void onImportFileChosen(e) }} />
-        {message && <div className="alert alert-success py-2 px-3 mb-0" role="alert">{message}</div>}
-        {error && <div className="alert alert-danger py-2 px-3 mb-0" role="alert">{error}</div>}
-        <SxTable>
-          <thead>
-            <tr>
-              <th>Store</th>
-              <th>File created</th>
-              <th>Rows</th>
-              <th>Unsynced</th>
-              <th>Last write-back</th>
-              <th>Connection</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.store_name}>
-                <td className="fw-semibold">{row.store_name}</td>
-                <td>
-                  {row.exists
-                    ? <span title={row.file_created_at}>{ageLabel(row.file_age_seconds)}</span>
-                    : <SxChip tone="muted">no cache file</SxChip>}
-                </td>
-                <td>{row.exists ? row.row_count ?? 0 : '—'}</td>
-                <td>
-                  {row.exists ? (
-                    <SxChip tone={(row.unsynced_row_count ?? 0) > 0 ? 'warning' : 'success'}>
-                      {row.unsynced_row_count ?? 0} pending
-                    </SxChip>
-                  ) : '—'}
-                </td>
-                <td>
-                  {row.exists ? (
-                    <div className="d-flex align-items-center gap-2">
-                      <SxChip tone={writebackTone(row.last_writeback_status)}>
-                        {row.last_writeback_status ?? 'never'}
-                      </SxChip>
-                      <span className="sx-card__sub">{formatDateTime(row.last_writeback_at ?? undefined)}</span>
-                    </div>
-                  ) : '—'}
-                  {row.last_writeback_error && <div className="sx-card__sub text-danger">{row.last_writeback_error}</div>}
-                </td>
-                <td>
-                  <SxChip tone={connectionTone(row.connection_status)} dot>
-                    {row.connection_status ?? 'ok'}
-                  </SxChip>
-                </td>
-                <td>
-                  <div className="d-flex flex-wrap gap-1">
-                    <SxButton sm icon="bi-cloud-download" title="Force pull: rebuild cache from central now"
-                      busy={busy === `pull:${row.store_name}`} onClick={() => { void forcePull(row.store_name) }}>
-                      Pull
-                    </SxButton>
-                    <SxButton sm icon="bi-cloud-upload" title="Force push: drain pending write-back to HO now"
-                      busy={busy === `push:${row.store_name}`} onClick={() => { void forcePush(row.store_name) }}>
-                      Push
-                    </SxButton>
-                    <SxButton sm icon="bi-download" title="Download the raw .sqlite cache file"
-                      busy={busy === `export:${row.store_name}`} onClick={() => { void exportFile(row.store_name) }} />
-                    <SxButton sm icon="bi-whatsapp" title="Send cache file via WhatsApp (offline fallback)"
-                      busy={busy === `send:${row.store_name}`} onClick={() => { void sendFile(row.store_name, 'whatsapp') }} />
-                    <SxButton sm icon="bi-upload" title="Import a cache file received by mail/WhatsApp"
-                      busy={busy === `import:${row.store_name}`} onClick={() => openImportPicker(row.store_name)} />
+        {(message || error) && (
+          <div className={`ocm-notice ocm-notice--${error ? 'danger' : 'success'}`} role="status">
+            <i className={`bi ${error ? 'bi-exclamation-octagon-fill' : 'bi-check-circle-fill'}`} aria-hidden="true" />
+            <span>{error ?? message}</span>
+            <button type="button" onClick={() => { setMessage(null); setError(null) }} aria-label="Dismiss">
+              <i className="bi bi-x-lg" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        <div className="ocm-grid" style={{ '--ocm-cols': gridColumns(rows.length) } as React.CSSProperties}>
+          {rows.map((row) => {
+            const pending = row.unsynced_row_count ?? 0
+            const broken = row.connection_status === 'broken'
+            const failed = row.last_writeback_status === 'failed'
+            const state: CardState = !row.exists ? 'empty' : broken || failed ? 'bad' : pending > 0 ? 'warn' : 'good'
+            const stateLabel: Record<CardState, string> = {
+              empty: 'No cache file',
+              bad: broken ? 'Connection broken' : 'Write-back failed',
+              warn: `${pending} pending`,
+              good: 'In sync',
+            }
+            const isBusy = (key: string) => busy === `${key}:${row.store_name}`
+            return (
+              <article key={row.store_name} className={`ocm-store ocm-store--${state}`}>
+                <header className="ocm-store__head">
+                  <span className="ocm-store__avatar"><i className="bi bi-shop" aria-hidden="true" /></span>
+                  <div className="ocm-store__title">
+                    <strong>{row.store_name}</strong>
+                    <span title={row.file_created_at}>
+                      {row.exists ? `Cache created ${ageLabel(row.file_age_seconds)}` : 'Cache not built yet'}
+                    </span>
                   </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </SxTable>
-      </SxCardBody>
-    </SxCard>
+                  <span className="ocm-store__state"><span className="ocm-store__dot" />{stateLabel[state]}</span>
+                </header>
+
+                {row.exists ? (
+                  <div className="ocm-store__stats">
+                    <div className="ocm-kv ocm-kv--blue"><span>Rows</span><strong>{(row.row_count ?? 0).toLocaleString()}</strong></div>
+                    <div className={`ocm-kv ${pending ? 'ocm-kv--amber' : 'ocm-kv--green'}`}><span>Unsynced</span><strong>{pending}</strong></div>
+                    <div className={`ocm-kv ${broken ? 'ocm-kv--red' : 'ocm-kv--green'}`}><span>Link</span><strong>{broken ? 'Broken' : 'OK'}</strong></div>
+                  </div>
+                ) : (
+                  <div className="ocm-store__empty">
+                    <i className="bi bi-database-add" aria-hidden="true" />
+                    <span>No local cache on this store yet. <b>Pull</b> to build it from central.</span>
+                  </div>
+                )}
+
+                <div className="ocm-flow" aria-label="Central to cache to HO">
+                  <span className="ocm-flow__node ocm-flow__node--ok"><i className="bi bi-database" aria-hidden="true" />Central</span>
+                  <span className={`ocm-flow__link ocm-flow__link--pull${row.exists ? ' is-on' : ''}`}><em>Pull</em></span>
+                  <span className={`ocm-flow__node${row.exists ? ' ocm-flow__node--ok' : ' ocm-flow__node--off'}`}><i className="bi bi-sd-card" aria-hidden="true" />Cache</span>
+                  <span className={`ocm-flow__link ocm-flow__link--push${row.exists ? (broken || failed ? ' is-bad' : pending ? ' is-warn' : ' is-on') : ''}`}><em>{pending ? `${pending} to push` : 'Push'}</em></span>
+                  <span className={`ocm-flow__node${!row.exists ? ' ocm-flow__node--off' : broken ? ' ocm-flow__node--bad' : ' ocm-flow__node--ok'}`}><i className="bi bi-building" aria-hidden="true" />HO</span>
+                </div>
+
+                <div className="ocm-store__wb">
+                  <span className="ocm-dim">Last write-back</span>
+                  {row.exists ? (
+                    <>
+                      <SxChip tone={writebackTone(row.last_writeback_status)}>{row.last_writeback_status ?? 'never'}</SxChip>
+                      {row.last_writeback_at && <span className="ocm-dim">{formatDateTime(row.last_writeback_at)}</span>}
+                    </>
+                  ) : <span className="ocm-dim">—</span>}
+                  {row.last_writeback_error && <div className="ocm-err" title={row.last_writeback_error}>{row.last_writeback_error}</div>}
+                </div>
+
+                <footer className="ocm-store__actions">
+                  <ActBtn kind="pull" icon="bi-cloud-download" label="Pull" title="Force pull: rebuild cache from central now"
+                    busy={isBusy('pull')} onClick={() => { void forcePull(row.store_name) }} />
+                  <ActBtn kind="push" icon="bi-cloud-upload" label="Push" title="Force push: drain pending write-back to HO now"
+                    busy={isBusy('push')} onClick={() => { void forcePush(row.store_name) }} />
+                  <span className="ocm-store__sep" />
+                  <ActBtn kind="file" icon="bi-download" title="Download the raw .sqlite cache file"
+                    busy={isBusy('export')} disabled={!row.exists} onClick={() => { void exportFile(row.store_name) }} />
+                  <ActBtn kind="wa" icon="bi-whatsapp" title="Send cache file via WhatsApp (offline fallback)"
+                    busy={isBusy('send')} disabled={!row.exists} onClick={() => { void sendFile(row.store_name, 'whatsapp') }} />
+                  <ActBtn kind="import" icon="bi-upload" title="Import a cache file received by mail/WhatsApp"
+                    busy={isBusy('import')} onClick={() => openImportPicker(row.store_name)} />
+                </footer>
+              </article>
+            )
+          })}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function ActBtn({ kind, icon, label, title, busy, disabled, onClick }: {
+  kind: 'pull' | 'push' | 'file' | 'wa' | 'import'; icon: string; label?: string; title: string
+  busy?: boolean; disabled?: boolean; onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={`ocm-act ocm-act--${kind}${label ? '' : ' ocm-act--icon'}`}
+      title={title}
+      aria-label={title}
+      disabled={busy || disabled}
+      onClick={onClick}
+    >
+      {busy ? <span className="spinner-border spinner-border-sm" aria-hidden="true" /> : <i className={`bi ${icon}`} aria-hidden="true" />}
+      {label}
+    </button>
   )
 }

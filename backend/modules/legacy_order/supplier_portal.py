@@ -96,6 +96,42 @@ def get_portal(store_name, supplier_code):
     }
 
 
+def list_portals(prefer_store=None):
+    """Every supplier that has a web portal saved, across all stores -- one
+    query instead of one /portal call per supplier. Rows for prefer_store come
+    first; the same supplier+URL saved under several stores is listed once.
+    store_name is the row the portal (and its login) is saved under, which is
+    what /portal and /portal/login must be called with. Never the password."""
+    prefer = str(prefer_store or "").strip()
+    with database.get_central_connection() as conn:
+        rows = conn.cursor().execute(
+            "SELECT storename, COALESCE(NULLIF(LTRIM(RTRIM(UnifiedSupplierCODE)), ''), suppliercode), "
+            "LTRIM(RTRIM(SupplierNAME)), LTRIM(RTRIM(PortalUrl)), "
+            "CAST(CASE WHEN PortalUserName IS NULL OR LTRIM(RTRIM(PortalUserName)) = '' THEN 0 ELSE 1 END AS BIT), "
+            "CAST(CASE WHEN PortalPasswordEnc IS NULL THEN 0 ELSE 1 END AS BIT) "
+            "FROM dbo.OrderSuppliers "
+            "WHERE PortalUrl IS NOT NULL AND LTRIM(RTRIM(PortalUrl)) <> '' "
+            "ORDER BY CASE WHEN storename = ? THEN 0 ELSE 1 END, SupplierNAME, storename",
+            prefer,
+        ).fetchall()
+    out, seen = [], set()
+    for store, code, name, url, has_user, has_password in rows:
+        code = str(code or "").strip()
+        key = (code, url.lower())
+        if not code or key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "store_name": str(store or "").strip(),
+            "supplier_code": code,
+            "supplier_name": name or code,
+            "url": url,
+            "has_login": bool(has_user and has_password),
+            "own_store": bool(prefer) and str(store or "").strip().upper() == prefer.upper(),
+        })
+    return out
+
+
 def get_login(store_name, supplier_code):
     """The portal login WITH its password, for the Stock Client's auto
     sign-in (which keeps it encrypted on the PC). Never log this. None when no

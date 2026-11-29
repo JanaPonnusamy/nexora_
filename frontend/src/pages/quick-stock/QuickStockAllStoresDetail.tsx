@@ -407,14 +407,15 @@ function useAllStoresCore(tenantId: string, targets: QuickStockColumnTarget[], d
   const cacheRef = useRef<AllStoresCoreCache>(new Map())
   const lastKeyRef = useRef(key)
 
-  // A new search/tenant/store set invalidates every cached mode for the
-  // PREVIOUS key -- the old rows must never be shown under a new target.
-  if (lastKeyRef.current !== key) {
-    cacheRef.current = new Map()
-    lastKeyRef.current = key
-  }
-
   useEffect(() => {
+    // A new search/tenant/store set invalidates every cached mode for the
+    // PREVIOUS key -- the old rows must never be shown under a new target.
+    // (Entries are looked up by key, so this only frees the stale ones; it
+    // runs here rather than during render so refs are never written in render.)
+    if (lastKeyRef.current !== key) {
+      cacheRef.current = new Map()
+      lastKeyRef.current = key
+    }
     if (targets.length === 0) {
       setCoreByStore(new Map())
       setLoading(false)

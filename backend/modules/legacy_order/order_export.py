@@ -831,19 +831,6 @@ def export_pending_order(store_name, split_size, columns=None, file_format="xlsx
     order_part = order_no if order_no else date_part
     base_name = _safe_file_name(f"Pending {date_part} {order_part}")
 
-    # A saved per store + supplier setting (Export Settings page) wins over the
-    # request: rows per file, file format, and the columns with their headers.
-    saved_cols = None
-    setting = supplier_export_settings.get_effective(store_name, supplier_code)
-    if setting:
-        if setting["rows_per_file"] is not None:
-            split_size = setting["rows_per_file"]
-        if setting["file_format"]:
-            file_format = setting["file_format"]
-        if setting["columns"]:
-            saved_cols = setting["columns"]
-            columns = [c["key"] for c in saved_cols]
-
     # Rows-per-file split (legacy VB "split size"): the desktop client unpacks
     # the resulting .zip into separate "Part n of m" files in the order folder.
     try:
@@ -948,6 +935,19 @@ def export_order(store_name, supplier_code, supplier_name, mode, split_size, act
     order_part = order_no if order_no else date_part
     # Legacy VB name: "<supplier> <store name>   <ddMMyyyy>" (3 spaces).
     base_name = _safe_file_name(f"{supplier_name} {store_name}   {date_part}" + (f" {name_suffix}" if name_suffix else ""))
+
+    # A saved per store + supplier setting (Export Settings page) wins over the
+    # request: rows per file, file format, and the columns with their headers.
+    saved_cols = None
+    setting = supplier_export_settings.get_effective(store_name, supplier_code)
+    if setting:
+        if setting["rows_per_file"] is not None:
+            split_size = setting["rows_per_file"]
+        if setting["file_format"]:
+            file_format = setting["file_format"]
+        if setting["columns"]:
+            saved_cols = setting["columns"]
+            columns = [c["key"] for c in saved_cols]
 
     # Rows-per-file split (legacy VB "split size"): the desktop client unpacks
     # the resulting .zip into separate "Part n of m" files in the order folder.

@@ -7,6 +7,12 @@
   --ntm-art-banner: url('../assets/ai/themes/banner-midnight-glass.webp');
   --ntm-art-empty: url('../assets/ai/themes/empty-midnight-glass.webp');
 }
+/* Any other light theme (new built-ins, custom): the light artwork. */
+:root[data-bs-theme='light'] {
+  --ntm-art-hero: url('../assets/ai/themes/hero-arctic-glass.webp');
+  --ntm-art-banner: url('../assets/ai/themes/banner-arctic-glass.webp');
+  --ntm-art-empty: url('../assets/ai/themes/empty-arctic-glass.webp');
+}
 :root[data-theme='arctic-glass'] {
   --ntm-art-hero: url('../assets/ai/themes/hero-arctic-glass.webp');
   --ntm-art-banner: url('../assets/ai/themes/banner-arctic-glass.webp');
@@ -30,22 +36,17 @@
 
 /* Light themes: the banner artwork is pale, so the greeting flips to dark ink
    over a light wash instead of light text over a dark one. */
-:root[data-theme='arctic-glass'] .ntm-dashboard__banner,
-:root[data-theme='aurora-light'] .ntm-dashboard__banner {
+:root[data-bs-theme='light'] .ntm-dashboard__banner {
   background-color: #eef3fb;
   border-color: rgba(37, 99, 235, 0.22);
   box-shadow: 0 10px 26px rgba(30, 58, 110, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
-:root[data-theme='arctic-glass'] .ntm-dashboard__banner::before,
-:root[data-theme='aurora-light'] .ntm-dashboard__banner::before {
+:root[data-bs-theme='light'] .ntm-dashboard__banner::before {
   background: linear-gradient(90deg, rgba(244, 247, 251, 0.94) 0%, rgba(244, 247, 251, 0.66) 40%, transparent 75%);
 }
-:root[data-theme='arctic-glass'] .ntm-dashboard__hello,
-:root[data-theme='aurora-light'] .ntm-dashboard__hello { color: #10243a; }
-:root[data-theme='arctic-glass'] .ntm-dashboard__sub,
-:root[data-theme='aurora-light'] .ntm-dashboard__sub { color: #41566c; }
-:root[data-theme='arctic-glass'] .ntm-dashboard__ai,
-:root[data-theme='aurora-light'] .ntm-dashboard__ai {
+:root[data-bs-theme='light'] .ntm-dashboard__hello { color: #10243a; }
+:root[data-bs-theme='light'] .ntm-dashboard__sub { color: #41566c; }
+:root[data-bs-theme='light'] .ntm-dashboard__ai {
   color: #0e5f78;
   background: rgba(14, 116, 144, 0.12);
   border-color: rgba(14, 116, 144, 0.35);

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import './charts.css'
 
@@ -93,63 +93,82 @@ export function KpiCard({ label, value, icon, color, delta, hint, spark }: {
   )
 }
 
-/* ---- Area / line trend chart ------------------------------------------- */
-export interface TrendSeries {
+/* ---- Vertical (grouped) bar chart ------------------------------------- */
+export interface BarSeries {
   name: string
   color: string
   values: number[]
-  /** Draw as filled area (default) or a dashed line. */
-  style?: 'area' | 'line'
 }
 
-export function TrendChart({ labels, series, height = 240, format = compactNumber }: {
+export function BarChart({ labels, series, height = 240, format = compactNumber }: {
   labels: string[]
-  series: TrendSeries[]
+  series: BarSeries[]
   height?: number
   format?: (v: number) => string
 }) {
   const id = useId().replace(/:/g, '')
   const [hover, setHover] = useState<number | null>(null)
-  const W = 760
+  // Lay out in real pixels so axis text stays 11px at any card width.
+  const [W, setW] = useState(760)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const hasData = labels.length > 0
+  useLayoutEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    const measure = () => {
+      const next = Math.round(el.clientWidth)
+      if (next > 0) setW((prev) => (prev === next ? prev : next))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [hasData])
+
+  if (!hasData) return <div className="nx-chart-empty">No data for this period</div>
+
   const H = height
-  const pad = { l: 56, r: 16, t: 14, b: 28 }
+  const pad = { l: 56, r: 12, t: 14, b: 28 }
   const all = series.flatMap((s) => s.values)
-  const maxRaw = Math.max(0, ...all)
-  const minRaw = Math.min(0, ...all)
-  const max = niceMax(maxRaw)
-  const min = minRaw < 0 ? -niceMax(-minRaw) : 0
+  const max = niceMax(Math.max(0, ...all))
+  const min = Math.min(0, ...all) < 0 ? -niceMax(-Math.min(0, ...all)) : 0
   const n = labels.length
-  const x = (i: number) => pad.l + (n <= 1 ? (W - pad.l - pad.r) / 2 : (i / (n - 1)) * (W - pad.l - pad.r))
+  const plotW = W - pad.l - pad.r
+  const slot = plotW / n
+  const groupW = Math.min(slot * 0.72, 26 * series.length + 6 * (series.length - 1))
+  const gap = series.length > 1 ? Math.min(6, groupW * 0.08) : 0
+  const barW = (groupW - gap * (series.length - 1)) / series.length
   const y = (v: number) => pad.t + (1 - (v - min) / (max - min || 1)) * (H - pad.t - pad.b)
+  const y0 = y(0)
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => min + (max - min) * f)
+  const labelEvery = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(plotW / 64))))
+  const r = Math.min(5, barW / 2)
 
-  const paths = useMemo(() => series.map((s) => {
-    const pts = s.values.map((v, i) => [x(i), y(v)] as const)
-    const line = smoothPath(pts)
-    const area = pts.length ? `${line} L${pts[pts.length - 1][0]},${y(Math.max(min, 0))} L${pts[0][0]},${y(Math.max(min, 0))} Z` : ''
-    return { line, area }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [series, labels.length, max, min, H])
-
-  if (!n) return <div className="nx-chart-empty">No data for this period</div>
+  /** Bar with rounded outer end (top for positive, bottom for negative). */
+  const barPath = (x: number, v: number) => {
+    const top = Math.min(y(v), y0)
+    const bottom = Math.max(y(v), y0)
+    const h = Math.max(1, bottom - top)
+    const rr = Math.min(r, h)
+    if (v >= 0) {
+      return `M${x},${bottom} V${top + rr} Q${x},${top} ${x + rr},${top} H${x + barW - rr} Q${x + barW},${top} ${x + barW},${top + rr} V${bottom} Z`
+    }
+    return `M${x},${top} V${bottom - rr} Q${x},${bottom} ${x + rr},${bottom} H${x + barW - rr} Q${x + barW},${bottom} ${x + barW},${bottom - rr} V${top} Z`
+  }
 
   return (
-    <div className="nx-trend">
+    <div className="nx-trend" ref={boxRef}>
       <div className="nx-legend">
         {series.map((s) => <span key={s.name}><i style={{ background: s.color }} />{s.name}</span>)}
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="nx-trend__svg" onMouseLeave={() => setHover(null)} role="img" aria-label={series.map((s) => s.name).join(', ')}>
         <defs>
           {series.map((s, i) => (
-            <linearGradient key={s.name} id={`tg${id}${i}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor={s.color} stopOpacity=".32" />
-              <stop offset="1" stopColor={s.color} stopOpacity="0" />
+            <linearGradient key={s.name} id={`bg${id}${i}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor={s.color} />
+              <stop offset="1" stopColor={s.color} stopOpacity=".55" />
             </linearGradient>
           ))}
-          <filter id={`glow${id}`} x="-5%" y="-20%" width="110%" height="140%">
-            <feGaussianBlur stdDeviation="3" result="b" />
-            <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
-          </filter>
         </defs>
         {ticks.map((t) => (
           <g key={t}>
@@ -157,43 +176,23 @@ export function TrendChart({ labels, series, height = 240, format = compactNumbe
             <text className="nx-axis" x={pad.l - 8} y={y(t) + 4} textAnchor="end">{format(t)}</text>
           </g>
         ))}
-        {labels.map((l, i) => (n <= 14 || i % Math.ceil(n / 12) === 0) && (
-          <text key={l + i} className="nx-axis" x={x(i)} y={H - 8} textAnchor="middle">{l}</text>
-        ))}
-        {series.map((s, i) => (
-          <g key={s.name}>
-            {(s.style ?? 'area') === 'area' && <path d={paths[i].area} fill={`url(#tg${id}${i})`} />}
-            <path
-              d={paths[i].line}
-              fill="none"
-              stroke={s.color}
-              strokeWidth={s.style === 'line' ? 2 : 2.6}
-              strokeDasharray={s.style === 'line' ? '5 5' : undefined}
-              strokeLinecap="round"
-              filter={s.style === 'line' ? undefined : `url(#glow${id})`}
-            />
-          </g>
-        ))}
-        {hover != null && (
-          <g>
-            <line className="nx-crosshair" x1={x(hover)} x2={x(hover)} y1={pad.t} y2={H - pad.b} />
-            {series.map((s) => <circle key={s.name} cx={x(hover)} cy={y(s.values[hover] ?? 0)} r="4.5" fill="var(--nx-surface, #fff)" stroke={s.color} strokeWidth="2.5" />)}
-          </g>
-        )}
-        {labels.map((l, i) => (
-          <rect
-            key={`h${l}${i}`}
-            x={x(i) - (W - pad.l - pad.r) / Math.max(n - 1, 1) / 2}
-            y={pad.t}
-            width={(W - pad.l - pad.r) / Math.max(n - 1, 1)}
-            height={H - pad.t - pad.b}
-            fill="transparent"
-            onMouseEnter={() => setHover(i)}
-          />
-        ))}
+        {hover != null && <rect className="nx-bar-band" x={pad.l + slot * hover + 2} y={pad.t} width={slot - 4} height={H - pad.t - pad.b} rx="8" />}
+        {labels.map((l, i) => {
+          const gx = pad.l + slot * i + (slot - groupW) / 2
+          return (
+            <g key={l + i} className={hover != null && hover !== i ? 'nx-bar-dim' : undefined}>
+              {series.map((s, si) => (
+                <path key={s.name} className="nx-bar" d={barPath(gx + si * (barW + gap), s.values[i] ?? 0)} fill={`url(#bg${id}${si})`} />
+              ))}
+              {i % labelEvery === 0 && <text className="nx-axis" x={pad.l + slot * i + slot / 2} y={H - 8} textAnchor="middle">{l}</text>}
+              <rect x={pad.l + slot * i} y={pad.t} width={slot} height={H - pad.t - pad.b} fill="transparent" onMouseEnter={() => setHover(i)} />
+            </g>
+          )
+        })}
+        <line className="nx-baseline" x1={pad.l} x2={W - pad.r} y1={y0} y2={y0} />
       </svg>
       {hover != null && (
-        <div className="nx-tooltip" style={{ left: `${(x(hover) / W) * 100}%` }}>
+        <div className="nx-tooltip" style={{ left: `${Math.min(88, Math.max(12, ((pad.l + slot * hover + slot / 2) / W) * 100))}%` }}>
           <b>{labels[hover]}</b>
           {series.map((s) => <span key={s.name}><i style={{ background: s.color }} />{s.name}<em>{format(s.values[hover] ?? 0)}</em></span>)}
         </div>
@@ -201,6 +200,7 @@ export function TrendChart({ labels, series, height = 240, format = compactNumbe
     </div>
   )
 }
+
 
 /* ---- Ranked horizontal bars ------------------------------------------- */
 export function RankBars({ rows, format = compactNumber, max: maxRows = 8, onSelect }: {
@@ -233,63 +233,6 @@ export function RankBars({ rows, format = compactNumber, max: maxRows = 8, onSel
   )
 }
 
-/* ---- Donut ------------------------------------------------------------- */
-export function Donut({ parts, centerLabel, format = compactNumber }: {
-  parts: { label: string; value: number }[]
-  centerLabel: string
-  format?: (v: number) => string
-}) {
-  const [active, setActive] = useState<number | null>(null)
-  const total = parts.reduce((s, p) => s + Math.max(0, p.value), 0)
-  const top = [...parts].sort((a, b) => b.value - a.value)
-  const shown = top.slice(0, 6)
-  const rest = top.slice(6).reduce((s, p) => s + Math.max(0, p.value), 0)
-  if (rest > 0) shown.push({ label: 'Others', value: rest })
-  const R = 70
-  const C = 2 * Math.PI * R
-  const lengths = shown.map((p) => (total ? (Math.max(0, p.value) / total) * C : 0))
-  const offsets = lengths.map((_, i) => lengths.slice(0, i).reduce((s, l) => s + l, 0))
-  if (!total) return <div className="nx-chart-empty">No data</div>
-  const focus = active != null ? shown[active] : null
-  return (
-    <div className="nx-donut">
-      <svg viewBox="0 0 180 180" role="img" aria-label={centerLabel}>
-        <circle cx="90" cy="90" r={R} className="nx-donut__track" />
-        {shown.map((p, i) => {
-          const len = lengths[i]
-          return (
-            <circle
-              key={p.label}
-              cx="90" cy="90" r={R}
-              fill="none"
-              stroke={CHART_COLORS[i % CHART_COLORS.length]}
-              strokeWidth={active === i ? 22 : 18}
-              strokeDasharray={`${Math.max(0, len - 2)} ${C}`}
-              strokeDashoffset={-offsets[i]}
-              strokeLinecap="butt"
-              transform="rotate(-90 90 90)"
-              onMouseEnter={() => setActive(i)}
-              onMouseLeave={() => setActive(null)}
-              className="nx-donut__seg"
-            />
-          )
-        })}
-        <text x="90" y="84" textAnchor="middle" className="nx-donut__big">{format(focus ? focus.value : total)}</text>
-        <text x="90" y="104" textAnchor="middle" className="nx-donut__small">{focus ? focus.label.slice(0, 18) : centerLabel}</text>
-      </svg>
-      <ul className="nx-legend nx-legend--col">
-        {shown.map((p, i) => (
-          <li key={p.label} onMouseEnter={() => setActive(i)} onMouseLeave={() => setActive(null)} className={active === i ? 'is-active' : undefined}>
-            <i style={{ background: CHART_COLORS[i % CHART_COLORS.length] }} />
-            <span>{p.label}</span>
-            <em>{((Math.max(0, p.value) / total) * 100).toFixed(1)}%</em>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
-
 /* ---- helpers ----------------------------------------------------------- */
 function niceMax(v: number): number {
   if (v <= 0) return 1
@@ -297,20 +240,4 @@ function niceMax(v: number): number {
   const f = v / exp
   const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10
   return nice * exp
-}
-
-/** Monotone-ish cubic smoothing so lines read as modern curves, not polylines. */
-function smoothPath(pts: readonly (readonly [number, number])[]): string {
-  if (!pts.length) return ''
-  if (pts.length < 3) return pts.map(([px, py], i) => `${i ? 'L' : 'M'}${px},${py}`).join(' ')
-  let d = `M${pts[0][0]},${pts[0][1]}`
-  for (let i = 0; i < pts.length - 1; i += 1) {
-    const [x0, y0] = pts[Math.max(0, i - 1)]
-    const [x1, y1] = pts[i]
-    const [x2, y2] = pts[i + 1]
-    const [x3, y3] = pts[Math.min(pts.length - 1, i + 2)]
-    const t = 0.18
-    d += ` C${x1 + (x2 - x0) * t},${y1 + (y2 - y0) * t} ${x2 - (x3 - x1) * t},${y2 - (y3 - y1) * t} ${x2},${y2}`
-  }
-  return d
 }

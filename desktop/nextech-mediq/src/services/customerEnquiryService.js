@@ -47,6 +47,11 @@ export function checkEnquiryProduct(tenantId, { storeId, productName, productCod
   );
 }
 
+// Default discount % + MRP from the product master for enquiry lines.
+export function enquiryPricing(tenantId, storeId, items) {
+  return apiPost('/api/customer-enquiry/pricing', { tenant_id: tenantId, store_id: storeId, items }).then((r) => r?.items || []);
+}
+
 // WhatsApp messages sent to a customer's number (all their enquiries in the tenant).
 export function enquiryMessageHistory(tenantId, mobile) {
   return apiGet(`/api/customer-enquiry/history${qs({ tenant_id: tenantId, mobile })}`).then((r) => r?.items || []);

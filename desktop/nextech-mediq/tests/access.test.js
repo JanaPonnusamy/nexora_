@@ -12,9 +12,10 @@ test('a signed-out user sees no navigation', () => {
   assert.equal(resolvePathForUser(null, '/stock-enquiry'), '/dashboard');
 });
 
-test('stock viewer navigation is stock only', () => {
+test('stock viewer navigation is stock plus customer enquiry', () => {
   const user = { roles: [{ role_name: 'STOCK_VIEWER' }], modules: [] };
-  assert.deepEqual(ids(user), ['stock-enquiry']);
+  // Customer Enquiry is granted to counter staff on purpose (access.js, commit 0f537409).
+  assert.deepEqual(ids(user), ['stock-enquiry', 'customer-enquiry']);
   assert.equal(resolvePathForUser(user, '/settings'), '/stock-enquiry');
   assert.equal(resolvePathForUser(user, '/stock-enquiry'), null);
 });

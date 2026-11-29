@@ -1,6 +1,6 @@
 import React from 'react';
 import { useTheme } from '../themes/ThemeContext.jsx';
-import mark from '../assets/branding/svg/nextech-mediq-app-icon.svg';
+import mark from '../assets/branding/svg/nextech-mediq-app-icon-color.svg';
 
 // The lockup is the app-icon mark plus live text, so the "AI-Powered"
 // caption under the name stays legible at sidebar size and follows the theme.

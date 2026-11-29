@@ -686,4 +686,4 @@ export interface VplScreenApiLine extends VplHistoryLine {
   orderable: boolean
 }
 
-export interface VplEditedLine extends VplScreenApiLine {}
+export type VplEditedLine = VplScreenApiLine

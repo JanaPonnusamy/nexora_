@@ -577,7 +577,67 @@ def message_history(tenant_id: str, mobile: str, user: dict = Depends(get_curren
         conn.close()
 
 
+# ---- pricing defaults ----------------------------------------------------------
+
+@router.post("/pricing")
+def product_pricing(body: dict, user: dict = Depends(get_current_user)):
+    """Default discount % and MRP from the product master (sync.Products) for
+    the lines on a new enquiry, so the screen can show an approximate value.
+
+    Lookup per line: this store's row by ProductCode first; otherwise (a
+    product only other stores carry, or a typed-in name) the same ProductName
+    in the SAME tenant, preferring this store. New products with no master row
+    come back with nulls."""
+    tenant_id = str(body.get("tenant_id") or "").strip()
+    store_id = str(body.get("store_id") or "").strip() or None
+    if not tenant_id:
+        raise HTTPException(status_code=400, detail="tenant_id is required.")
+    assert_tenant_access(user, tenant_id)
+    items = body.get("items") or []
+    if not isinstance(items, list):
+        raise HTTPException(status_code=400, detail="items must be a list.")
+
+    out = []
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        for item in items[:100]:
+            code = str((item or {}).get("product_code") or "").strip()
+            name = str((item or {}).get("product_name") or "").strip()
+            row, source = None, None
+            if code.isdigit() and store_id:
+                cur.execute(
+                    "SELECT TOP 1 DefaultDiscountPercentage, MRP FROM sync.Products "
+                    "WHERE store_id = ? AND ProductCode = ?",
+                    store_id, int(code),
+                )
+                row, source = cur.fetchone(), "store"
+            if not row and name:
+                cur.execute(
+                    "SELECT TOP 1 DefaultDiscountPercentage, MRP FROM sync.Products "
+                    "WHERE tenant_id = ? AND ProductName = ? "
+                    "ORDER BY CASE WHEN store_id = ? THEN 0 ELSE 1 END, ModifiedDate DESC",
+                    tenant_id, name, store_id,
+                )
+                row, source = cur.fetchone(), "tenant"
+            out.append({
+                "product_code": code or None,
+                "product_name": name,
+                "default_discount_pct": _num(row[0], None) if row and row[0] is not None else None,
+                "mrp": _num(row[1], None) if row and row[1] is not None else None,
+                "source": source if row else None,
+            })
+    finally:
+        conn.close()
+    return {"items": out}
+
+
 # ---- availability check -------------------------------------------------------
+
+def _squash(name):
+    """Upper-case, letters/digits only -- 'Dexolac 1 500g Refil' == 'DEXOLAC 1 500G REFIL'."""
+    return re.sub(r"[^A-Z0-9]", "", str(name or "").upper())
+
 
 def _terms(name):
     words = [w for w in re.split(r"[^A-Za-z0-9.]+", str(name or "").upper()) if len(w) >= 2]
@@ -597,6 +657,7 @@ def check_product(tenant_id: str, product_name: str, store_id: str = "", product
     from modules.supplier_stock_analysis import repository as ss_repo, service as ss
 
     terms = _terms(product_name)
+    want = _squash(product_name)
     stores = []
     if product_name.strip():
         found = {"stores": []}
@@ -604,26 +665,50 @@ def check_product(tenant_id: str, product_name: str, store_id: str = "", product
             if not query:
                 continue
             found = stock.search_products(user, tenant_id, query, 0)
-            if found.get("stores"):
+            # Only cards that carry EXACTLY this product count as a hit.
+            if any(_squash(p.get("product_name")) == want for c in found.get("stores", []) for p in (c.get("products") or [])):
                 break
         for card in found.get("stores", []):
-            prods = card.get("products") or []
-            if product_code:
-                exact = [p for p in prods if str(p.get("product_code")) == str(product_code)]
-                prods = exact or prods
+            own = bool(store_id) and str(card["store_id"]).lower() == str(store_id).lower()
+            prods = [p for p in (card.get("products") or []) if _squash(p.get("product_name")) == want]
+            if own and product_code:
+                prods = [p for p in (card.get("products") or []) if str(p.get("product_code")) == str(product_code)] or prods
+            if not prods:
+                continue
             stores.append({
                 "store_id": card["store_id"], "store_name": card.get("store_name"), "store_code": card.get("store_code"),
                 "own": bool(store_id) and str(card["store_id"]).lower() == str(store_id).lower(),
                 "stock": sum(float(p.get("stock") or 0) for p in prods),
                 "products": prods[:6],
             })
-    supplier_rows = ss.enquiry_supplier_stock(tenant_id, terms) if terms else []
+    # Exact product only: rows mapped to this product's code in their store,
+    # or with the very same name. One row per supplier product -- the same
+    # warehouse import is stored once per store, so those collapse into one
+    # row listing the stores (own store's row preferred).
+    exact_rows = ss.enquiry_supplier_stock_exact(tenant_id, product_name) if want else []
+    own_code = next((s["store_code"] for s in stores if s["own"]), None)
+    merged = {}
+    for r in exact_rows:
+        key = (
+            _squash(r.get("supplier_name") or r.get("supplier_code")),
+            _squash(r.get("supplier_product_name")),
+            _num(r.get("stock")), _num(r.get("ptr")), _num(r.get("mrp")),
+        )
+        cur = merged.get(key)
+        if cur is None:
+            merged[key] = dict(r, stores=[r.get("store_code")])
+            continue
+        if r.get("store_code") not in cur["stores"]:
+            cur["stores"].append(r.get("store_code"))
+        if own_code and r.get("store_code") == own_code:
+            merged[key] = dict(r, stores=cur["stores"])
+    supplier_rows = list(merged.values())[:40]
 
     pairs = {(c["store_id"], p["product_code"]) for c in stores for p in c["products"][:3] if p.get("product_code")}
     pairs |= {(r["store_id"], r["product_code"]) for r in supplier_rows if r.get("product_code")}
     last_buy = {}
     try:
-        for p in ss_repo.purchase_history_all_stores(tenant_id, list(pairs)[:40]):
+        for p in ss_repo.purchase_history_all_stores(tenant_id, [{"store_id": s, "product_code": c} for s, c in list(pairs)[:40]]):
             key = str(p.get("supplier") or "").strip().upper()
             if key and key not in last_buy:
                 last_buy[key] = p

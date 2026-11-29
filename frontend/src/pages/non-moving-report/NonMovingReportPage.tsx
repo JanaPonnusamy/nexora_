@@ -125,7 +125,6 @@ export default function NonMovingReportPage() {
       .catch((err) => { if (live) { setResult(null); setError(err instanceof Error ? err.message : 'Failed to load') } })
       .finally(() => { if (live) setLoading(false) })
     return () => { live = false }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenantId, storeId, basis, minDays, maxDays, includeNil, supplierMode, supplierCode])
 
   const levelTitle = useMemo(() => {

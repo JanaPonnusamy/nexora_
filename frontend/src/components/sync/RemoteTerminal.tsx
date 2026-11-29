@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { deviceControllerService as dc } from '../../services/deviceControllerService'
 import type { DcDevice, DcTerminalRow, DcTerminalSession } from '../../types/deviceController'
+import { useAuth } from '../../hooks/useAuth'
 import { SxButton, SxChip, SxSearch, SxSegmented, type Tone } from './ui'
 import './device-controller.css'
 
@@ -22,8 +23,21 @@ function deviceLabel(d: DcDevice) {
   return `${d.hostname || d.machine_name || d.device_id}${stores ? ` · ${stores}` : ''}`
 }
 
-export function RemoteTerminal() {
+const DISCOVER_MS = 4000
+
+export interface RemoteTerminalProps {
+  /** Docked inside another page (Device Control): compact chrome, panes fill the dock. */
+  embedded?: boolean
+  /** Open a new terminal on this device; a new nonce re-triggers for the same device. */
+  openRequest?: { deviceId: string; nonce: number } | null
+  /** Live sessions on HO (any user, any page) after each discovery pass. */
+  onLiveSessions?: (sessions: DcTerminalSession[]) => void
+}
+
+export function RemoteTerminal({ embedded = false, openRequest = null, onLiveSessions }: RemoteTerminalProps = {}) {
   const [params, setParams] = useSearchParams()
+  const { user } = useAuth()
+  const me = user?.username ?? ''
   const devicesQuery = useAsyncData(() => dc.devices())
   const [tabs, setTabs] = useState<DcTerminalSession[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -32,15 +46,32 @@ export function RemoteTerminal() {
   const [showHistory, setShowHistory] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const openedFromLink = useRef(false)
+  // Sessions someone else opened that this viewer closed: do not re-attach them.
+  const dismissed = useRef<Set<string>>(new Set())
+  const onLiveRef = useRef(onLiveSessions)
+  useEffect(() => { onLiveRef.current = onLiveSessions }, [onLiveSessions])
 
-  // Re-attach to sessions still live on HO (a page reload keeps them).
+  // Attach to EVERY session live on HO -- opened here, on the Remote Terminal
+  // page, by another admin or from another machine -- and keep checking, so a
+  // terminal started anywhere streams its output here as it runs.
   useEffect(() => {
-    dc.terminals(true)
-      .then(({ sessions }) => {
-        setTabs((cur) => [...cur, ...sessions.filter((s) => !cur.some((c) => c.session_id === s.session_id))])
-        if (sessions.length) setActiveId((cur) => cur ?? sessions[0].session_id)
-      })
-      .catch((e: Error) => setError(e.message))
+    let stopped = false
+    let timer: number | undefined
+    const discover = async () => {
+      try {
+        const { sessions } = await dc.terminals(true)
+        if (stopped) return
+        onLiveRef.current?.(sessions)
+        const fresh = sessions.filter((s) => !dismissed.current.has(s.session_id))
+        setTabs((cur) => [...cur, ...fresh.filter((s) => !cur.some((c) => c.session_id === s.session_id))])
+        if (fresh.length) setActiveId((cur) => cur ?? fresh[0].session_id)
+      } catch (e) {
+        if (!stopped) setError((e as Error).message)
+      }
+      if (!stopped) timer = window.setTimeout(() => { void discover() }, DISCOVER_MS)
+    }
+    void discover()
+    return () => { stopped = true; window.clearTimeout(timer) }
   }, [])
 
   const open = useCallback(async (deviceId: string) => {
@@ -54,6 +85,15 @@ export function RemoteTerminal() {
       setError((e as Error).message)
     }
   }, [])
+
+  // Device Control's row button asks the docked terminal to open a session.
+  const lastNonce = useRef<number | null>(null)
+  useEffect(() => {
+    if (openRequest && openRequest.nonce !== lastNonce.current) {
+      lastNonce.current = openRequest.nonce
+      void open(openRequest.deviceId)
+    }
+  }, [openRequest, open])
 
   // /sync/terminal?device=<id> opens a terminal straight away (from Device Control).
   useEffect(() => {
@@ -72,8 +112,12 @@ export function RemoteTerminal() {
 
   const closeTab = async (id: string) => {
     const tab = tabs.find((t) => t.session_id === id)
-    if (tab && live(tab.status)) {
+    const mine = !tab?.opened_by || tab.opened_by === me
+    if (tab && live(tab.status) && mine) {
       try { await dc.closeTerminal(id) } catch { /* already gone */ }
+    } else {
+      // Someone else's session: stop watching it here, never end it for them.
+      dismissed.current.add(id)
     }
     setTabs((cur) => cur.filter((t) => t.session_id !== id))
     setActiveId((cur) => (cur === id ? tabs.find((t) => t.session_id !== id)?.session_id ?? null : cur))
@@ -83,16 +127,23 @@ export function RemoteTerminal() {
   const shown = layout === 'grid' ? tabs : tabs.filter((t) => t.session_id === activeId)
 
   return (
-    <div className="rt">
+    <div className={`rt${embedded ? ' rt--embedded' : ''}`}>
       <div className="rt-bar">
         <div className="rt-tabs" role="tablist">
           {tabs.map((t) => (
             <div key={t.session_id} role="tab" aria-selected={t.session_id === activeId}
               className={`rt-tab${t.session_id === activeId ? ' rt-tab--active' : ''}`}
               onClick={() => setActiveId(t.session_id)}>
-              <span className={`rt-dot rt-dot--${sessionTone(t.status)}`} />
+              <span className={`rt-dot rt-dot--${sessionTone(t.status)}${live(t.status) ? ' rt-dot--live' : ''}`} />
               <span className="rt-tab__label">{t.hostname || t.device_id.slice(0, 8)}</span>
-              <button type="button" className="rt-tab__x" aria-label="Close terminal"
+              {t.opened_by && t.opened_by !== me && (
+                <span className="rt-tab__watch" title={`Opened by ${t.opened_by}: you are watching it live`}>
+                  <i className="bi bi-eye" aria-hidden="true" />{t.opened_by}
+                </span>
+              )}
+              <button type="button" className="rt-tab__x"
+                aria-label={t.opened_by && t.opened_by !== me ? 'Stop watching' : 'Close terminal'}
+                title={t.opened_by && t.opened_by !== me ? 'Stop watching (the session keeps running for its owner)' : 'Close terminal'}
                 onClick={(e) => { e.stopPropagation(); void closeTab(t.session_id) }}>×</button>
             </div>
           ))}
@@ -118,12 +169,12 @@ export function RemoteTerminal() {
       {tabs.length === 0 && !picker && (
         <div className="rt-empty">
           <i className="bi bi-terminal" />
-          <div>No terminal open. Choose <b>New terminal</b> and pick a store PC.</div>
+          <div>No terminal running. Any session opened on a PC (here, on Remote Terminal or by another admin) appears here live. Choose <b>New terminal</b> to start one.</div>
           <div className="dc-muted">Sessions run PowerShell as the PC&apos;s SYSTEM account. Every command and every line of output is recorded with your user name.</div>
         </div>
       )}
 
-      <div className={layout === 'grid' ? 'rt-grid' : ''}>
+      <div className={`rt-panes${layout === 'grid' ? ' rt-grid' : ''}`}>
         {shown.map((t) => <TerminalPane key={t.session_id} session={t} onStatus={updateTab} />)}
       </div>
     </div>

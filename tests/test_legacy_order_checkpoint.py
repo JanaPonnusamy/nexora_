@@ -160,7 +160,7 @@ def test_per_run_compare_overrides_the_store_setting(monkeypatch, per_run, expec
     monkeypatch.setattr(service, "_new_job", lambda kind, name, steps: "job-1")
 
     class _Thread:
-        def __init__(self, target, args, daemon):
+        def __init__(self, target, args, daemon, kwargs=None):
             started.append(args)
 
         def start(self):

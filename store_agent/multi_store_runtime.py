@@ -31,6 +31,7 @@ from store_agent.services.heartbeat_service import HeartbeatService
 from store_agent.services.sync_runtime_orchestrator import SyncRuntimeOrchestrator
 from store_agent.services.sqlite_cache_service import SqliteCacheService
 from store_agent.services.maintenance_service import start_cache_maintenance_thread
+from store_agent.services.task_wake import wait_for_task
 
 HEARTBEAT_SECONDS = 30
 SYNC_POLL_SECONDS = 60
@@ -207,6 +208,9 @@ def run_multi_store():
     start_cache_maintenance_thread(SqliteCacheService().db_path, log=_log)
 
     last_store_refresh = time.time()
+    # Stores HO reported a PENDING task for while we waited: run just those
+    # first, so a "Sync now" doesn't queue behind every idle store's stagger.
+    woken = []
     while True:
         # Keep HO routes fresh so a moved HO is followed automatically.
         config.refresh_routes_from_ho()
@@ -217,7 +221,10 @@ def run_multi_store():
                 last_store_refresh = time.time()
 
         ho_url = config.active_ho_url()
-        for rc in registry.all():
+        stores = registry.all()
+        if woken:
+            stores = [rc for rc in stores if rc.get("store_id") in woken]
+        for rc in stores:
             cache = SqliteCacheService(store_id=rc["store_id"])
             if _license_locked(cache):
                 _log(f"[SYNC] store {rc['store_id']} skipped: license "
@@ -228,6 +235,13 @@ def run_multi_store():
                 _log("[SYNC] " + result)
             if result.endswith(": ERROR"):
                 config.mark_ho_failure()
-            time.sleep(INTER_STORE_STAGGER_SECONDS)
+            if len(stores) > 1:
+                time.sleep(INTER_STORE_STAGGER_SECONDS)
 
-        time.sleep(SYNC_POLL_SECONDS)
+        # Sleep until the next full cycle, but wake as soon as HO queues a
+        # task for any assigned store (dashboard "Sync now", scheduler).
+        woken = wait_for_task(
+            config.active_ho_url,
+            lambda: [rc["store_id"] for rc in registry.all() if rc.get("is_active")],
+            SYNC_POLL_SECONDS,
+        )

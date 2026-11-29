@@ -10,8 +10,8 @@
   /* Sidebar-scoped color tokens for the redesign. Fixed values, independent
      of the light/dark theme toggle — the sidebar itself keeps its deep navy
      base (var(--ntm-panel)) in both themes, per the restyle brief. */
-  --ntm-nav-active-bg: linear-gradient(135deg, #1f4068 0%, #16324d 100%);
-  --ntm-nav-active-indicator: #2fe0d4;
+  --ntm-nav-active-bg: linear-gradient(135deg, rgba(var(--ntm-accent-rgb, 37, 99, 235), 0.34) 0%, rgba(var(--ntm-accent-rgb, 37, 99, 235), 0.16) 100%);
+  --ntm-nav-active-indicator: var(--ntm-accent-2, #2fe0d4);
   --ntm-nav-hover-bg: rgba(255, 255, 255, 0.05);
   --ntm-nav-text: #e8eff8;
   --ntm-nav-group-text: #ffffff;
@@ -21,7 +21,9 @@
 
   width: 272px;
   flex-shrink: 0;
-  background: linear-gradient(180deg, #0f2238 0%, #0b1a2c 100%);
+  /* Flat app background, same tone as the main working area (it used to
+     darken toward the bottom, which split the window into two tones). */
+  background: var(--ntm-bg, #101d32);
   border-right: 1px solid rgba(255, 255, 255, 0.06);
   box-shadow: 1px 0 0 rgba(0, 0, 0, 0.2);
   display: flex;
@@ -36,35 +38,21 @@
   padding: 16px 10px 12px;
 }
 
-/* Arctic Glass / Aurora Light: the sidebar used to inherit a translucent
-   light panel while its labels stayed pale, so text washed out. Solid
-   surface, navy type, blue active item. */
-:root[data-theme='arctic-glass'] .ntm-sidebar {
-  background: #ffffff;
+/* Light themes (any, including custom): the sidebar used to inherit a
+   translucent light panel while its labels stayed pale, so text washed out.
+   Solid surface, theme ink, accent active item. */
+:root[data-bs-theme='light'] .ntm-sidebar {
+  background: var(--nx-surface, #ffffff);
   backdrop-filter: none;
-  border-right: 1px solid #8fa6c2;
-  --ntm-nav-text: #0b1730;
-  --ntm-nav-group-text: #0b1730;
-  --ntm-nav-submenu-text: #4c6185;
-  --ntm-nav-section-label: #3e5573;
-  --ntm-nav-active-bg: #dbe7fb;
-  --ntm-nav-active-indicator: #2563eb;
-  --ntm-nav-hover-bg: #eef4fc;
-  --ntm-nav-rail: rgba(27, 51, 84, 0.14);
-}
-
-:root[data-theme='aurora-light'] .ntm-sidebar {
-  background: #ffffff;
-  backdrop-filter: none;
-  border-right: 1px solid #a8b0d8;
-  --ntm-nav-text: #1a1744;
-  --ntm-nav-group-text: #1a1744;
-  --ntm-nav-submenu-text: #5b6490;
-  --ntm-nav-section-label: #4a5578;
-  --ntm-nav-active-bg: #e7e8fb;
-  --ntm-nav-active-indicator: #4f46e5;
-  --ntm-nav-hover-bg: #f3f4ff;
-  --ntm-nav-rail: rgba(42, 51, 88, 0.16);
+  border-right: 1px solid var(--ntm-border, #8fa6c2);
+  --ntm-nav-text: var(--nx-text, #0b1730);
+  --ntm-nav-group-text: var(--nx-text, #0b1730);
+  --ntm-nav-submenu-text: var(--nx-text-soft, #4c6185);
+  --ntm-nav-section-label: var(--nx-text-muted, #3e5573);
+  --ntm-nav-active-bg: var(--nx-accent-sunk, #dbe7fb);
+  --ntm-nav-active-indicator: var(--nx-accent, #2563eb);
+  --ntm-nav-hover-bg: var(--nx-surface-hover, #eef4fc);
+  --ntm-nav-rail: rgba(var(--nx-text-rgb, 27, 51, 84), 0.14);
 }
 
 .ntm-sidebar__brand {
@@ -1573,3 +1561,113 @@
 .ntm-state__guide-title { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ntm-text-muted); }
 .ntm-state__guide a { color: var(--nx-accent-ink, var(--ntm-accent-2)); font-weight: 600; }
 .ntm-web-host .sx-tabs { flex-wrap: wrap; }
+
+/* Page title with its sidebar icon (PageTitleIcon). The tile is clearly
+   larger than the 22px sidebar icons so the page reads as the "hero" of that
+   menu item: a glass tile with a soft multicolor glow behind the 3D icon. */
+.ntm-page__title--with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+.ntm-title-icon {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background:
+    radial-gradient(120% 120% at 20% 10%, rgba(255, 255, 255, 0.16), transparent 55%),
+    linear-gradient(145deg, rgba(99, 102, 241, 0.22), rgba(236, 72, 153, 0.12) 55%, rgba(20, 184, 166, 0.16));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 8px 22px -10px rgba(99, 102, 241, 0.65),
+    0 2px 6px rgba(4, 12, 24, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.ntm-title-icon::after {
+  /* colour bloom under the icon */
+  content: '';
+  position: absolute;
+  inset: 18% 18% -6% 18%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(168, 85, 247, 0.35), transparent);
+  filter: blur(6px);
+  z-index: 0;
+}
+.ntm-title-icon .ntm-icon3d {
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 4px 8px rgba(4, 12, 24, 0.45)) saturate(1.1);
+  transition: transform 0.2s ease;
+}
+.ntm-page__header:hover .ntm-title-icon .ntm-icon3d { transform: translateY(-1px) scale(1.04); }
+[data-bs-theme='light'] .ntm-title-icon {
+  background:
+    radial-gradient(120% 120% at 20% 10%, rgba(255, 255, 255, 0.9), transparent 55%),
+    linear-gradient(145deg, rgba(99, 102, 241, 0.14), rgba(236, 72, 153, 0.08) 55%, rgba(20, 184, 166, 0.12));
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+/* ==== Sidebar tiers (2026-11-29) ===========================================
+   Main menu: 26px 3D icon, bold title-case label, a card when open.
+   Sub menu:  crisp 16px line icon in the group's accent on a soft tinted
+              chip, lighter text, indented under an accent rail.
+   One group open at a time; all collapsed on load (Sidebar.jsx). */
+.ntm-sidebar__group { --ntm-group-accent: #60a5fa; border-radius: 12px; transition: background 160ms ease; }
+.ntm-sidebar__group + .ntm-sidebar__group { margin-top: 2px; }
+.ntm-sidebar__group.is-open {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ntm-group-accent) 9%, transparent), transparent 85%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ntm-group-accent) 16%, transparent);
+  padding-bottom: 4px;
+}
+.ntm-sidebar__group-toggle {
+  gap: 11px;
+  padding: 8px 8px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ntm-nav-text);
+}
+.ntm-sidebar__group.is-open > .ntm-sidebar__group-row .ntm-sidebar__group-toggle { color: color-mix(in srgb, var(--ntm-group-accent) 55%, #ffffff); }
+.ntm-sidebar__group-toggle .ntm-icon3d { filter: drop-shadow(0 3px 5px rgba(4, 12, 24, 0.45)); }
+
+.ntm-sidebar__list {
+  margin: 0 0 2px 20px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid color-mix(in srgb, var(--ntm-group-accent) 35%, transparent);
+}
+.ntm-sidebar__link { gap: 10px; padding: 5px 8px; font-size: 12.5px; }
+.ntm-sidebar__sub-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--ntm-group-accent);
+  background: color-mix(in srgb, var(--ntm-group-accent) 14%, transparent);
+  transition: background 120ms ease, color 120ms ease;
+}
+.ntm-sidebar__link:hover .ntm-sidebar__sub-icon { background: color-mix(in srgb, var(--ntm-group-accent) 24%, transparent); }
+.ntm-sidebar__link.is-active .ntm-sidebar__sub-icon {
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--ntm-group-accent), color-mix(in srgb, var(--ntm-group-accent) 60%, #6366f1));
+  box-shadow: 0 3px 8px -2px color-mix(in srgb, var(--ntm-group-accent) 70%, transparent);
+}
+.ntm-sidebar__link.is-active::before { left: -12px; background: var(--ntm-group-accent); box-shadow: 0 0 6px var(--ntm-group-accent); }
+
+/* Collapsed rail keeps its compact column. */
+.ntm-sidebar.is-collapsed .ntm-sidebar__group.is-open { background: none; box-shadow: none; }
+.ntm-sidebar.is-collapsed .ntm-sidebar__list { margin-left: 0; padding-left: 0; border-left: none; }
+.ntm-sidebar.is-collapsed .ntm-sidebar__sub-icon { width: 30px; height: 30px; }
+
+/* Light themes: deeper accent text on light chips. */
+[data-bs-theme='light'] .ntm-sidebar__sub-icon { color: color-mix(in srgb, var(--ntm-group-accent) 75%, #0f172a); }

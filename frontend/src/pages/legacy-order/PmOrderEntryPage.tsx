@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { legacyOrderService } from '../../services/legacyOrderService'
 import { ApiError } from '../../services/apiClient'
@@ -60,7 +60,7 @@ function RecentVerificationGrids({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const storeRef = useRef(store)
-  storeRef.current = store
+  useLayoutEffect(() => { storeRef.current = store }, [store])
 
   // Clear the grids the instant the store changes, instead of leaving the
   // previous store's rows (and its "will be used" top row) on screen until
@@ -255,7 +255,7 @@ export default function PmOrderEntryPage() {
   // runs, and a loop that finds the store changed under it stops writing to
   // this screen (its server-side job still finishes on its own).
   const storeRef = useRef(store)
-  storeRef.current = store
+  useLayoutEffect(() => { storeRef.current = store }, [store])
 
   // Re-run on mount, and again any time the real Stores.LastSyncTime may have
   // changed (after a sync finishes) -- the label always reflects the DB, not
@@ -305,7 +305,6 @@ export default function PmOrderEntryPage() {
       const jobId = started.job_id
       if (!jobId) throw new Error('Sync did not return a job id.')
       const deadline = Date.now() + 10 * 60 * 1000
-      // eslint-disable-next-line no-constant-condition
       while (true) {
         await new Promise((r) => setTimeout(r, 2000))
         if (stale()) return

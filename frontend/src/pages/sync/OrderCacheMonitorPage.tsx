@@ -7,7 +7,7 @@ export default function OrderCacheMonitorPage() {
   return (
     <WorkspaceShell
       fullWidth
-      className="sx sx--compact sx-shell"
+      className="sx sx--compact sx-shell sx-shell--wide"
       header={
         <PageHeader
           title="Order Cache Monitor"

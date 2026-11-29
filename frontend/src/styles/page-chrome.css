@@ -185,3 +185,24 @@
   .nav-flyout__icon::before,
   .nx-page-icon .bi::before { -webkit-text-fill-color: currentColor; background: none; }
 }
+
+/* Console parameter row: checkbox option inline with its label, aligned to
+   the bottom of the labelled inputs and the same height as them. */
+.legacy-order .lo-row > label.pm-console__opt {
+  flex-direction: row;
+  align-items: center;
+  align-self: flex-end;
+  gap: 8px;
+  height: var(--nx-ctl-h);
+  padding: 0 12px;
+  border: 1px solid var(--nx-rule, #e5e7eb);
+  border-radius: var(--nx-ctl-radius);
+  background: var(--nx-surface, #fff);
+}
+.legacy-order .lo-row > label.pm-console__opt > span { margin: 0; text-transform: none; letter-spacing: 0; font-size: 12.5px; }
+.legacy-order .lo-row > label.pm-console__opt > input { width: auto; height: auto; margin: 0; }
+.legacy-order .lo-row > label.pm-console__opt:has(input:checked) {
+  border-color: var(--nx-accent, #4c6ef5);
+  background: color-mix(in srgb, var(--nx-accent, #4c6ef5) 10%, transparent);
+}
+.legacy-order .lo-row { flex-wrap: nowrap; align-items: flex-end; }

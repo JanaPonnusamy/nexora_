@@ -109,6 +109,15 @@ export const NAV_GROUPS = [
     label: 'Procurement & Suppliers',
     icon: 'procurement',
     items: [
+      // First under Procurement (owner 2026-11-29): the group header opens it.
+      {
+        id: 'procurement-workspace',
+        label: 'Procurement Workspace',
+        path: '/procurement',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'workspace',
+        description: 'Read-only procurement cycle list.',
+      },
       {
         id: 'supplier-stock',
         label: 'Supplier Stock',
@@ -132,14 +141,6 @@ export const NAV_GROUPS = [
         status: MODULE_STATUS.IN_PROGRESS,
         icon: 'rate',
         description: 'Supplier purchase-value list. Quote runs stay off this screen.',
-      },
-      {
-        id: 'procurement-workspace',
-        label: 'Procurement Workspace',
-        path: '/procurement',
-        status: MODULE_STATUS.IN_PROGRESS,
-        icon: 'workspace',
-        description: 'Read-only procurement cycle list.',
       },
       {
         id: 'order-entry',

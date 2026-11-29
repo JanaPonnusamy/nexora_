@@ -61,6 +61,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const isForm = typeof FormData !== 'undefined' && init.body instanceof FormData
   const headers: Record<string, string> = {
     ...(isForm ? {} : { 'Content-Type': 'application/json' }),
+    // HO tags jobs with the client that started them (MediQ sends 'mediq').
+    'X-Nexora-Client': 'web',
     ...(init.headers as Record<string, string> | undefined),
   }
   if (token) {

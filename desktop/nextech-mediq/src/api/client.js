@@ -100,6 +100,9 @@ export async function apiRequest(path, options = {}) {
         signal: controller.signal,
         headers: {
           Accept: 'application/json',
+          // Lets HO tag jobs (e.g. an Order Process) started from MediQ, so the
+          // web console can show "from MediQ" on a run it did not start.
+          'X-Nexora-Client': 'mediq',
           ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
           ...auth.headers,
           ...(options.headers || {}),

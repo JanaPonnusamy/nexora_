@@ -25,7 +25,9 @@ def test_agent_source_triggers_live_sync_when_stale(monkeypatch):
     order_process._sync_agent_source_stock(source_store)
 
     assert asked == [("SID-SHP", "SHP")]
-    assert synced_tables == ["Products", "PurchaseTrans", "Batches"]
+    # PurchaseTrans is deliberately not waited on (owner ruling 2026-11-16,
+    # see order_process._WAREHOUSE_STOCK_SYNC_PLAN): only the stock figure.
+    assert synced_tables == ["Products", "Batches"]
 
 
 def test_agent_source_skipped_when_recently_synced(monkeypatch):

@@ -415,6 +415,81 @@ def enquiry_supplier_stock(tenant_id, terms, limit=60):
     )
 
 
+def enquiry_supplier_stock_exact(tenant_id, product_name, limit=200):
+    """Customer Enquiry: live SupplierStock rows for EXACTLY this product.
+
+    A row matches when it is mapped (StoreProductCode) to this product's own
+    code in that store -- the product is looked up by its exact name in
+    sync.Products, which gives each store's code -- or, for rows nobody has
+    mapped yet, when the supplier's product name is the same name (case and
+    spacing ignored). "DEXOLAC 2 ..." no longer matches "DEXOLAC 1 ...".
+    match = 'mapped' | 'name'. In-stock rows first, then cheapest PTR."""
+    name = str(product_name or "").strip().upper()
+    if not name:
+        return []
+    squashed = re.sub(r"\s+", "", name)
+    db = _ordernmc()
+    # Step 1 (indexed: IX_Products_TenantProductName): this product's code in
+    # each store. Done up front -- as a CTE inside the main query SQL Server
+    # re-ran it for every SupplierStock row (minutes).
+    codes = _fetch(
+        "SELECT DISTINCT st.store_code, CAST(p.ProductCode AS VARCHAR(50)) AS code "
+        "FROM sync.Products p JOIN dbo.stores st ON st.store_id = p.store_id "
+        "WHERE p.tenant_id = ? AND p.ProductName IN (?, ?)",
+        (tenant_id, str(product_name).strip(), name),
+    )
+    pairs = [(str(c["store_code"]), str(c["code"]).strip()) for c in codes if c.get("store_code") and c.get("code")][:60]
+    values = ", ".join(["(?, ?)"] * len(pairs)) or "(NULL, NULL)"
+    pair_params = [v for pair in pairs for v in pair]
+    return _fetch(
+        f"""
+        WITH prod (store_code, code) AS (
+            SELECT CAST(v.store_code AS VARCHAR(20)) COLLATE DATABASE_DEFAULT, CAST(v.code AS VARCHAR(50)) COLLATE DATABASE_DEFAULT
+            FROM (VALUES {values}) v (store_code, code)
+        )
+        SELECT TOP {int(limit)}
+            CAST(st.store_id AS VARCHAR(36)) AS store_id,
+            st.store_code,
+            st.store_name,
+            s.suppliercode COLLATE DATABASE_DEFAULT AS supplier_code,
+            ISNULL(os.Suppliername, '') AS supplier_name,
+            s.supplierproductcode COLLATE DATABASE_DEFAULT AS supplier_product_code,
+            s.supplierproductname COLLATE DATABASE_DEFAULT AS supplier_product_name,
+            s.packing COLLATE DATABASE_DEFAULT AS packing,
+            s.stock,
+            s.ptr,
+            s.mrp,
+            s.free,
+            s.sch AS scheme,
+            CAST(s.StoreProductCode AS VARCHAR(50)) AS product_code,
+            s.transactiondate AS imported_at,
+            CASE WHEN EXISTS (
+                SELECT 1 FROM prod
+                WHERE prod.store_code = s.storename COLLATE DATABASE_DEFAULT
+                  AND prod.code = LTRIM(RTRIM(s.StoreProductCode)) COLLATE DATABASE_DEFAULT
+            ) THEN 'mapped' ELSE 'name' END AS match
+        FROM {db}.dbo.SupplierStock s
+        JOIN dbo.stores st
+          ON st.store_code = s.storename COLLATE DATABASE_DEFAULT
+         AND st.tenant_id = ?
+        OUTER APPLY (
+            SELECT TOP 1 RTRIM(o.Suppliername COLLATE DATABASE_DEFAULT) AS Suppliername
+            FROM {db}.dbo.OrderSuppliers o
+            WHERE o.StoreName COLLATE DATABASE_DEFAULT = s.storename COLLATE DATABASE_DEFAULT
+              AND o.suppliercode COLLATE DATABASE_DEFAULT = s.suppliercode COLLATE DATABASE_DEFAULT
+        ) os
+        WHERE EXISTS (
+                SELECT 1 FROM prod
+                WHERE prod.store_code = s.storename COLLATE DATABASE_DEFAULT
+                  AND prod.code = LTRIM(RTRIM(s.StoreProductCode)) COLLATE DATABASE_DEFAULT
+              )
+           OR REPLACE(UPPER(LTRIM(RTRIM(s.supplierproductname COLLATE DATABASE_DEFAULT))), ' ', '') = ?
+        ORDER BY CASE WHEN ISNULL(s.stock, 0) > 0 THEN 0 ELSE 1 END, s.ptr
+        """,
+        (*pair_params, tenant_id, squashed),
+    )
+
+
 def _warehouse_search_clause(search):
     """Shared LIKE predicate + its 3 bound params, reused by both the counts
     and products queries below so their `base` CTEs stay identical."""

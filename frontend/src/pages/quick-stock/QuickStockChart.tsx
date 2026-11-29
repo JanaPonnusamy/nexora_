@@ -101,8 +101,6 @@ export function QuickStockChart({ movement }: { movement: QuickStockMovementRow[
                   const h = (Math.abs(value) / max) * barAreaH
                   const x = groupX + j * (barW + barGap)
                   const top = baseY - h
-                  const cx = x + barW / 2
-                  const labelY = Math.max(barTopLimit - 1, top - 3)
                   return (
                     <g key={s.key}>
                       <rect x={x} y={top} width={Math.max(4, barW)} height={h} rx={3} fill={`url(#qs-bar-${s.key})`}>

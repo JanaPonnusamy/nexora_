@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import type { LiveStore, SyncOverview, SyncOverviewActivity, SyncOverviewStore } from '../../types/sync'
 import { syncService } from '../../services/syncService'
 import { ErrorState } from '../common/ErrorState'
+import { SyncPulse } from './SyncPulse'
 import './sync-dashboard.css'
 
 /* ------------------------------------------------------------------------
@@ -597,10 +598,8 @@ export function SyncDashboard() {
               <table className="sd-table">
                 <thead>
                   <tr>
-                    <th>Store Code</th>
-                    <th>Store Name</th>
-                    {!tenantId && <th>Tenant</th>}
-                    <th>Agent Status</th>
+                    <th>Store</th>
+                    <th>Agent</th>
                     <th>Last Sync</th>
                     <th className="sd-col-progress">Progress</th>
                     <th>Last Bill</th>
@@ -611,7 +610,7 @@ export function SyncDashboard() {
                 </thead>
                 <tbody>
                   {pageRows.length === 0 && (
-                    <tr><td colSpan={tenantId ? 9 : 10} className="sd-empty">No stores match this filter.</td></tr>
+                    <tr><td colSpan={8} className="sd-empty">No stores match this filter.</td></tr>
                   )}
                   {pageRows.map(({ store: s, live, state }) => {
                     const meta = STATE_META[state]
@@ -619,11 +618,13 @@ export function SyncDashboard() {
                     const barTone = live ? 'blue' : state === 'success' ? 'green' : state === 'failed' ? 'red' : 'slate'
                     return (
                       <tr key={s.store_id}>
-                        <td>
+                        <td className="sd-storecell" title={[s.store_code, s.store_name, s.tenant_name].filter(Boolean).join(' · ')}>
                           <span className="sd-code"><span className={`sd-dot sd-bg-${meta.tone}`} />{s.store_code}</span>
+                          <span className="sd-storecell__sub">
+                            {s.store_name}
+                            {!tenantId && s.tenant_name && <span className="sd-storecell__tenant"> · {s.tenant_name}</span>}
+                          </span>
                         </td>
-                        <td className="sd-name" title={s.store_name}>{s.store_name}</td>
-                        {!tenantId && <td className="sd-tenant-cell" title={s.tenant_name ?? ''}>{s.tenant_name ?? '—'}</td>}
                         <td>
                           <span className={`sd-agent ${s.agent_status === 'Online' ? 'is-online' : 'is-offline'}`} title={s.last_heartbeat ? `Last heartbeat ${new Date(s.last_heartbeat).toLocaleString()}` : 'No heartbeat'}>
                             <span className="sd-agent__dot" />{s.agent_status}
@@ -631,12 +632,25 @@ export function SyncDashboard() {
                         </td>
                         <td className="sd-when">{fmtDateTime(s.last_sync)}</td>
                         <td className="sd-col-progress">
-                          <div className="sd-progress" title={live?.current_table ? `${live.current_table} · ${compact.format(live.speed_rows_sec)} rows/s` : undefined}>
-                            <div className="sd-progress__track">
-                              <div className={`sd-progress__bar sd-bg-${barTone}${live ? ' is-live' : ''}`} style={{ width: `${Math.min(100, Math.max(progress ? 2 : 0, progress))}%` }} />
+                          {live ? (
+                            <div className="sd-monitor" title={live.current_table ? `${live.current_table} · ${compact.format(live.speed_rows_sec)} rows/s` : undefined}>
+                              <div className="sd-monitor__screen">
+                                <SyncPulse live={live} />
+                                <div className="sd-monitor__fill" style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
+                              </div>
+                              <div className="sd-monitor__read">
+                                <strong>{Math.round(progress)}%</strong>
+                                <span>{live.speed_rows_sec ? `${compact.format(live.speed_rows_sec)}/s` : 'waiting'}</span>
+                              </div>
                             </div>
-                            <span className="sd-progress__pct">{Math.round(progress)}%</span>
-                          </div>
+                          ) : (
+                            <div className="sd-progress">
+                              <div className="sd-progress__track">
+                                <div className={`sd-progress__bar sd-bg-${barTone}`} style={{ width: `${Math.min(100, Math.max(progress ? 2 : 0, progress))}%` }} />
+                              </div>
+                              <span className="sd-progress__pct">{Math.round(progress)}%</span>
+                            </div>
+                          )}
                           {live?.current_table && <div className="sd-progress__table">{live.current_table}</div>}
                         </td>
                         <td><RefCell no={s.last_bill_no} at={s.last_sale_bill_at} /></td>
@@ -672,32 +686,32 @@ export function SyncDashboard() {
           </Card>
         </div>
 
-        <Card title="Quick Actions" icon="bi-lightning-charge-fill" className="sd-card--quick">
-          <div className="sd-quick">
-            {quick.map((q) => (
-              <button key={q.title} type="button" className={`sd-quick__tile sd-tone-${q.tone}`} onClick={q.onClick} disabled={q.busy}>
-                <span className="sd-quick__icon">
-                  {q.busy ? <span className="spinner-border spinner-border-sm" aria-hidden="true" /> : <i className={`bi ${q.icon}`} aria-hidden="true" />}
-                </span>
-                <span className="sd-quick__text">
-                  <strong>{q.title}</strong>
-                  <span>{q.sub}</span>
-                </span>
-                {!!q.badge && <span className="sd-quick__badge">{q.badge}</span>}
-              </button>
-            ))}
-          </div>
-        </Card>
-      </div>
-
-      {/* ---- bottom metrics ---- */}
-      <div className="sd-metrics">
-        <Metric icon="bi-people-fill" tone="blue" label="Active Tenants" value={summary.tenants_active} foot={<span className="sd-delta sd-delta--flat">of {summary.tenants_total} tenants</span>} />
-        <Metric icon="bi-shop-window" tone="green" label="Active Stores" value={summary.stores_active} foot={<span className="sd-delta sd-delta--flat">{summary.stores_inactive} inactive</span>} />
-        <Metric icon="bi-wifi" tone="violet" label="Stores Online" value={summary.stores_online} foot={<span className="sd-delta sd-delta--flat">{summary.stores_offline} offline</span>} />
-        <Metric icon="bi-patch-check-fill" tone="teal" label="Sync Success Rate" value={today.success_rate == null ? '—' : `${today.success_rate}%`} foot={<Delta now={today.success_rate} prev={yesterday.success_rate} unit="%" />} />
-        <Metric icon="bi-stopwatch-fill" tone="amber" label="Avg Sync Duration" value={fmtDuration(today.avg_duration_seconds)} foot={<Delta now={today.avg_duration_seconds} prev={yesterday.avg_duration_seconds} lowerIsBetter unit="s" />} />
-        <Metric icon="bi-database-fill-up" tone="pink" label="Rows Synced Today" value={compact.format(today.rows_synced)} foot={<Delta now={today.rows_synced} prev={yesterday.rows_synced} />} />
+        <div className="sd-side">
+          <Card title="Quick Actions" icon="bi-lightning-charge-fill" className="sd-card--quick">
+            <div className="sd-quick">
+              {quick.map((q) => (
+                <button key={q.title} type="button" className={`sd-quick__tile sd-tone-${q.tone}`} onClick={q.onClick} disabled={q.busy} title={q.sub}>
+                  <span className="sd-quick__icon">
+                    {q.busy ? <span className="spinner-border spinner-border-sm" aria-hidden="true" /> : <i className={`bi ${q.icon}`} aria-hidden="true" />}
+                  </span>
+                  <span className="sd-quick__text">
+                    <strong>{q.title}</strong>
+                    <span>{q.sub}</span>
+                  </span>
+                  {!!q.badge && <span className="sd-quick__badge">{q.badge}</span>}
+                </button>
+              ))}
+            </div>
+          </Card>
+  
+          <Card title="Today's Performance" icon="bi-speedometer2" className="sd-card--perf">
+            <div className="sd-metrics">
+              <Metric icon="bi-patch-check-fill" tone="teal" label="Success Rate" value={today.success_rate == null ? '—' : `${today.success_rate}%`} foot={<Delta now={today.success_rate} prev={yesterday.success_rate} unit="%" />} />
+              <Metric icon="bi-stopwatch-fill" tone="amber" label="Avg Duration" value={fmtDuration(today.avg_duration_seconds)} foot={<Delta now={today.avg_duration_seconds} prev={yesterday.avg_duration_seconds} lowerIsBetter unit="s" />} />
+              <Metric icon="bi-database-fill-up" tone="pink" label="Rows Synced" value={compact.format(today.rows_synced)} foot={<Delta now={today.rows_synced} prev={yesterday.rows_synced} />} />
+            </div>
+          </Card>
+        </div>
       </div>
     </div>
   )

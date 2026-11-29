@@ -91,6 +91,11 @@ def enquiry_supplier_stock(tenant_id, terms, limit=60):
 
 
 @_tenant_scoped
+def enquiry_supplier_stock_exact(tenant_id, product_name, limit=200):
+    return repository.enquiry_supplier_stock_exact(tenant_id, product_name, limit)
+
+
+@_tenant_scoped
 def warehouse_stock_counts(tenant_id, store_id):
     return repository.warehouse_stock_counts(tenant_id, store_id)
 

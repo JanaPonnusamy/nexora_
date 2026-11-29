@@ -123,3 +123,10 @@
 @media print {
   .nx-kpi, .nx-chartcard { box-shadow: none; break-inside: avoid; }
 }
+
+/* ---- Bars --------------------------------------------------------------- */
+.nx-bar { transition: opacity .15s ease, filter .15s ease; }
+.nx-bar:hover { filter: brightness(1.08) saturate(1.1); }
+.nx-bar-dim .nx-bar { opacity: .45; }
+.nx-bar-band { fill: color-mix(in srgb, var(--cc-accent, #4c6ef5) 8%, transparent); }
+.nx-baseline { stroke: var(--nx-rule-strong, #cbd5e1); }

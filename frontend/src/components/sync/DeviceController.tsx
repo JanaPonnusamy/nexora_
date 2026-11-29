@@ -1,10 +1,11 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { deviceControllerService as dc } from '../../services/deviceControllerService'
 import type {
-  DcAppKey, DcAppStatus, DcCommand, DcDevice, DcDeviceDetail, DcPackage,
+  DcAppKey, DcAppStatus, DcCommand, DcDevice, DcDeviceDetail, DcPackage, DcTerminalSession,
 } from '../../types/deviceController'
+import { AgentActivity } from './AgentActivity'
+import { RemoteTerminal } from './RemoteTerminal'
 import { EmptyState } from '../common/EmptyState'
 import { ErrorState } from '../common/ErrorState'
 import { TableSkeleton } from '../common/TableSkeleton'
@@ -61,8 +62,9 @@ function appNeedsAttention(app: DcAppStatus) {
   return app.installed && app.desired_state === 'RUNNING' && app.status !== 'running' && app.app_key !== 'stock_client'
 }
 
+type DockTab = 'terminal' | 'activity'
+
 export function DeviceController() {
-  const navigate = useNavigate()
   const devicesQuery = useAsyncData(() => dc.devices())
   const packagesQuery = useAsyncData(() => dc.packages())
   const [search, setSearch] = useState('')
@@ -70,6 +72,36 @@ export function DeviceController() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [message, setMessage] = useState<{ tone: Tone; text: string } | null>(null)
   const [showEnroll, setShowEnroll] = useState(false)
+
+  // Live dock: terminals (every session on HO, whoever opened it) + agent activity.
+  const [dockOpen, setDockOpen] = useState(false)
+  const [dockTab, setDockTab] = useState<DockTab>('terminal')
+  const [openRequest, setOpenRequest] = useState<{ deviceId: string; nonce: number } | null>(null)
+  const [liveSessions, setLiveSessions] = useState<DcTerminalSession[]>([])
+  const [inFlight, setInFlight] = useState(0)
+  const seenSessions = useRef<Set<string> | null>(null)
+  const requestSeq = useRef(0)
+
+  const openTerminalFor = (deviceId: string) => {
+    requestSeq.current += 1
+    setOpenRequest({ deviceId, nonce: requestSeq.current })
+    setDockTab('terminal')
+    setDockOpen(true)
+  }
+
+  // A terminal that starts anywhere (another admin, Remote Terminal page, another
+  // machine) pops the dock open on the Terminal tab so its output is seen live.
+  const onLiveSessions = useCallback((sessions: DcTerminalSession[]) => {
+    setLiveSessions(sessions)
+    const ids = new Set(sessions.map((x) => x.session_id))
+    const seen = seenSessions.current
+    seenSessions.current = ids
+    if (seen === null) {
+      if (ids.size) { setDockOpen(true); setDockTab('terminal') }
+      return
+    }
+    if ([...ids].some((id) => !seen.has(id))) { setDockOpen(true); setDockTab('terminal') }
+  }, [])
 
   const reloadDevices = devicesQuery.reload
   useEffect(() => {
@@ -103,12 +135,12 @@ export function DeviceController() {
   }
 
   return (
-    <div className="dc">
+    <div className={`dc${dockOpen ? ' dc--dock-open' : ''}`}>
       <div className="dc-stats">
         <SxStat icon="bi-pc-display" tone="indigo" value={devices.length} label="Controlled PCs" />
         <SxStat icon="bi-wifi" tone="success" value={online} label="Online" sub={`${devices.length - online} offline`} />
         <SxStat icon="bi-exclamation-triangle" tone={attention ? 'danger' : 'muted'} value={attention} label="Apps down" sub="desired running, not running" />
-        <SxStat icon="bi-hourglass-split" tone={pending ? 'warning' : 'muted'} value={pending} label="Commands in flight" />
+        <SxStat icon="bi-hourglass-split" tone={pending ? 'warning' : 'muted'} value={pending} label="Commands in flight" sub={liveSessions.length ? `${liveSessions.length} terminal${liveSessions.length === 1 ? '' : 's'} live` : 'no terminal running'} />
       </div>
 
       {packagesQuery.data && !packagesQuery.data.has_command_key && (
@@ -124,7 +156,7 @@ export function DeviceController() {
         </div>
       )}
 
-      <SxCard>
+      <SxCard className="dc-devices">
         <SxCardHead
           title="Devices"
           icon="bi-hdd-network"
@@ -132,7 +164,7 @@ export function DeviceController() {
           action={(
             <div className="d-flex gap-2 align-items-center flex-wrap">
               <SxSearch value={search} onChange={setSearch} placeholder="Host, IP or store…" />
-              <SxButton sm icon="bi-terminal" onClick={() => navigate('/sync/terminal')}>Terminal</SxButton>
+              <SxButton sm icon="bi-terminal" onClick={() => { setDockTab('terminal'); setDockOpen(true) }}>Terminal</SxButton>
               <SxButton sm icon="bi-key" onClick={() => setShowEnroll((v) => !v)}>Enroll a PC</SxButton>
               <SxButton sm icon="bi-arrow-clockwise" onClick={() => { void devicesQuery.reload(); void packagesQuery.reload() }}>Refresh</SxButton>
             </div>
@@ -176,7 +208,7 @@ export function DeviceController() {
                     selected={selected.has(d.device_id)}
                     onToggleSelect={() => toggle(d.device_id)}
                     onToggleOpen={() => setOpenId(openId === d.device_id ? null : d.device_id)}
-                    onTerminal={() => navigate(`/sync/terminal?device=${d.device_id}`)}
+                    onTerminal={() => openTerminalFor(d.device_id)}
                     packages={packages}
                     onChanged={() => void devicesQuery.reload()}
                   />
@@ -186,6 +218,43 @@ export function DeviceController() {
           )}
         </SxCardBody>
       </SxCard>
+
+      <section className={`dc-dock${dockOpen ? ' is-open' : ''}`} aria-label="Live terminal and agent activity">
+        <header className="dc-dock__bar">
+          <div className="dc-dock__tabs" role="tablist">
+            <button type="button" role="tab" aria-selected={dockTab === 'terminal'}
+              className={`dc-dock__tab${dockTab === 'terminal' ? ' is-active' : ''}`}
+              onClick={() => { setDockTab('terminal'); setDockOpen(true) }}>
+              <i className="bi bi-terminal" aria-hidden="true" /> Live terminal
+              <span className={`dc-dock__count${liveSessions.length ? ' is-live' : ''}`}>{liveSessions.length}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={dockTab === 'activity'}
+              className={`dc-dock__tab${dockTab === 'activity' ? ' is-active' : ''}`}
+              onClick={() => { setDockTab('activity'); setDockOpen(true) }}>
+              <i className="bi bi-activity" aria-hidden="true" /> Agent activity
+              <span className={`dc-dock__count${inFlight ? ' is-busy' : ''}`}>{inFlight}</span>
+            </button>
+          </div>
+          <span className="dc-dock__hint">
+            {liveSessions.length
+              ? `Live: ${liveSessions.map((x) => `${x.hostname ?? x.device_id.slice(0, 8)} (${x.opened_by ?? '—'})`).join(', ')}`
+              : 'Terminal sessions opened anywhere and agent commands stream here live.'}
+          </span>
+          <button type="button" className="dc-dock__toggle" onClick={() => setDockOpen((v) => !v)}
+            aria-expanded={dockOpen} title={dockOpen ? 'Collapse' : 'Expand'}>
+            <i className={`bi ${dockOpen ? 'bi-chevron-down' : 'bi-chevron-up'}`} aria-hidden="true" />
+          </button>
+        </header>
+        {/* Both stay mounted while collapsed so discovery and polling keep running. */}
+        <div className="dc-dock__body" hidden={!dockOpen}>
+          <div className="dc-dock__pane" hidden={dockTab !== 'terminal'}>
+            <RemoteTerminal embedded openRequest={openRequest} onLiveSessions={onLiveSessions} />
+          </div>
+          <div className="dc-dock__pane dc-dock__pane--scroll" hidden={dockTab !== 'activity'}>
+            <AgentActivity devices={devices} onInFlight={setInFlight} />
+          </div>
+        </div>
+      </section>
     </div>
   )
 }

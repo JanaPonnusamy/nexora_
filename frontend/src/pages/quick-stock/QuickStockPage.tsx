@@ -94,6 +94,10 @@ export default function QuickStockPage() {
     setActiveTargets([])
   }, [debQuery, tenantId])
 
+  // The search effect's auto-select timer must call the LATEST selectProduct
+  // (declared below); it is kept in a ref synced after every render.
+  const selectProductRef = useRef<(sourceStoreId: string, product: QuickStockProduct) => void>(() => {})
+
   useEffect(() => {
     if (!unlocked || !tenantId) return
     if (!debQuery.trim()) {
@@ -119,7 +123,7 @@ export default function QuickStockPage() {
         if (firstHit) {
           autoSelectTimerRef.current = setTimeout(() => {
             if (ticket !== ticketRef.current) return
-            selectProduct(firstHit.storeId, firstHit.product)
+            selectProductRef.current(firstHit.storeId, firstHit.product)
           }, 450)
         }
       })
@@ -131,13 +135,10 @@ export default function QuickStockPage() {
     return () => {
       if (autoSelectTimerRef.current) clearTimeout(autoSelectTimerRef.current)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unlocked, tenantId, debQuery, onlyStock])
 
-  if (!mediqSession && !unlocked) {
-    return <PinGate onUnlocked={() => setUnlocked(true)} />
-  }
-
+  // (The PIN gate is checked just before the JSX below, after every hook, so
+  // hooks always run in the same order.)
   const totalProducts = result.stores.reduce((sum, s) => sum + s.products.length, 0)
   const productsByStore = new Map<string, QuickStockProduct[]>(result.stores.map((s) => [s.store_id, s.products]))
   // Render every known branch frame always; only the rows inside change —
@@ -187,7 +188,7 @@ export default function QuickStockPage() {
     // and renders IMMEDIATELY, using that store's own product_code -- no
     // network round-trip, no waiting on the slower cross-store match below.
     const exact: QuickStockColumnTarget[] = frames
-      .map((f) => {
+      .map((f): QuickStockColumnTarget | null => {
         const own = ownMatchInStore(f.store_id, product.product_name!)
         return own?.product_code
           ? {
@@ -234,6 +235,10 @@ export default function QuickStockPage() {
       .catch(() => { /* leave unresolved stores as "Not stocked here" */ })
   }
 
+  useEffect(() => {
+    selectProductRef.current = selectProduct
+  })
+
   // Double-click on a STORE GRID row opens that SPECIFIC store's batch &
   // expiry data for that product — a dedicated on-demand fetch (not the
   // shared productCore call used by chart/detail, since the double-clicked
@@ -248,6 +253,10 @@ export default function QuickStockPage() {
         setBatchDrawer({ storeLabel, productName: product.product_name, rows: core.batches ?? [] })
       })
       .catch(() => { /* leave the modal unopened on failure */ })
+  }
+
+  if (!mediqSession && !unlocked) {
+    return <PinGate onUnlocked={() => setUnlocked(true)} />
   }
 
   return (

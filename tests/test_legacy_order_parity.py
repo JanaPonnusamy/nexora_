@@ -243,6 +243,10 @@ def _patch_generation(monkeypatch, source_rows):
 
 
 def _source_row():
+    # generate_vpl measures recency against the real clock (params.as_of is not
+    # set), so these dates must be relative to now -- a fixed AS_OF made the
+    # row go stale (and be excluded) once AS_OF was > RECENCY days old.
+    now = datetime.now()
     return {
         "product_id": "P1",
         "product_code": "100",
@@ -253,8 +257,8 @@ def _source_row():
         "legacy_max_line_qty": 20,
         "total_stock": 30,
         "sale_unit": 10,
-        "legacy_last_sale_date": AS_OF,
-        "legacy_last_received_date": AS_OF - timedelta(days=10),
+        "legacy_last_sale_date": now,
+        "legacy_last_received_date": now - timedelta(days=10),
         # Nexora engine inputs that must not drive the default profile.
         "window_sales_qty": 180,
         "max_day_sale_qty": 80,
@@ -262,8 +266,8 @@ def _source_row():
         "max_line_sale_qty": 80,
         "billing_frequency": 5,
         "current_stock": 10,
-        "last_sale_date": AS_OF,
-        "last_received_date": AS_OF - timedelta(days=1),
+        "last_sale_date": now,
+        "last_received_date": now - timedelta(days=1),
     }
 
 

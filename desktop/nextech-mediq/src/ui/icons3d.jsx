@@ -25,7 +25,8 @@ import key from '../assets/ai/icon-key.webp';
 import inbox from '../assets/ai/icon-inbox.webp';
 import identity from '../assets/ai/icon-identity.webp';
 
-// 3D glass icons generated for the nav groups (OpenAI gpt-image-1.5, 2026-11; second batch 2026-11-28).
+// 3D glass icons generated for the nav groups (OpenAI gpt-image-1.5, 2026-11; second batch 2026-11-28;
+// recolored to per-icon multicolor palettes via OpenAI image edits 2026-11-29).
 // Keyed by the same names the line-icon set uses, so callers can pass a
 // nav group's `icon` straight through; anything without a 3D version
 // falls back to the line icon.

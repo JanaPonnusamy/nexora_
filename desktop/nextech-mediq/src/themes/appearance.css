@@ -1,0 +1,297 @@
+/* Screen watermark (Settings > Appearance). The artwork is an alpha mask
+   (OpenAI line art, 2026-11-29) painted with the active theme's two accents,
+   so it matches every built-in and custom theme. It floats over the whole
+   window at low opacity and never takes clicks. */
+.ntm-watermark {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  background: linear-gradient(135deg, var(--ntm-accent) 0%, var(--ntm-accent-2) 50%, var(--ntm-accent) 100%);
+  -webkit-mask-image: var(--ntm-wm-image, none);
+  mask-image: var(--ntm-wm-image, none);
+  -webkit-mask-size: var(--ntm-wm-size, 440px);
+  mask-size: var(--ntm-wm-size, 440px);
+  -webkit-mask-repeat: var(--ntm-wm-repeat, repeat);
+  mask-repeat: var(--ntm-wm-repeat, repeat);
+  -webkit-mask-position: center;
+  mask-position: center;
+  opacity: var(--ntm-wm-opacity, 0.06);
+  transition: opacity 200ms ease;
+}
+:root[data-watermark='none'] .ntm-watermark { display: none; }
+
+:root[data-watermark='pharmacy'] { --ntm-wm-image: url('../assets/ai/watermarks/watermark-pharmacy.webp'); }
+:root[data-watermark='molecular'] { --ntm-wm-image: url('../assets/ai/watermarks/watermark-molecular.webp'); }
+:root[data-watermark='botanical'] { --ntm-wm-image: url('../assets/ai/watermarks/watermark-botanical.webp'); }
+:root[data-watermark='waves'] {
+  --ntm-wm-image: url('../assets/ai/watermarks/watermark-waves.webp');
+  --ntm-wm-size: cover;
+  --ntm-wm-repeat: no-repeat;
+}
+
+:root[data-wm-strength='1'] { --ntm-wm-opacity: 0.05; }
+:root[data-wm-strength='2'] { --ntm-wm-opacity: 0.09; }
+:root[data-wm-strength='3'] { --ntm-wm-opacity: 0.14; }
+:root[data-bs-theme='light'][data-wm-strength='1'] { --ntm-wm-opacity: 0.07; }
+:root[data-bs-theme='light'][data-wm-strength='2'] { --ntm-wm-opacity: 0.11; }
+:root[data-bs-theme='light'][data-wm-strength='3'] { --ntm-wm-opacity: 0.16; }
+
+@media print { .ntm-watermark { display: none; } }
+
+/* ---- Glass backdrop (Settings > Appearance > Background) -------------------
+   Real-photo style glass stills (OpenAI gpt-image-1.5, 2026-11-29) in
+   grayscale. The photo is blended onto the theme background (screen on dark,
+   multiply on light) and lit with the theme's two accents, so one picture
+   suits every built-in and custom theme. It sits at z-index -1 inside the
+   isolated shell: above the shell's own background, under everything else.
+   No backdrop-filter anywhere: the app runs without GPU acceleration
+   (electron/main/index.cjs), where live blur over big grids is slow. */
+.ntm-shell { isolation: isolate; }
+.ntm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  background-color: var(--ntm-bg);
+}
+:root[data-backdrop='none'] .ntm-backdrop { display: none; }
+.ntm-backdrop::before,
+.ntm-backdrop::after { content: ''; position: absolute; inset: 0; }
+.ntm-backdrop::before {
+  background: var(--ntm-bd-image, none) center / cover no-repeat;
+  /* Was 0.6: the bright glass highlights out-shone the text. */
+  opacity: 0.3;
+  mix-blend-mode: screen;
+}
+.ntm-backdrop::after {
+  background:
+    radial-gradient(70% 85% at 92% 6%, rgba(var(--ntm-accent-rgb, 37, 99, 235), 0.24), transparent 62%),
+    radial-gradient(60% 75% at 4% 100%, rgba(var(--ntm-accent-2-rgb, 34, 195, 214), 0.18), transparent 62%);
+  mix-blend-mode: overlay;
+}
+:root[data-bs-theme='light'] .ntm-backdrop::before { opacity: 0.45; mix-blend-mode: multiply; }
+:root[data-bs-theme='light'] .ntm-backdrop::after { opacity: 0.4; mix-blend-mode: multiply; }
+
+/* Matte 3D (default): a grey relief rendered with diffuse light only (no
+   gloss), laid on the theme colour with soft-light so it only shades the
+   theme and never adds glare. Light themes multiply a near-white version. */
+:root[data-backdrop='matte'] .ntm-backdrop::before { opacity: 1; mix-blend-mode: soft-light; }
+:root[data-backdrop='matte'] .ntm-backdrop::after { opacity: 0.55; }
+:root[data-bs-theme='light'][data-backdrop='matte'] .ntm-backdrop::before { opacity: 1; mix-blend-mode: multiply; }
+:root[data-bs-theme='light'][data-backdrop='matte'] .ntm-backdrop::after { opacity: 0.3; }
+
+:root[data-backdrop='matte'] { --ntm-bd-image: url('../assets/ai/backdrops/backdrop-matte-dark.webp'); }
+:root[data-bs-theme='light'][data-backdrop='matte'] { --ntm-bd-image: url('../assets/ai/backdrops/backdrop-matte-light.webp'); }
+:root[data-backdrop='wave'] { --ntm-bd-image: url('../assets/ai/backdrops/backdrop-wave-dark.webp'); }
+:root[data-backdrop='sheets'] { --ntm-bd-image: url('../assets/ai/backdrops/backdrop-sheets-dark.webp'); }
+:root[data-backdrop='orbs'] { --ntm-bd-image: url('../assets/ai/backdrops/backdrop-orbs-dark.webp'); }
+:root[data-bs-theme='light'][data-backdrop='wave'] { --ntm-bd-image: url('../assets/ai/backdrops/backdrop-wave-light.webp'); }
+:root[data-bs-theme='light'][data-backdrop='sheets'] { --ntm-bd-image: url('../assets/ai/backdrops/backdrop-sheets-light.webp'); }
+:root[data-bs-theme='light'][data-backdrop='orbs'] { --ntm-bd-image: url('../assets/ai/backdrops/backdrop-orbs-light.webp'); }
+
+/* Frosted surfaces over the photo: translucent fills (no live blur), so the
+   glass shows through the sidebar, top bar and panel chrome while grids and
+   text keep a near-solid ground. The sidebar and top bar share ONE flat
+   chrome fill (no top-to-bottom darkening) so the window chrome reads as the
+   same tone as the main working area the photo shows through. */
+/* Colours come from the live theme tokens (color-mix), so custom themes and
+   Graphite/Ocean get their own tint, not a fixed navy. (--nx-surface-rgb was
+   never defined, so the old rgba() fallbacks were the same for every theme.) */
+:root:not([data-backdrop='none']) { --ntm-chrome-glass: color-mix(in srgb, var(--nx-surface) 82%, transparent); }
+:root[data-bs-theme='light']:not([data-backdrop='none']) { --ntm-chrome-glass: color-mix(in srgb, var(--nx-surface) 88%, transparent); }
+:root:not([data-backdrop='none']) :is(.ntm-sidebar, .ntm-topbar),
+:root[data-bs-theme='light']:not([data-backdrop='none']) .ntm-sidebar { background: var(--ntm-chrome-glass); }
+:root:not([data-backdrop='none']) :is(.ow-panel, .sg-panel, .pw-detail, .ntm-card, .ntm-glass, .ntm-dash__quick-group) {
+  background-color: color-mix(in srgb, var(--wh-s-surface, var(--nx-surface)) 90%, transparent);
+}
+:root[data-bs-theme='light']:not([data-backdrop='none']) :is(.ow-panel, .sg-panel, .pw-detail, .ntm-card, .ntm-glass, .ntm-dash__quick-group) {
+  background-color: color-mix(in srgb, var(--wh-s-surface, var(--nx-surface)) 92%, transparent);
+}
+
+/* ---- 3D depth (Settings > Appearance > 3D effect, on by default) ----------
+   Panels get a lit top edge, a shaded bottom edge and a two-layer drop
+   shadow; logos, icons and the banner get real drop shadows; buttons get a
+   bevel. Turning it off returns the flat look. */
+:root[data-depth='on'] {
+  --ntm-depth-edge-hi: rgba(255, 255, 255, 0.12);
+  --ntm-depth-edge-lo: rgba(0, 0, 0, 0.35);
+  --ntm-depth-shadow: 0 14px 30px -12px rgba(0, 0, 0, 0.62), 0 3px 8px -2px rgba(0, 0, 0, 0.35);
+  --ntm-depth-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 38%);
+  --ntm-depth-drop: drop-shadow(0 6px 8px rgba(0, 0, 0, 0.45)) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
+}
+:root[data-depth='on'][data-bs-theme='light'] {
+  --ntm-depth-edge-hi: rgba(255, 255, 255, 0.95);
+  --ntm-depth-edge-lo: rgba(var(--nx-text-rgb, 15, 23, 42), 0.1);
+  --ntm-depth-shadow: 0 14px 28px -14px rgba(var(--nx-text-rgb, 15, 23, 42), 0.3), 0 2px 6px -1px rgba(var(--nx-text-rgb, 15, 23, 42), 0.12);
+  --ntm-depth-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.7) 0%, rgba(255, 255, 255, 0) 34%);
+  --ntm-depth-drop: drop-shadow(0 5px 7px rgba(var(--nx-text-rgb, 15, 23, 42), 0.22)) drop-shadow(0 1px 1px rgba(var(--nx-text-rgb, 15, 23, 42), 0.18));
+}
+
+:root[data-depth='on'] :is(.ow-panel, .sg-panel, .pw-detail, .ntm-card, .ntm-glass, .ntm-dash__quick-group, .ntm-font-option, .ntm-wm-option, .pw-whyd, .ntm-theme-maker) {
+  box-shadow: inset 0 1px 0 var(--ntm-depth-edge-hi), inset 0 -1px 0 var(--ntm-depth-edge-lo), var(--ntm-depth-shadow);
+  background-image: var(--ntm-depth-sheen);
+}
+:root[data-depth='on'] .ntm-topbar { box-shadow: inset 0 -1px 0 var(--ntm-depth-edge-lo), 0 8px 22px -14px rgba(0, 0, 0, 0.6); }
+:root[data-depth='on'] .ntm-sidebar { box-shadow: inset -1px 0 0 var(--ntm-depth-edge-hi), 10px 0 26px -18px rgba(0, 0, 0, 0.7); }
+
+/* Banner: a lifted card with a glass rim. */
+:root[data-depth='on'] .ntm-dashboard__banner {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 22px 40px -20px rgba(0, 0, 0, 0.75), 0 4px 10px -4px rgba(0, 0, 0, 0.4);
+}
+
+/* Logos, 3D nav icons and page-title tiles cast real shadows. */
+:root[data-depth='on'] :is(.ntm-icon3d, .ntm-brand__mark, .ntm-brand--mark) { filter: var(--ntm-depth-drop); }
+:root[data-depth='on'] .ntm-title-icon {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -2px 4px rgba(0, 0, 0, 0.25), 0 10px 18px -8px rgba(0, 0, 0, 0.6);
+  transform: translateY(-1px);
+}
+
+/* Buttons: bevel + press. */
+:root[data-depth='on'] :is(.ntm-button, .btn, .ntm-seg button.is-on) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(0, 0, 0, 0.22), 0 2px 5px -1px rgba(0, 0, 0, 0.35);
+}
+:root[data-depth='on'] :is(.ntm-button, .btn):active { transform: translateY(1px); box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.3); }
+
+/* ---- App-wide glass: every page, native and hosted ----------------------
+   Native MediQ pages and hosted web pages all render inside
+   main.ntm-shell__content and paint their panels from a small set of theme
+   surface tokens. Inside the content area those tokens become translucent
+   glass (panels) or light tints (nested wells, hovers), so the theme's 3D
+   backdrop shows through every page without editing each one. Things that
+   must stay readable over other content (menus, dialogs, drawers, popovers,
+   tooltips, sticky headers/columns) switch the same tokens back to the
+   theme's solid colours. The --wh-s-* copies are taken on the content element
+   itself, before its children redefine the tokens. No backdrop-filter: the
+   app runs without GPU acceleration. */
+.ntm-shell__content {
+  --wh-s-bg: var(--ntm-bg);
+  --wh-s-panel: var(--ntm-panel);
+  --wh-s-elevated: var(--ntm-elevated);
+  --wh-s-table: var(--ntm-table-bg);
+  --wh-s-surface: var(--nx-surface);
+  --wh-s-raised: var(--nx-surface-raised);
+  --wh-s-sunk: var(--nx-surface-sunk);
+  --wh-s-hover: var(--nx-surface-hover);
+  --wh-s-body: var(--bs-body-bg);
+  --wh-s-sec: var(--bs-secondary-bg);
+  --wh-s-tert: var(--bs-tertiary-bg);
+  --wh-s-card: var(--bs-card-bg);
+  --wh-s-bstable: var(--bs-table-bg);
+  /* r, g, b copies of the same colours (themeLogic publishes a -rgb triplet
+     beside every theme colour). Electron 22 (Chromium 108) has no
+     color-mix, and vite.config.js can only lower a literal percentage, so
+     the old color-mix glass with a var() percentage was dropped and every
+     panel rendered fully transparent -- the backdrop shone straight through
+     the text. rgba(<triplet>, <alpha>) works everywhere. */
+  --wh-s-bg-rgb: var(--ntm-bg-rgb);
+  --wh-s-panel-rgb: var(--ntm-panel-rgb);
+  --wh-s-elevated-rgb: var(--ntm-elevated-rgb);
+  --wh-s-table-rgb: var(--ntm-table-bg-rgb);
+  --wh-s-surface-rgb: var(--nx-surface-rgb);
+  --wh-s-raised-rgb: var(--nx-surface-raised-rgb);
+  --wh-s-sunk-rgb: var(--nx-surface-sunk-rgb);
+  --wh-s-hover-rgb: var(--nx-surface-hover-rgb);
+  --wh-s-body-rgb: var(--bs-body-bg-rgb);
+  --wh-s-sec-rgb: var(--bs-secondary-bg-rgb);
+  --wh-s-tert-rgb: var(--bs-tertiary-bg-rgb);
+  --wh-s-card-rgb: var(--bs-card-bg-rgb);
+  /* Panels are nearly solid so text always sits on a calm ground. */
+  --wh-panel-a: 0.9;
+  --wh-tint-a: 0.7;
+}
+:root[data-bs-theme='light'] .ntm-shell__content { --wh-panel-a: 0.92; --wh-tint-a: 0.76; }
+/* Dense data grids (Procurement Workspace): nearly solid, so the backdrop
+   never sits behind row text -- only a faint hint shows. */
+.ntm-shell__content .ow-screen { --wh-panel-a: 0.96; --wh-tint-a: 0.88; }
+:root[data-bs-theme='light'] .ntm-shell__content .ow-screen { --wh-panel-a: 0.97; --wh-tint-a: 0.9; }
+
+:root:not([data-backdrop='none']) :is(.ntm-shell__content > *, .ntm-shell__content .ow-screen) {
+  --ntm-bg: transparent;
+  --nx-canvas: transparent;
+  --ntm-panel: rgba(var(--wh-s-elevated-rgb), var(--wh-panel-a));
+  --ntm-elevated: rgba(var(--wh-s-elevated-rgb), var(--wh-panel-a));
+  --ntm-table-bg: rgba(var(--wh-s-table-rgb), var(--wh-panel-a));
+  --nx-surface: rgba(var(--wh-s-surface-rgb), var(--wh-panel-a));
+  --nx-surface-raised: rgba(var(--wh-s-raised-rgb), var(--wh-panel-a));
+  --bs-body-bg: rgba(var(--wh-s-body-rgb), var(--wh-panel-a));
+  --bs-card-bg: rgba(var(--wh-s-card-rgb), var(--wh-panel-a));
+  --nx-surface-sunk: rgba(var(--wh-s-sunk-rgb), var(--wh-tint-a));
+  --nx-surface-hover: rgba(var(--wh-s-hover-rgb), var(--wh-tint-a));
+  --bs-secondary-bg: rgba(var(--wh-s-sec-rgb), var(--wh-tint-a));
+  --bs-tertiary-bg: rgba(var(--wh-s-tert-rgb), var(--wh-tint-a));
+  --bs-table-bg: transparent;
+  /* Tokens the web design system derives once on :root (so they would stay
+     solid): re-derive them from the glass values. */
+  --ds-app-bg: transparent;
+  --ds-surface: var(--nx-surface);
+  --ds-surface-elevated: var(--nx-surface-raised);
+  --ds-surface-muted: var(--nx-surface-sunk);
+  --ds-surface-subtle: var(--nx-surface-hover);
+}
+
+/* Procurement Workspace: the product grid had no panel of its own -- rows sat
+   straight on the photo, so its bright bubbles shone through the text. Grid
+   boxes and side panels take the workspace's near-solid surface (94%), and
+   grid text is a little heavier. */
+:root:not([data-backdrop='none']) .ow-screen :is(.ow-grid, .ow-panel, .sg-panel, .pw-detail) {
+  background-color: var(--nx-surface);
+}
+:root:not([data-backdrop='none']) .ow-screen.ow-weight-normal :is(.ow-grid, .ow-panel, .pw-detail) tbody td { font-weight: 500; }
+:root:not([data-backdrop='none']) .ow-screen .pw-grid tbody td.pw-name-col { font-weight: 600; }
+
+/* Overlays and sticky parts keep solid colours so nothing reads through them. */
+:root:not([data-backdrop='none']) .ntm-shell__content :is(
+  .modal-content, .dropdown-menu, .popover, .tooltip, .offcanvas,
+  [role='dialog'], [role='menu'], [role='listbox'], [role='tooltip'],
+  [class*='drawer'], [class*='popover'], [class*='dropdown'], [class*='modal'],
+  [class*='dialog'], [class*='tooltip'], [class*='palette'],
+  thead, .is-sticky, .is-sticky-left, [class*='sticky']
+) {
+  --ntm-bg: var(--wh-s-bg);
+  --nx-canvas: var(--wh-s-bg);
+  --ntm-panel: var(--wh-s-panel);
+  --ntm-elevated: var(--wh-s-elevated);
+  --ntm-table-bg: var(--wh-s-table);
+  --nx-surface: var(--wh-s-surface);
+  --nx-surface-raised: var(--wh-s-raised);
+  --nx-surface-sunk: var(--wh-s-sunk);
+  --nx-surface-hover: var(--wh-s-hover);
+  --bs-body-bg: var(--wh-s-body);
+  --bs-card-bg: var(--wh-s-card);
+  --bs-secondary-bg: var(--wh-s-sec);
+  --bs-tertiary-bg: var(--wh-s-tert);
+  --bs-table-bg: var(--wh-s-bstable);
+  --ds-app-bg: var(--wh-s-bg);
+  --ds-surface: var(--wh-s-surface);
+  --ds-surface-elevated: var(--wh-s-raised);
+  --ds-surface-muted: var(--wh-s-sunk);
+  --ds-surface-subtle: var(--wh-s-hover);
+  /* data tables compute their header colour on <table>; redo it solid here */
+  --nx-table-header: color-mix(in srgb, var(--wh-s-sunk) 88%, var(--nx-accent-sunk) 12%);
+  /* sync-family pages (.sx) */
+  --sx-surface: var(--wh-s-body);
+  --sx-surface-2: var(--wh-s-sunk);
+  --sx-canvas: var(--wh-s-bg);
+}
+
+/* Sync/stock/procurement pages (.sx) hard-code their own surface hex per
+   light/dark; over a backdrop they follow the theme glass tokens instead. */
+:root:not([data-backdrop='none']) .ntm-shell__content .sx {
+  --sx-surface: var(--bs-body-bg);
+  --sx-surface-2: var(--nx-surface-sunk);
+  --sx-canvas: transparent;
+}
+
+/* Native <select> lists: the popup is drawn by Chromium and cannot show a
+   translucent fill (it fell back to white with pale theme text). Options take
+   the theme's solid surface and ink, everywhere in the app. */
+select option,
+select optgroup {
+  background-color: var(--wh-s-surface, var(--nx-surface, #0f1b2d));
+  color: var(--nx-text, #e6edf7);
+}
+select option:checked { background-color: var(--nx-accent, #2563eb); color: #fff; }
+select option:disabled { color: var(--nx-text-muted, #8a99b0); }

@@ -62,13 +62,16 @@ def test_run_stores_runs_one_at_a_time_with_compare_and_warnings_acknowledged(mo
     jobs = {"job-NMS": {"status": "completed", "result": {"rows": 10, "compare": {"order_id": 7, "affected_rows": 3}}},
             "job-NMC": {"status": "failed", "result": None, "error": "sync failed"}}
     monkeypatch.setattr(service, "start_order_process", start)
+    # Each store runs in its saved mode (commit be545f8b); none saved -> "local".
+    from modules.legacy_order import rulebook_order
+    monkeypatch.setattr(rulebook_order, "get_order_mode", lambda name: None)
     monkeypatch.setattr(evening_order, "_wait_for_job", lambda job_id: jobs[job_id])
     monkeypatch.setattr(evening_order, "_save_summary", lambda summary, finished: saved.append(finished))
 
     summary = evening_order.run_stores(["NMS", "NMC", "NMV"], "schedule")
 
     assert [c[0] for c in calls] == ["NMS", "NMC", "NMV"]
-    assert all(c[1] == {"confirmed_stale_order": True} for c in calls)
+    assert all(c[1] == {"mode": "local", "confirmed_stale_order": True, "trigger": "evening"} for c in calls)
     by_store = {e["store_name"]: e for e in summary["stores"]}
     assert by_store["NMS"]["status"] == "completed" and by_store["NMS"]["compare"]["affected_rows"] == 3
     assert by_store["NMC"]["status"] == "failed" and by_store["NMC"]["error"] == "sync failed"

@@ -2,11 +2,19 @@ import React, { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { BrandLockup } from '../components/BrandLockup.jsx';
 import { Icon } from '../ui/icons.jsx';
-import { Icon3D, has3DIcon } from '../ui/icons3d.jsx';
+import { Icon3D } from '../ui/icons3d.jsx';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { visibleNavGroups } from '../navigation/access.js';
 import { isNavItemEnabled, statusLabel } from '../navigation/navConfig.js';
-import { loadOpenGroups, saveOpenGroups } from './sidebarState.js';
+import { saveOpenGroups } from './sidebarState.js';
+
+// One accent per main-menu group. Sub-menu items use crisp line icons in their
+// group's accent (the busy multicolor 3D art is unreadable at 16-20px), so the
+// app stays multicolor while main and sub menus look clearly different.
+const GROUP_ACCENTS = ['#a78bfa', '#34d399', '#fb923c', '#60a5fa', '#f472b6', '#e879f9', '#fbbf24', '#2dd4bf'];
+function groupAccent(index) {
+  return GROUP_ACCENTS[index % GROUP_ACCENTS.length];
+}
 
 function groupHasActive(group, pathname) {
   return group.items.some((item) => item.path === pathname);
@@ -24,19 +32,15 @@ export function Sidebar({ collapsed, onToggle }) {
     if (link && link.scrollIntoView) link.scrollIntoView({ block: 'nearest' });
   }, [pathname]);
 
-  // Initialize ONCE from persisted storage (falling back to "all open").
-  // Must not be recomputed on route changes — that was the bug: an
-  // earlier version re-derived this via useMemo keyed on [pathname, groups],
-  // which silently discarded the user's manual collapse choices on every
-  // navigation. Now it is only ever mutated by explicit user toggles below.
+  // Every group starts COLLAPSED when the app loads (owner 2026-11-29: show
+  // only the main menu until one is opened). Initialized once -- not
+  // recomputed on route changes, which used to discard the user's toggles.
   const [openGroups, setOpenGroups] = useState(() => {
-    const persisted = loadOpenGroups();
-    if (persisted) return persisted;
-    const open = {};
+    const closed = {};
     groups.forEach((group) => {
-      open[group.id] = true;
+      closed[group.id] = false;
     });
-    return open;
+    return closed;
   });
 
   // Accordion: opening a group closes every other one, so only one sublist
@@ -44,7 +48,7 @@ export function Sidebar({ collapsed, onToggle }) {
   // around while scrolling).
   function toggleGroup(id) {
     setOpenGroups((prev) => {
-      const wasOpen = prev[id] !== false;
+      const wasOpen = prev[id] === true;
       const next = {};
       groups.forEach((group) => {
         next[group.id] = group.id === id ? !wasOpen : false;
@@ -67,16 +71,17 @@ export function Sidebar({ collapsed, onToggle }) {
         <BrandLockup variant={collapsed ? 'mark' : 'lockup'} />
       </div>
       <ul className="ntm-sidebar__groups">
-        {groups.map((group) => {
+        {groups.map((group, groupIndex) => {
+          const accent = groupAccent(groupIndex);
           // In collapsed mode every group is shown as an icon rail so a
           // user can reach ANY item while collapsed, not just the group
           // that happens to contain the active route.
-          const expanded = collapsed ? true : openGroups[group.id] !== false;
+          const expanded = collapsed ? true : openGroups[group.id] === true;
           const single = group.items.length === 1 && group.items[0].label === group.label;
           const hasActive = groupHasActive(group, pathname);
           const firstEnabled = group.items.find((item) => isNavItemEnabled(item));
           return (
-            <li key={group.id} className="ntm-sidebar__group">
+            <li key={group.id} className={`ntm-sidebar__group${expanded && !collapsed ? ' is-open' : ''}`} style={{ '--ntm-group-accent': accent }}>
               {!single ? (
                 <div className={`ntm-sidebar__group-row${collapsed && hasActive ? ' is-active-group' : ''}`}>
                   <button
@@ -99,7 +104,7 @@ export function Sidebar({ collapsed, onToggle }) {
                     }}
                     title={group.label}
                   >
-                    <Icon3D name={group.icon} size={collapsed ? 24 : 22} />
+                    <Icon3D name={group.icon} size={collapsed ? 28 : 26} />
                     {!collapsed ? <span>{group.label}</span> : null}
                   </button>
                   {!collapsed ? (
@@ -130,9 +135,9 @@ export function Sidebar({ collapsed, onToggle }) {
                       : `${group.label} ▸ ${item.label}`;
                     const inner = (
                       <>
-                        {single || has3DIcon(item.icon)
-                          ? <Icon3D name={item.icon || group.icon} size={collapsed ? 24 : 22} />
-                          : <Icon name={item.icon || group.icon} />}
+                        {single
+                          ? <Icon3D name={item.icon || group.icon} size={collapsed ? 28 : 26} />
+                          : <span className="ntm-sidebar__sub-icon"><Icon name={item.icon || group.icon} size={collapsed ? 18 : 16} /></span>}
                         {!collapsed ? <span className="ntm-sidebar__label">{item.label}</span> : null}
                         {!collapsed && !enabled ? (
                           <em className="ntm-sidebar__badge">{statusLabel(item.status)}</em>

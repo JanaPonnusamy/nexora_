@@ -3,7 +3,6 @@ import { useAsyncData } from '../../hooks/useAsyncData'
 import { syncService } from '../../services/syncService'
 import { TableSkeleton } from '../common/TableSkeleton'
 import { ErrorState } from '../common/ErrorState'
-import { ToggleCheck } from '../dashboard/ToggleCheck'
 import type { TableColumn, SyncTable } from '../../types/sync'
 import {
   SxCard, SxCardHead, SxCardBody, SxStat, SxButton,
@@ -26,7 +25,32 @@ function getDataTypeBadge(dtype: string) {
   } else if (d.includes('json') || d.includes('blob') || d.includes('byte')) {
     toneClass = 'sx-dtype--json'
   }
-  return <span className={`sx-dtype ${toneClass}`}>{dtype || 'unknown'}</span>
+  return <span className={`sx-mapping__dtype ${toneClass}`}>{dtype || 'unknown'}</span>
+}
+
+/* Theme-independent mapping toggles: Sync is a switch, PK a key chip, Hash a
+   "#" chip. Each has its own tone so the three columns read apart at a glance. */
+function MapToggle({ kind, checked, busy, label, onClick }: {
+  kind: 'sync' | 'pk' | 'hash'; checked: boolean; busy?: boolean; label: string; onClick: () => void
+}) {
+  const icon = kind === 'pk' ? (checked ? 'bi-key-fill' : 'bi-key') : kind === 'hash' ? 'bi-hash' : ''
+  return (
+    <button
+      type="button"
+      className={`sx-mt sx-mt--${kind}${checked ? ' is-on' : ''}${busy ? ' is-busy' : ''}`}
+      aria-pressed={checked}
+      aria-label={label}
+      title={label}
+      disabled={busy}
+      onClick={onClick}
+    >
+      {kind === 'sync'
+        ? <span className="sx-mt__knob" aria-hidden="true" />
+        : busy
+          ? <span className="spinner-border spinner-border-sm" aria-hidden="true" />
+          : <i className={`bi ${icon}`} aria-hidden="true" />}
+    </button>
+  )
 }
 
 export function ColumnMappingTab() {
@@ -494,21 +518,21 @@ export function ColumnMappingTab() {
               <div className="sx-mapping__tablewrap">
                 <table className="sx-table">
                   <colgroup>
-                    <col style={{ width: '64px' }} />
-                    <col style={{ width: '28%' }} />
-                    <col style={{ width: '28%' }} />
-                    <col style={{ width: '120px' }} />
-                    <col style={{ width: '120px' }} />
-                    <col style={{ width: '64px' }} />
-                    <col style={{ width: '64px' }} />
+                    <col style={{ width: '72px' }} />
+                    <col />
+                    <col style={{ width: '32px' }} />
+                    <col />
+                    <col style={{ width: '130px' }} />
+                    <col style={{ width: '72px' }} />
+                    <col style={{ width: '72px' }} />
                   </colgroup>
                   <thead>
                     <tr>
                       <th className="text-center">Sync</th>
                       <th>Store Column (Source)</th>
+                      <th aria-label="maps to" />
                       <th>HO Column (Target)</th>
-                      <th>Store Type</th>
-                      <th>HO Type</th>
+                      <th>Type</th>
                       <th className="text-center">PK</th>
                       <th className="text-center">Hash</th>
                     </tr>
@@ -522,7 +546,8 @@ export function ColumnMappingTab() {
                           className={`sx-mapping__row${!column.is_selected ? ' sx-mapping__row--unmapped' : ''}`}
                         >
                           <td className="text-center">
-                            <ToggleCheck
+                            <MapToggle
+                              kind="sync"
                               checked={column.is_selected}
                               busy={isSaving}
                               label={`Toggle sync for ${column.column_name}`}
@@ -530,30 +555,30 @@ export function ColumnMappingTab() {
                             />
                           </td>
                           <td>
-                            <div className="d-flex align-items-center gap-2">
-                              <i className={`bi ${column.is_selected ? 'bi-dot text-primary fs-5' : 'bi-dot text-muted fs-5'}`} />
-                              <span
-                                className={`sx-mapping__cellname ${column.is_selected ? 'text-emphasis font-monospace' : 'text-muted font-monospace'}`}
-                                title={column.column_name}
-                              >
+                            <div className="sx-mapping__src">
+                              <span className="sx-mapping__cellname" title={column.column_name}>
                                 {column.column_name}
                               </span>
+                              {column.catalog_is_pk && !column.is_pk && (
+                                <span className="sx-mapping__flag sx-mapping__flag--pk" title="Primary key in the store catalog">catalog PK</span>
+                              )}
                               {column.is_watermark && (
-                                <span className="badge bg-info-subtle text-info border border-info-subtle small px-1 py-0">
-                                  Watermark
-                                </span>
+                                <span className="sx-mapping__flag" title="Watermark column">Watermark</span>
                               )}
                             </div>
                           </td>
+                          <td className="sx-mapping__arrow" aria-hidden="true">
+                            <i className="bi bi-arrow-right" />
+                          </td>
                           <td>
-                            <span className="sx-mapping__cellname text-muted font-monospace" title={column.column_name}>
+                            <span className="sx-mapping__cellname sx-mapping__cellname--target" title={column.column_name}>
                               {column.column_name}
                             </span>
                           </td>
                           <td>{getDataTypeBadge(column.data_type)}</td>
-                          <td>{getDataTypeBadge(column.data_type)}</td>
                           <td className="text-center">
-                            <ToggleCheck
+                            <MapToggle
+                              kind="pk"
                               checked={column.is_pk}
                               busy={isSaving}
                               label={`Toggle primary key for ${column.column_name}`}
@@ -561,7 +586,8 @@ export function ColumnMappingTab() {
                             />
                           </td>
                           <td className="text-center">
-                            <ToggleCheck
+                            <MapToggle
+                              kind="hash"
                               checked={column.is_hash}
                               busy={isSaving}
                               label={`Toggle hash for ${column.column_name}`}

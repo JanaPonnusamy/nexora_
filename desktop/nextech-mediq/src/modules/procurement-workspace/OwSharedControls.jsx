@@ -262,6 +262,23 @@ export function OwGridSettings({ title, anchorRef, base, cfg, onToggle, onMove, 
 // handlers (_CellClick, _CellContentClick) never set the supplier, so this
 // matches a keyboard-only picker instead of inventing click-to-pick behavior
 // that can race with the hide-on-select sequence below.
+// Supplier codes come from SQL CHAR columns and arrive space-padded ("94  "),
+// which the list hides (HTML collapses whitespace) but an exact === compare
+// did not -- so typing a visible code and pressing Enter loaded nothing.
+export function owCodeKey(code) {
+  return String(code ?? '').trim().toLowerCase();
+}
+
+// Exact code match for a typed term: trimmed, case-insensitive, and numeric
+// codes compare by value so "94" also matches "094".
+export function owIsExactCode(code, term) {
+  const key = owCodeKey(code);
+  const t = String(term ?? '').trim().toLowerCase();
+  if (!key || !t) return false;
+  if (key === t) return true;
+  return /^\d+$/.test(key) && /^\d+$/.test(t) && Number(key) === Number(t);
+}
+
 export function OwSupplierPicker({ suppliers, value, onChange }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -290,7 +307,10 @@ export function OwSupplierPicker({ suppliers, value, onChange }) {
     if (term.length < 2) return [];
     const list = suppliers.filter((s) =>
       String(s.supplier_name || '').toLowerCase().includes(term)
-      || String(s.supplier_code || '').toLowerCase().includes(term));
+      || owCodeKey(s.supplier_code).includes(term));
+    // An exact code match goes to the top, so "94" lists code 94 before
+    // 1094 / 458945 / 494 (which merely contain it).
+    list.sort((a, b) => Number(owIsExactCode(b.supplier_code, term)) - Number(owIsExactCode(a.supplier_code, term)));
     return list.slice(0, 50);
   }, [suppliers, term]);
 
@@ -328,7 +348,7 @@ export function OwSupplierPicker({ suppliers, value, onChange }) {
       // match on screen commits that match directly too, without first
       // needing Down to move into the list -- Down+Enter still works exactly
       // as before for browsing multiple matches.
-      const exactCode = filtered.find((s) => String(s.supplier_code || '').toLowerCase() === term);
+      const exactCode = filtered.find((s) => owIsExactCode(s.supplier_code, term));
       if (exactCode) { commit(exactCode); return; }
       if (filtered.length === 1) commit(filtered[0]);
     }

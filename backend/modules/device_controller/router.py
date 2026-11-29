@@ -84,8 +84,9 @@ def create_bulk(payload: BulkCommandRequest, user: dict = Depends(require_super_
 
 
 @router.get("/commands")
-def list_commands(device_id: str | None = None, _: dict = Depends(require_super_admin)):
-    return {"commands": repository.list_commands(device_id, limit=200)}
+def list_commands(device_id: str | None = None, limit: int = 200,
+                  _: dict = Depends(require_super_admin)):
+    return {"commands": repository.list_commands(device_id, limit=max(1, min(int(limit), 500)))}
 
 
 @router.post("/commands/{command_id}/cancel")

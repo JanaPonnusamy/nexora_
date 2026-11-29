@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { JobOriginTag, LiveJobLog } from './jobLive'
 import { legacyOrderService, type CompareMode, type OrderEngine } from '../../services/legacyOrderService'
 import { ApiError } from '../../services/apiClient'
 import type { LegacyDbHealth, LegacyDbRecovery, LegacyJob, LegacyStore, OrderMode, PreviousOrder, PreviousOrderSupplier, QtyCheckConfirmation, RestorableOrderPreview, SupplierComparisonProduct } from '../../types/legacyOrder'
@@ -209,7 +210,6 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
 
   const runNow = async () => {
     const names = allNames.filter((n) => evening.has(n))
-    // eslint-disable-next-line no-alert
     if (!window.confirm(`Run the evening order now for ${names.length} store${names.length === 1 ? '' : 's'}?\n\n${names.join(', ')}\n\nStores run one after another, each compared with its earlier order from today. This counts as today's evening run.`)) return
     setBusy('run'); setError('')
     try {
@@ -559,6 +559,38 @@ export default function LegacyOrderPage() {
   useEffect(() => () => {
     pollers.current.forEach((poller) => window.clearInterval(poller))
     pollers.current.clear()
+  }, [])
+
+  // Follow EVERY job on HO, not only the ones this tab started: an Order
+  // Process started from MediQ (or another browser) shows up here with its
+  // live log. Fast while anything runs, slow when idle, paused when hidden.
+  useEffect(() => {
+    let timer: number | undefined
+    let stopped = false
+    const ctrl = new AbortController()
+    const tick = async () => {
+      let busy = false
+      try {
+        const list = await legacyOrderService.listJobs(40, ctrl.signal)
+        if (stopped) return
+        busy = list.some((job) => job.status === 'running')
+        setJobs((current) => {
+          const next = { ...current }
+          for (const job of list) next[job.job_id] = job
+          return next
+        })
+      } catch { /* transient: the next tick retries */ }
+      if (!stopped && !document.hidden) timer = window.setTimeout(() => { void tick() }, busy ? 3000 : 10000)
+    }
+    const onVisible = () => { if (!document.hidden) { window.clearTimeout(timer); void tick() } }
+    void tick()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      stopped = true
+      ctrl.abort()
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [])
 
   const start = (run: () => Promise<{ job_id: string }>) => {
@@ -1103,6 +1135,7 @@ export default function LegacyOrderPage() {
                 <div><dt>Started</dt><dd>{infoJob ? fmtDateTime(infoJob.started_at) : '—'}</dd></div>
                 <div><dt>Completed</dt><dd>{infoJob?.finished_at ? fmtDateTime(infoJob.finished_at) : '—'}</dd></div>
                 <div><dt>Message</dt><dd>{infoJob?.message ?? '—'}</dd></div>
+                {infoJob && <div><dt>Started from</dt><dd><JobOriginTag job={infoJob} /></dd></div>}
               </dl>
               {infoJob?.warning && (
                 <div className="lo-warn" role="alert"><i className="bi bi-exclamation-triangle-fill" /> {infoJob.warning}</div>
@@ -1191,11 +1224,11 @@ export default function LegacyOrderPage() {
         </section>
 
         <section className="lo-card lo-activity">
-          <div className="lo-section-title"><div><h2>Task log</h2><p className="lo-note">Live progress from every store task.</p></div><span className="lo-count">{sortedJobs.filter((job) => job.status === 'running').length} running</span></div>
+          <div className="lo-section-title"><div><h2>Task log</h2><p className="lo-note">Live progress from every store task, wherever it was started (web, MediQ or the scheduler).</p></div><span className="lo-count">{sortedJobs.filter((job) => job.status === 'running').length} running</span></div>
           <div className="lo-job-list">
             {sortedJobs.map((job) => {
               const progress = job.total_steps ? Math.round((job.step / job.total_steps) * 100) : 0
-              return <article className="lo-job" key={job.job_id}><div className="lo-job-head"><strong>{job.store_name} · {job.kind === 'sync' ? 'Sync' : job.kind === 'order' ? 'Order Process' : 'Stock Update'}</strong><span className={`lo-chip lo-chip-${job.status}`}>{job.status}</span></div><div className="lo-progress"><div className={`lo-progress-bar lo-progress-${job.status}`} style={{ width: `${progress}%` }} /></div><p>{job.message}</p>{job.error && <small className="lo-invalid">{job.error}</small>}<details className="lo-log"><summary>{job.log.length} log entries</summary><ol>{job.log.map((entry, index) => <li key={`${entry.at}-${index}`}><time>{entry.at.split('T')[1] ?? entry.at}</time>{entry.message}</li>)}</ol></details></article>
+              return <article className="lo-job" key={job.job_id}><div className="lo-job-head"><strong>{job.store_name} · {job.kind === 'sync' ? 'Sync' : job.kind === 'order' ? 'Order Process' : 'Stock Update'}</strong><span className={`lo-chip lo-chip-${job.status}`}>{job.status}</span></div><div className="lo-progress"><div className={`lo-progress-bar lo-progress-${job.status}`} style={{ width: `${progress}%` }} /></div><div className="lo-job-meta"><JobOriginTag job={job} /><time>{fmtDateTime(job.started_at)}</time></div><p>{job.message}</p>{job.error && <small className="lo-invalid">{job.error}</small>}<LiveJobLog job={job} /></article>
             })}
             {!sortedJobs.length && <div className="lo-empty">Start Sync or Order Process to see live task activity.</div>}
           </div>

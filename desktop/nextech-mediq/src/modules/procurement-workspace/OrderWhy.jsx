@@ -63,7 +63,9 @@ export function OrderWhyCard({ why, finalQty, onOpen }) {
   const { data: w, loading, error } = why;
   if (loading) return <div className="pw-why pw-why--muted">Working out why this product is in the order…</div>;
   if (error) return <div className="pw-why pw-why--muted">Why ordered: {error}</div>;
-  if (!w) return null;
+  // A malformed/empty response (no engine or sales block) shows nothing
+  // instead of crashing the row panel.
+  if (!w || typeof w !== 'object' || !w.engine || !w.sales) return null;
   const changed = finalQty != null && Number(finalQty) !== Number(w.calculated_qty);
   return (
     <div className="pw-why">

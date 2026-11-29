@@ -27,6 +27,9 @@ export const deviceControllerService = {
       `${BASE}/commands/bulk`, { device_ids: deviceIds, app_key: appKey, action, args },
     ),
   cancelCommand: (id: string) => api.post<DcCommand>(`${BASE}/commands/${id}/cancel`, {}),
+  /** Recent commands across every PC, newest first (live agent activity). */
+  commands: (limit = 60, signal?: AbortSignal) =>
+    api.get<{ commands: DcCommand[] }>(`${BASE}/commands?limit=${limit}`, { signal }),
 
   packages: () =>
     api.get<{ packages: Partial<Record<string, DcPackage[]>>; has_command_key: boolean }>(`${BASE}/packages`),

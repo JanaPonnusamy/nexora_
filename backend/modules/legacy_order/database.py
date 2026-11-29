@@ -86,6 +86,11 @@ def reset_active_tenant(token):
     _active_tenant_id.reset(token)
 
 
+def active_tenant():
+    """The tenant currently in scope (None = the default/platform database)."""
+    return _active_tenant_id.get()
+
+
 def tenant_scoped(store, fn):
     """Wrap a background-thread target so it runs with store['tenant_id']
     active. contextvars do NOT cross a raw threading.Thread boundary (unlike

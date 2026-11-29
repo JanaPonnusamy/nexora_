@@ -23,6 +23,7 @@ from store_agent.services.file_transfer_runtime_orchestrator import (
 )
 from store_agent.services.sqlite_cache_service import SqliteCacheService
 from store_agent.services.catalog_delta_service import CatalogDeltaService
+from store_agent.services.task_wake import wait_for_task
 from store_agent.file_transfer import config as file_transfer_config
 from store_agent.file_transfer.outbox import FileTransferOutbox
 from store_agent.file_transfer.transport_factory import build_sender_transport
@@ -276,7 +277,9 @@ def main():
                     connection.close()
                 except Exception:
                     pass
-        time.sleep(SYNC_POLL_SECONDS)
+        # Sleep until the next cycle, but start at once if HO queues a task
+        # (e.g. "Sync now" on the dashboard) instead of waiting up to 60s.
+        wait_for_task(config.active_ho_url, lambda: [STORE_ID], SYNC_POLL_SECONDS)
 
 
 if __name__ == "__main__":

@@ -154,7 +154,7 @@ export default function WhatsAppPage() {
     } finally {
       setLoadingMsgs(false)
     }
-  }, [selected, profileId])
+  }, [selected, profileId, days])
 
   const downloadContacts = useCallback(() => {
     if (!chats.length) return

@@ -191,3 +191,84 @@ def store_monthly_movement(tenant_id, pairs, months):
         return [_stringify(r) for r in _rows_to_dicts(cursor)]
     finally:
         conn.close()
+
+
+def supplier_last_costs(tenant_id, store_id, product_codes, days=90):
+    """Batch form of purchase_suppliers for the Purchase Manager price check:
+    for every (product, supplier) pair this store has bought in the last
+    `days` days, the LAST purchase's cost, rate (PTR) and MRP. One query for
+    the whole on-screen list; older purchases are not a fair price today.
+
+    Same rules as purchase_suppliers (the Supplier Recommendation panel), so
+    the grid's price verdict and the panel never disagree: internal transfers
+    (InvoiceSeries 'TI') and supplier-excluded products are left out.
+    """
+    codes = sorted({int(str(c).strip()) for c in (product_codes or []) if str(c).strip().isdigit()})
+    if not codes:
+        return []
+    out = []
+    # Parameterised IN batches: STRING_SPLIT/OPENJSON need database
+    # compatibility level 130+, which store databases don't all have, and a
+    # batch of 900 stays well under SQL Server's 2100-parameter limit.
+    for i in range(0, len(codes), 900):
+        out.extend(_supplier_last_costs_batch(tenant_id, store_id, codes[i:i + 900], days))
+    return out
+
+
+def _supplier_last_costs_batch(tenant_id, store_id, codes, days=90):
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT OBJECT_ID('procurement.supplier_product_exclusions')")
+        has_exclusions = cursor.fetchone()[0] is not None
+        exclusion = (
+            """
+              AND NOT EXISTS (
+                  SELECT 1 FROM procurement.supplier_product_exclusions ex
+                  WHERE ex.tenant_id = pt.tenant_id AND ex.store_id = pt.store_id
+                    AND ex.supplier_code = CAST(pt.SupplierCode AS VARCHAR(100))
+                    AND ex.product_code = CAST(pt.ProductCode AS VARCHAR(100))
+              )
+            """
+            if has_exclusions else ""
+        )
+        placeholders = ", ".join("?" for _ in codes)
+        cursor.execute(
+            f"""
+            WITH pt AS (
+                SELECT CAST(pt.ProductCode AS VARCHAR(100))  AS product_code,
+                       CAST(pt.SupplierCode AS VARCHAR(100)) AS supplier_code,
+                       pt.grndate, pt.Grnnumber, pt.purchaseprice, pt.itemcost, pt.mrp,
+                       pt.stockreceived, pt.FreeQty, pt.ProductDiscPercent,
+                       ROW_NUMBER() OVER (PARTITION BY pt.ProductCode, pt.SupplierCode
+                                          ORDER BY pt.grndate DESC, pt.ID DESC) AS rn
+                FROM sync.PurchaseTrans pt
+                WHERE pt.tenant_id = ? AND pt.store_id = ?
+                  AND pt.ProductCode IN ({placeholders})
+                  AND pt.SupplierCode IS NOT NULL
+                  AND pt.grndate >= DATEADD(DAY, -?, CAST(GETDATE() AS DATE))
+                  AND ISNULL(pt.InvoiceSeries, '') <> 'TI'
+                  {exclusion}
+            )
+            SELECT pt.product_code,
+                   pt.supplier_code,
+                   CAST(RTRIM(s.suppliername) AS VARCHAR(300)) AS supplier_name,
+                   pt.grndate       AS last_grn_date,
+                   pt.purchaseprice AS last_purchase_rate,
+                   pt.itemcost      AS last_item_cost,
+                   pt.mrp           AS last_mrp,
+                   pt.Grnnumber     AS last_grn_number,
+                   pt.stockreceived AS last_qty,
+                   pt.FreeQty       AS last_free_qty,
+                   pt.ProductDiscPercent AS last_discount
+            FROM pt
+            LEFT JOIN sync.Suppliers s
+                ON s.tenant_id = ? AND s.store_id = ?
+               AND CAST(s.suppliercode AS VARCHAR(100)) = pt.supplier_code
+            WHERE pt.rn = 1
+            """,
+            (tenant_id, store_id, *codes, int(days), tenant_id, store_id),
+        )
+        return [_stringify(r) for r in _rows_to_dicts(cursor)]
+    finally:
+        conn.close()

@@ -260,3 +260,153 @@ def store_trends(tenant_id, store_id, product_code):
         })
     out[1:] = sorted(out[1:], key=lambda r: r["store_code"] or "")
     return {"product_code": code, "months": months, "stores": out}
+
+
+# --- Price check for supplier assignment (Purchase Manager, By Supplier) ----
+# A product is a LOSS with the picked supplier when another supplier's last
+# purchase cost is lower by more than this many percent; BEST when the picked
+# supplier is the cheapest (within the same tolerance). The tolerance keeps
+# rounding noise (24.75 vs 24.76) from painting rows red.
+PRICE_TOLERANCE_PCT = 0.5
+PRICE_CHECK_MAX_PRODUCTS = 2000
+# Only purchases this recent count: a year-old rate from another supplier is
+# not a price anyone can buy at today (owner, 2026-11-29: DEXOLAC was flagged
+# against a 23/11/25 purchase at an older MRP).
+PRICE_WINDOW_DAYS = 90
+
+
+def _unit_cost(row):
+    """Cost of one unit on the last purchase: item cost (after discount),
+    falling back to the purchase rate when item cost is missing."""
+    cost = _num(row.get("last_item_cost"))
+    if cost is not None and cost > 0:
+        return cost
+    rate = _num(row.get("last_purchase_rate"))
+    return rate if rate is not None and rate > 0 else None
+
+
+def _positive(v):
+    n = _num(v)
+    return n if n is not None and n > 0 else None
+
+
+def _cost_share(line):
+    """Cost as a share of MRP (lower = more margin); raw cost without an MRP."""
+    return line["cost"] / line["mrp"] if line["mrp"] else line["cost"]
+
+
+def _margin_pct(line):
+    """Margin on MRP: (MRP - cost) / MRP, in percent."""
+    if not line or not line["mrp"]:
+        return None
+    return round((line["mrp"] - line["cost"]) / line["mrp"] * 100, 2)
+
+
+def price_verdicts(rows, supplier_codes):
+    """Per product: the picked supplier's last cost vs the best other
+    supplier's, both within the price window. Pure (no DB) so it is
+    unit-testable.
+
+    Costs are compared at the SAME MRP: when the other supplier's batch had a
+    different MRP, its cost is scaled to the picked supplier's MRP first
+    (cost / MRP is what decides the store's margin). With equal MRPs, or no
+    MRP on either side, this is a plain cost comparison.
+
+    verdict: 'loss'  -- another supplier was cheaper by > tolerance
+             'best'  -- picked supplier is the cheapest (others exist)
+             'only'  -- only the picked supplier has a purchase in the window
+             'none'  -- the picked supplier has no purchase of it (can't judge)
+    """
+    picked = {str(c).strip() for c in (supplier_codes or []) if str(c).strip()}
+    by_product = {}
+    for r in rows or []:
+        cost = _unit_cost(r)
+        if cost is None:
+            continue
+        code = str(r.get("product_code") or "").strip()
+        sup = str(r.get("supplier_code") or "").strip()
+        if not code or not sup:
+            continue
+        by_product.setdefault(code, []).append({
+            **r, "supplier_code": sup, "cost": cost,
+            "ptr": _positive(r.get("last_purchase_rate")), "mrp": _positive(r.get("last_mrp")),
+        })
+
+    out = {}
+    for code, lines in by_product.items():
+        mine = [l for l in lines if l["supplier_code"] in picked]
+        others = [l for l in lines if l["supplier_code"] not in picked]
+        current = min(mine, key=_cost_share) if mine else None
+        ref_mrp = current["mrp"] if current else None
+
+        def at_ref(line):
+            # The line's cost had it come at the picked supplier's MRP.
+            if ref_mrp and line["mrp"]:
+                return line["cost"] * ref_mrp / line["mrp"]
+            return line["cost"]
+
+        best = min(others, key=at_ref) if others else None
+        best_at_ref = round(at_ref(best), 2) if best else None
+        if current is None:
+            verdict, diff = "none", None
+        elif best is None:
+            verdict, diff = "only", None
+        else:
+            diff = round((current["cost"] - best_at_ref) / best_at_ref * 100, 2)
+            verdict = "loss" if diff > PRICE_TOLERANCE_PCT else "best"
+        out[code] = {
+            "verdict": verdict,
+            "current_cost": current["cost"] if current else None,
+            "current_ptr": current["ptr"] if current else None,
+            "current_mrp": current["mrp"] if current else None,
+            "current_margin_pct": _margin_pct(current),
+            "current_date": current.get("last_grn_date") if current else None,
+            "best_cost": best["cost"] if best else None,
+            "best_ptr": best["ptr"] if best else None,
+            "best_mrp": best["mrp"] if best else None,
+            "best_margin_pct": _margin_pct(best),
+            "best_cost_at_mrp": best_at_ref,
+            "best_supplier_code": best["supplier_code"] if best else None,
+            "best_supplier_name": (best.get("supplier_name") or None) if best else None,
+            "best_date": best.get("last_grn_date") if best else None,
+            "diff_pct": diff,
+            # Every supplier's last bill in the window, cheapest (at this
+            # MRP) first: the Why popup explains the verdict from these.
+            "lines": [_bill_line(l, at_ref, picked) for l in sorted(lines, key=at_ref)],
+        }
+    return out
+
+
+def _bill_line(line, at_ref, picked):
+    return {
+        "supplier_code": line["supplier_code"],
+        "supplier_name": line.get("supplier_name") or None,
+        "picked": line["supplier_code"] in picked,
+        "grn_date": line.get("last_grn_date"),
+        "grn_number": line.get("last_grn_number"),
+        "qty": _num(line.get("last_qty")),
+        "free_qty": _num(line.get("last_free_qty")),
+        "discount_pct": _num(line.get("last_discount")),
+        "ptr": line["ptr"],
+        "cost": line["cost"],
+        "mrp": line["mrp"],
+        "margin_pct": _margin_pct(line),
+        "cost_at_mrp": round(at_ref(line), 2),
+    }
+
+
+def price_check(tenant_id, store_id, supplier_codes, product_codes):
+    """Price verdict for every listed product against the picked supplier,
+    from each supplier's LAST purchase at this store in the last
+    PRICE_WINDOW_DAYS days (same source as the Supplier Recommendation panel),
+    compared at the same MRP. Read-only."""
+    if not store_id:
+        raise HTTPException(status_code=400, detail="store_id is required")
+    codes = [str(c).strip() for c in (product_codes or []) if str(c).strip()]
+    if len(codes) > PRICE_CHECK_MAX_PRODUCTS:
+        raise HTTPException(status_code=400, detail=f"At most {PRICE_CHECK_MAX_PRODUCTS} products per price check")
+    if not codes or not supplier_codes:
+        return {"tolerance_pct": PRICE_TOLERANCE_PCT, "window_days": PRICE_WINDOW_DAYS, "products": {}}
+    rows = repo.supplier_last_costs(tenant_id, store_id, codes, PRICE_WINDOW_DAYS)
+    return {"tolerance_pct": PRICE_TOLERANCE_PCT, "window_days": PRICE_WINDOW_DAYS,
+            "products": price_verdicts(rows, supplier_codes)}

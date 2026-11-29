@@ -11,7 +11,7 @@ export default function RemoteTerminalPage() {
   return (
     <WorkspaceShell
       fullWidth
-      className="sx sx--compact sx-shell"
+      className="sx sx--compact sx-shell sx-shell--wide"
       header={
         <PageHeader
           title="Remote Terminal"

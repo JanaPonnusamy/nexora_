@@ -5,7 +5,7 @@ import { PageHeader } from '../../components/common/PageHeader'
 import { tenantService } from '../../services/tenantService'
 import { procurementReportsService, reportKeys } from '../../services/procurementReportsService'
 import { FilterBar } from '../../design-system/components/FilterBar'
-import { ChartCard, Donut, KpiCard, RankBars, TrendChart, CHART_COLORS, compactNumber } from '../../components/charts/Charts'
+import { BarChart, ChartCard, KpiCard, RankBars, CHART_COLORS, compactNumber } from '../../components/charts/Charts'
 import { cached, peek } from '../../utils/queryCache'
 import type { Tenant } from '../../types/tenant'
 import type {
@@ -196,6 +196,12 @@ function monthTick(value: string): string {
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return value
   return d.toLocaleString('en-US', { month: 'short', year: '2-digit' })
+}
+
+/** Convert absolute values to % share of the total (for share bar charts). */
+function shareRows<T extends { value: number }>(rows: T[]): T[] {
+  const total = rows.reduce((sum, r) => sum + Math.max(0, r.value), 0) || 1
+  return rows.map((r) => ({ ...r, value: (Math.max(0, r.value) / total) * 100 }))
 }
 
 function series(rows: PharmacyMonthlyRow[], pick: (r: PharmacyMonthlyRow) => number) {
@@ -480,8 +486,11 @@ export default function PharmacyReportsPage() {
                   format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`}
                 />
               </ChartCard>
-              <ChartCard title={`${formatMonth(`${compare.month_b}-01`)} sales share`} subtitle="Network stores" icon="bi-pie-chart" accent={CHART_COLORS[4]}>
-                <Donut parts={comparePrimaryStores.filter((r) => r.Status === 'Success').map((r) => ({ label: r.Store, value: Number(r.SalesB || 0) }))} centerLabel="Total sales" />
+              <ChartCard title={`${formatMonth(`${compare.month_b}-01`)} sales share`} subtitle="Network stores" icon="bi-bar-chart-steps" accent={CHART_COLORS[4]}>
+                <RankBars
+                  rows={shareRows(comparePrimaryStores.filter((r) => r.Status === 'Success').map((r) => ({ key: r.StoreId, label: r.Store, sub: r.StoreCode, value: Number(r.SalesB || 0) })))}
+                  format={(v) => `${v.toFixed(1)}%`}
+                />
               </ChartCard>
             </section>
 
@@ -645,8 +654,11 @@ export default function PharmacyReportsPage() {
                 onSelect={(id) => { const row = dashboard.stores.find((s) => s.StoreId === id); if (row) openStore(row) }}
               />
             </ChartCard>
-            <ChartCard title="Sales share" subtitle="Contribution by store" icon="bi-pie-chart" accent={CHART_COLORS[4]}>
-              <Donut parts={dashboard.stores.filter((s) => s.Status === 'Success').map((s) => ({ label: s.Store, value: Number(s.Sales || 0) }))} centerLabel="Total sales" />
+            <ChartCard title="Sales share" subtitle="Contribution by store" icon="bi-bar-chart-steps" accent={CHART_COLORS[4]}>
+              <RankBars
+                rows={shareRows(dashboard.stores.filter((s) => s.Status === 'Success').map((s) => ({ key: s.StoreId, label: s.Store, sub: s.StoreCode, value: Number(s.Sales || 0) })))}
+                format={(v) => `${v.toFixed(1)}%`}
+              />
             </ChartCard>
           </section>
 
@@ -741,24 +753,22 @@ export default function PharmacyReportsPage() {
 
           <ChartCard
             className="pr-board"
-            title="Sales vs purchase"
-            subtitle={<>Monthly · last month daily-sales growth {growthBadge(analysisTotals.lastMonthGrowth)}</>}
-            icon="bi-graph-up-arrow"
+            title="Sales trend"
+            subtitle={`${analysis.store_name} · monthly sales`}
+            icon="bi-bar-chart-line"
             accent={CHART_COLORS[0]}
           >
-            <TrendChart
+            <BarChart
               labels={sortedAnalysisRows.map((r) => monthTick(r.MonthOfStatistics))}
               series={[
                 { name: 'Sales', color: CHART_COLORS[0], values: series(sortedAnalysisRows, (r) => r.Sales) },
-                { name: 'Purchase', color: CHART_COLORS[1], values: series(sortedAnalysisRows, (r) => r.Purchase) },
-                { name: 'Gross profit', color: CHART_COLORS[2], values: series(sortedAnalysisRows, (r) => r.GP), style: 'line' },
               ]}
             />
           </ChartCard>
 
           <section className="nx-board nx-board--1-1 pr-board">
             <ChartCard title="Stock vs supplier pending" subtitle="Closing stock against what is still owed" icon="bi-box-seam" accent={CHART_COLORS[2]}>
-              <TrendChart
+              <BarChart
                 height={200}
                 labels={sortedAnalysisRows.map((r) => monthTick(r.MonthOfStatistics))}
                 series={[
@@ -768,7 +778,7 @@ export default function PharmacyReportsPage() {
               />
             </ChartCard>
             <ChartCard title="Gross profit %" subtitle="Monthly margin" icon="bi-percent" accent={CHART_COLORS[5]}>
-              <TrendChart
+              <BarChart
                 height={200}
                 format={(v) => `${v.toFixed(1)}%`}
                 labels={sortedAnalysisRows.map((r) => monthTick(r.MonthOfStatistics))}
