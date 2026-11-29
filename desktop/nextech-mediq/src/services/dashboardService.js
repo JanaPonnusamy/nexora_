@@ -34,41 +34,18 @@ export function fetchStockHealth(tenantId, storeId, options) {
   return apiGet(`/api/non-moving-analysis/dashboard?${qs({ tenant_id: tenantId, store_id: storeId })}`, { timeoutMs: 120000, ...options });
 }
 
-// Supplier-wise stock, margin and at-risk value. The query is heavy (~45 s on
-// the live tenant), so the result is cached for the session for 30 minutes.
-const SUPPLIER_TTL_MS = 30 * 60 * 1000;
-
-function supplierCacheKey(tenantId) {
-  return `ntm.dashboard.suppliers.${tenantId}`;
-}
-
-export function readCachedSuppliers(tenantId) {
-  try {
-    const raw = window.sessionStorage.getItem(supplierCacheKey(tenantId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return Date.now() - parsed.at < SUPPLIER_TTL_MS ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function fetchSupplierSnapshot(tenantId, { force = false, ...options } = {}) {
-  if (!force) {
-    const cached = readCachedSuppliers(tenantId);
-    if (cached) return cached;
-  }
+// Supplier-wise stock (current, every store), plus margin on sales for the
+// month to date. The query is heavy, so the dashboard keeps the last result on
+// this PC and refreshes it in the background at most every 30 minutes (see
+// usePanel's cacheKey / freshMs) instead of running it on every visit.
+export function fetchSupplierSnapshot(tenantId, options) {
   const today = new Date();
-  const from = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`;
-  const to = today.toISOString().slice(0, 10);
-  const data = await apiGet(`/api/reports/supplier-overview?${qs({ tenant_id: tenantId, from, to })}`, { timeoutMs: 180000, ...options });
-  const entry = { at: Date.now(), data };
-  try {
-    window.sessionStorage.setItem(supplierCacheKey(tenantId), JSON.stringify(entry));
-  } catch {
-    // Cache is a convenience only.
-  }
-  return entry;
+  // Local date, not toISOString() (UTC): before 05:30 IST that was yesterday.
+  const ym = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+  const from = `${ym}-01`;
+  const to = `${ym}-${String(today.getDate()).padStart(2, '0')}`;
+  return apiGet(`/api/reports/supplier-overview?${qs({ tenant_id: tenantId, from, to })}`, { timeoutMs: 180000, ...options })
+    .then((data) => ({ ...data, from, to }));
 }
 
 // Latest audit-trail entries (administrators only; the server decides).

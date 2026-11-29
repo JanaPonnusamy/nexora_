@@ -517,13 +517,35 @@ def purchase_contribution(tenant_id, store_id, from_date, to_date):
 
 # ---------------------------------------------------------------------------
 # Supplier Overview  (key report: supplier-wise stock + sales + margin + aging)
-#   Stock is attributed to the supplier on each in-stock batch (Stock x ItemCost,
-#   the same cost basis as the Non Moving totals). Sales are attributed through
+#   Stock is attributed to the supplier on each in-stock batch, valued with
+#   _BATCH_COST (the POS's own stock value at cost -- same basis as the Non
+#   Moving totals). Sales are attributed through
 #   the batch each sale line drew from. store_id=None means every store of the
 #   tenant, grouped by supplier name.
 # ---------------------------------------------------------------------------
 
-def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expiry_days=90):
+# Value of one batch's stock at cost. Batches.Stock is in LOOSE units (tablets)
+# while ItemCost / PurchasePrice are per PACK, so raw Stock x ItemCost overstated
+# retail-store stock ~7x (warehouse stock is already in packs, so it looked
+# right there). Same validated rule as nonmoving_analysis.repository: the POS's
+# own GrsStkValueatCost, else Stock x cost / SaleUnit (PTR when no ItemCost).
+_BATCH_COST = ("COALESCE(b.GrsStkValueatCost, "
+               "b.Stock * COALESCE(NULLIF(b.ItemCost, 0), b.PurchasePrice) / NULLIF(b.SaleUnit, 0), 0)")
+
+
+# Batch stock at MRP (Stock is in loose units, MRP per pack -- hence / SaleUnit).
+_BATCH_MRP = "ISNULL(b.Stock * b.MRP / NULLIF(b.SaleUnit, 0), 0)"
+
+
+def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expiry_days=90,
+                      expiry_from=None, expiry_to=None):
+    """...plus expiry returns to each supplier (sync.SupplierAckHeader/Detail)
+    acknowledged between expiry_from and expiry_to (default: the sales period):
+    value GIVEN at cost and at MRP (from the lines: Quantity is loose units,
+    prices per pack -- the header TotalAmount is at the claim rate, usually
+    MRP) and value RECEIVED = the share of each claim actually credited
+    (AdjustedValue / TotalAmount, capped 0..1) applied to the same values.
+    Cancelled acknowledgements (TransactionValidity = 1) are left out."""
     sc = " AND {a}.store_id = ? " if store_id else ""
     sf = lambda a: (sc.format(a=a), [store_id] if store_id else [])
     b_sql, b_p = sf("b")
@@ -532,6 +554,9 @@ def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expir
     s_sql, s_p = sf("ps")
     bb_sql, bb_p = sf("bx")
     o_sql, o_p = sf("st")
+    e_sql, e_p = sf("h")
+    expiry_from = expiry_from or from_date
+    expiry_to = expiry_to or to_date
 
     sql = f"""
         WITH ptc AS (
@@ -545,15 +570,16 @@ def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expir
             SELECT
                 COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)') AS Supplier,
                 COUNT(DISTINCT b.ProductCode) AS Items,
-                SUM(b.Stock * ISNULL(b.ItemCost, 0)) AS StockValue,
+                SUM({_BATCH_COST}) AS StockValue,
+                SUM({_BATCH_MRP}) AS StockMrpValue,
                 SUM(CASE WHEN (DATEDIFF(DAY, ptc.LastBillDate, GETDATE()) > ? OR ptc.LastBillDate IS NULL)
                           AND DATEDIFF(DAY, ptc.LastGrnDate, GETDATE()) >= 10
-                         THEN b.Stock * ISNULL(b.ItemCost, 0) ELSE 0 END) AS NonMovingValue,
+                         THEN {_BATCH_COST} ELSE 0 END) AS NonMovingValue,
                 SUM(CASE WHEN b.ExpiryDate IS NOT NULL AND b.ExpiryDate < CAST(GETDATE() AS DATE)
-                         THEN b.Stock * ISNULL(b.ItemCost, 0) ELSE 0 END) AS ExpiredValue,
+                         THEN {_BATCH_COST} ELSE 0 END) AS ExpiredValue,
                 SUM(CASE WHEN b.ExpiryDate IS NOT NULL AND b.ExpiryDate >= CAST(GETDATE() AS DATE)
                           AND b.ExpiryDate <= DATEADD(DAY, ?, CAST(GETDATE() AS DATE))
-                         THEN b.Stock * ISNULL(b.ItemCost, 0) ELSE 0 END) AS ExpiringValue
+                         THEN {_BATCH_COST} ELSE 0 END) AS ExpiringValue
             FROM sync.Batches b
             INNER JOIN sync.Products p
                 ON p.tenant_id = b.tenant_id AND p.store_id = b.store_id AND p.ProductCode = b.ProductCode
@@ -605,27 +631,64 @@ def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expir
             WHERE x.rn = 1
             GROUP BY COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)')
         ),
+        expr AS (
+            SELECT COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)') AS Supplier,
+                   SUM(x.GivenCost)                 AS ExpiryGivenCost,
+                   SUM(x.GivenMrp)                  AS ExpiryGivenMrp,
+                   SUM(x.GivenCost * x.CreditRatio) AS ExpiryReceivedCost,
+                   SUM(x.GivenMrp * x.CreditRatio)  AS ExpiryReceivedMrp
+            FROM (
+                SELECT h.tenant_id, h.store_id, h.SupplierCode,
+                       ISNULL(d.GivenCost, 0) AS GivenCost,
+                       ISNULL(d.GivenMrp, 0)  AS GivenMrp,
+                       CASE WHEN ISNULL(h.TotalAmount, 0) <= 0 OR ISNULL(h.AdjustedValue, 0) <= 0 THEN 0.0
+                            WHEN h.AdjustedValue >= h.TotalAmount THEN 1.0
+                            ELSE h.AdjustedValue / h.TotalAmount END AS CreditRatio
+                FROM sync.SupplierAckHeader h
+                OUTER APPLY (
+                    SELECT SUM(dd.Quantity * COALESCE(NULLIF(dd.ItemCost, 0), dd.PurchasePrice) / NULLIF(dd.SaleUnit, 0)) AS GivenCost,
+                           SUM(dd.Quantity * dd.Mrp / NULLIF(dd.SaleUnit, 0)) AS GivenMrp
+                    FROM sync.SupplierAckDetail dd
+                    WHERE dd.tenant_id = h.tenant_id AND dd.store_id = h.store_id
+                      AND dd.AckNumber = h.AckNumber AND dd.SeriesTransId = h.SeriesTransId
+                ) d
+                WHERE h.tenant_id = ? {e_sql}
+                  AND ISNULL(h.TransactionValidity, 0) = 0
+                  AND CAST(h.AckDate AS DATE) BETWEEN ? AND ?
+            ) x
+            LEFT JOIN sync.Suppliers sp
+                ON sp.tenant_id = x.tenant_id AND sp.store_id = x.store_id AND sp.suppliercode = x.SupplierCode
+            GROUP BY COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)')
+        ),
         names AS (
             SELECT Supplier FROM stock UNION SELECT Supplier FROM sales UNION SELECT Supplier FROM outs
+            UNION SELECT Supplier FROM expr
         )
         SELECT
             n.Supplier                      AS Supplier,
             ISNULL(stock.Items, 0)          AS Items,
             ISNULL(stock.StockValue, 0)     AS StockValue,
+            ISNULL(stock.StockMrpValue, 0)  AS StockMrpValue,
             ISNULL(sales.Sales, 0)          AS Sales,
             ISNULL(sales.SalesCost, 0)      AS SalesCost,
             ISNULL(stock.NonMovingValue, 0) AS NonMovingValue,
             ISNULL(stock.ExpiringValue, 0)  AS ExpiringValue,
             ISNULL(stock.ExpiredValue, 0)   AS ExpiredValue,
             ISNULL(outs.Outstanding, 0)     AS Outstanding,
-            ISNULL(outs.PendingInvoices, 0) AS PendingInvoices
+            ISNULL(outs.PendingInvoices, 0) AS PendingInvoices,
+            ISNULL(expr.ExpiryGivenCost, 0)    AS ExpiryGivenCost,
+            ISNULL(expr.ExpiryGivenMrp, 0)     AS ExpiryGivenMrp,
+            ISNULL(expr.ExpiryReceivedCost, 0) AS ExpiryReceivedCost,
+            ISNULL(expr.ExpiryReceivedMrp, 0)  AS ExpiryReceivedMrp
         FROM names n
         LEFT JOIN stock ON stock.Supplier = n.Supplier
         LEFT JOIN sales ON sales.Supplier = n.Supplier
         LEFT JOIN outs  ON outs.Supplier  = n.Supplier
+        LEFT JOIN expr  ON expr.Supplier  = n.Supplier
     """
     params = ([tenant_id] + t_p + [int(nm_days), int(expiry_days), tenant_id] + b_p
-              + [tenant_id] + bb_p + [tenant_id] + s_p + [from_date, to_date] + [tenant_id] + o_p)
+              + [tenant_id] + bb_p + [tenant_id] + s_p + [from_date, to_date] + [tenant_id] + o_p
+              + [tenant_id] + e_p + [expiry_from, expiry_to])
     return _run(sql, tuple(params))
 
 
@@ -649,7 +712,7 @@ def supplier_stock_sales(tenant_id, store_id, from_date, to_date):
         WITH stock AS (
             SELECT b.store_id, {name} AS Supplier,
                    COUNT(DISTINCT b.ProductCode) AS Items,
-                   SUM(b.Stock * ISNULL(b.ItemCost, 0)) AS StockValue
+                   SUM({_BATCH_COST}) AS StockValue
             FROM sync.Batches b
             INNER JOIN sync.Products p
                 ON p.tenant_id = b.tenant_id AND p.store_id = b.store_id AND p.ProductCode = b.ProductCode

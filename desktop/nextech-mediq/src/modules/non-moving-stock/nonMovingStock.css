@@ -390,7 +390,7 @@
 .ow-intel-loading { font-size: 10px; font-weight: 700; color: var(--nx-text-muted); }
 .ow-intel-clickable { cursor: pointer; }
 .ow-intel-clickable:hover > td { background: var(--nx-surface-hover); }
-.ow-freerow > td { background: var(--nx-warning-sunk); }
+.ow-freerow .ow-col-free { color: var(--ow-out, #16a34a); font-weight: 700; }
 
 /* Monthly Trend Chart (.ow-chart-*) */
 .ow-chart { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; }

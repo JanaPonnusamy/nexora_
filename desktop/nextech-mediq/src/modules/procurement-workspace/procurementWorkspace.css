@@ -791,7 +791,6 @@ td.ow-empty { display: table-cell; }
   background: var(--nx-surface-sunk);
   color: var(--nx-text-soft);
 }
-.ow-proc .ow-freerow > td { background: var(--nx-warning-sunk); }
 .ow-intel-table tbody td { height: 22px !important; padding: 0 4px !important; font-size: 11px; }
 .ow-intel-table .ow-intel-grow { white-space: nowrap; }
 /* Bill/Sales Customer: a second column can't ALSO be ow-grow (max-width:0
@@ -814,7 +813,10 @@ td.ow-empty { display: table-cell; }
 .ow-panel--purchase .ow-col-ptr { font-weight: 700; color: var(--nx-text); }
 .ow-panel--purchase .ow-col-mrp { color: var(--nx-accent-ink); }
 .ow-intel-loading { font-size: 10px; font-weight: 700; color: var(--nx-text-muted); }
-.ow-freerow > td { background: rgba(236, 20, 130, 0.42); }
+/* Free-goods purchase lines: the Free qty is shown bold green instead of a
+   whole-row background (the pink/amber row fill looked like random striping,
+   since most lines carry free goods, and hid the MRP text). */
+.ow-freerow .ow-col-free { color: var(--ow-out, #16a34a); font-weight: 700; }
 
 /* Compact monthly trend chart. Semantic colors are fixed and must never swap:
    In = blue, Out = green, Stock = red, Adjustment = purple -- everywhere
@@ -1110,8 +1112,8 @@ td.ow-empty { display: table-cell; }
 .pw-screen .pw-round-btn:disabled, .pw-screen .ow-btn:disabled { color: var(--nx-text-muted); }
 .pw-screen .ow-panel-subtitle { opacity: 1; color: var(--nx-text-soft); }
 .pw-screen td.ow-grp { color: var(--nx-text); }
-:root[data-theme="dark"] .pw-screen .ow-chart-adjval { color: var(--ow-adj-hi); }
-:root[data-theme="dark"] .pw-screen .abn-mark--abnormal { color: #f87171; }
+:root[data-bs-theme="dark"] .pw-screen .ow-chart-adjval { color: var(--ow-adj-hi); }
+:root[data-bs-theme="dark"] .pw-screen .abn-mark--abnormal { color: #f87171; }
 .pw-settings .ow-tabs button.active { background: var(--pw-active); color: var(--nx-accent-on); }
 /* 5-digit Or Qty must stay readable beside its badge; the gift icon is never ellipsised. */
 .pw-screen .pw-grid .ow-qty { min-width: 2.8rem; max-width: 2.8rem; padding: 0 4px; }
@@ -1130,10 +1132,10 @@ td.ow-empty { display: table-cell; }
 .pw-screen .sg-stores .ow-intel-table th, .pw-screen .sg-stores .ow-intel-table td { white-space: normal; overflow-wrap: anywhere; }
 /* Small muted labels sat at ~4.3:1 on the light theme -- one step darker. */
 .pw-facts-col dt, .sg-stat label, .pw-keys, .pw-keys kbd, .pw-check--pending, .pw-stat > span, .sg-sub { color: var(--nx-text-soft); }
-:root:not([data-theme="dark"]) .pw-screen .ow-stock-zero { color: #b91c1c; }
-:root:not([data-theme="dark"]) .pw-screen .ow-intel-table td.ow-col-mrp { color: #1e3a8a; }
-:root:not([data-theme="dark"]) .pw-screen .abn-mark--warning { color: #b45309; }
-:root:not([data-theme="dark"]) .pw-screen .abn-mark--abnormal, :root:not([data-theme="dark"]) .pw-screen .abn-strip-icon { color: #b91c1c; }
+:root[data-bs-theme="light"] .pw-screen .ow-stock-zero { color: #b91c1c; }
+:root[data-bs-theme="light"] .pw-screen .ow-intel-table td.ow-col-mrp { color: #1e3a8a; }
+:root[data-bs-theme="light"] .pw-screen .abn-mark--warning { color: #b45309; }
+:root[data-bs-theme="light"] .pw-screen .abn-mark--abnormal, :root[data-bs-theme="light"] .pw-screen .abn-strip-icon { color: #b91c1c; }
 /* Qty Check tab dropdown: All products / Abnormal sales. */
 .pw-tab-drop { position: relative; display: inline-flex; }
 .pw-tab-caret { margin-left: 2px; padding: 0 2px; font-size: 10px; opacity: 0.75; }

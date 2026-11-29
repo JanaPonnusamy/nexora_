@@ -116,3 +116,41 @@
 .ntm-web-host :where(.card) {
   border-radius: 10px;
 }
+
+/* Active / Inactive status badge (web StatusBadge). Its colours live in the web
+   app's index.css, which hosted screens don't load - so only Bootstrap's
+   `.badge` applied: white text, no background, invisible on light themes.
+   Text uses the theme's own text colour (readable in every theme); the dot and
+   a soft tint carry the status. Plain rgba only: Electron 22 (Chromium 108)
+   has no color-mix(). */
+.ntm-web-host .status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.ntm-web-host .status-badge .bi-circle-fill {
+  font-size: 0.5rem;
+}
+
+.ntm-web-host .status-badge--active {
+  color: var(--ntm-text-primary);
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.ntm-web-host .status-badge--active .bi-circle-fill {
+  color: #10b981;
+}
+
+.ntm-web-host .status-badge--inactive {
+  color: var(--ntm-text-secondary);
+  background: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.ntm-web-host .status-badge--inactive .bi-circle-fill {
+  color: var(--ntm-text-muted);
+}

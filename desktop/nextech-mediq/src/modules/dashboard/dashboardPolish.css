@@ -325,3 +325,143 @@
 :root[data-theme='aurora-light'] .ntm-dash__bar--b,
 :root[data-theme='aurora-light'] .ntm-dash__legend i.b { background: #0d9488; }
 :root[data-theme='aurora-light'] .ntm-dash__kpi--teal { --kpi: #0d9488; }
+
+/* ===== 2026-11-29: freshness note, store chart, equal quick-access cards =====
+   Plain rgba / tokens only: Electron 22 (Chromium 108) has no color-mix(). */
+
+.ntm-dash__panel-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+
+/* "Updated 12 min ago" / "Refreshing" while saved data is on screen. */
+.ntm-dash__fresh {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; font: inherit; font-size: 11px; line-height: 1.5;
+  color: var(--ntm-text-muted); background: transparent;
+  border: 1px solid var(--ntm-border); border-radius: 999px; cursor: pointer; white-space: nowrap;
+}
+button.ntm-dash__fresh:hover { color: var(--ntm-text-primary); border-color: var(--ntm-accent); }
+.ntm-dash__fresh i { width: 6px; height: 6px; border-radius: 50%; background: var(--ntm-text-muted); }
+.ntm-dash__fresh.is-busy { cursor: default; }
+.ntm-dash__fresh.is-busy i { background: var(--ntm-accent); animation: ntm-dash-pulse 1.1s ease-in-out infinite; }
+.ntm-dash__fresh.is-bad i { background: var(--ntm-warning); }
+@keyframes ntm-dash-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+
+/* Chart / Table switch */
+.ntm-dash__seg { display: inline-flex; padding: 2px; background: var(--ntm-elevated); border: 1px solid var(--ntm-border); border-radius: 8px; }
+.ntm-dash__seg button {
+  padding: 2px 10px; font: inherit; font-size: 11.5px; font-weight: 600;
+  color: var(--ntm-text-secondary); background: transparent; border: 0; border-radius: 6px; cursor: pointer;
+}
+.ntm-dash__seg button.is-on { color: var(--ntm-text-primary); background: var(--ntm-panel); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+
+/* ---- Sales / purchase / stock by store (grouped columns, one ₹ axis) ----
+   Same colours as the Procurement workspace trend (--ow-out / --ow-in /
+   --ow-stock): sales green, purchase blue, closing stock red, each with the
+   same hi -> base -> lo gradient. Validated for colour-blind separation on the
+   dark (#162944) and light panels; dark-theme blue is just under 3:1, so every
+   value is also in the tooltip and the Table view. */
+.ntm-dash__cols {
+  --viz-1: #16a34a; --viz-1-hi: #4ade80; --viz-1-lo: #15803d;
+  --viz-2: #2563eb; --viz-2-hi: #60a5fa; --viz-2-lo: #1d4ed8;
+  --viz-3: #dc2626; --viz-3-hi: #f87171; --viz-3-lo: #b91c1c;
+  display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0;
+}
+.ntm-dash__cols .s1 { --c: var(--viz-1); --c-hi: var(--viz-1-hi); --c-lo: var(--viz-1-lo); }
+.ntm-dash__cols .s2 { --c: var(--viz-2); --c-hi: var(--viz-2-hi); --c-lo: var(--viz-2-lo); }
+.ntm-dash__cols .s3 { --c: var(--viz-3); --c-hi: var(--viz-3-hi); --c-lo: var(--viz-3-lo); }
+
+.ntm-dash__cols-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ntm-dash__cols-total {
+  display: flex; flex-direction: column; gap: 2px; padding: 7px 10px;
+  background: var(--ntm-elevated); border: 1px solid var(--ntm-border); border-radius: 8px;
+}
+.ntm-dash__cols-total span { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ntm-text-secondary); }
+.ntm-dash__cols-total b { font-size: 17px; font-weight: 700; color: var(--ntm-text-primary); font-variant-numeric: tabular-nums; }
+.ntm-dash__cols .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: linear-gradient(135deg, var(--c-hi), var(--c)); flex: none; vertical-align: -1px; }
+.ntm-dash__cols-total { border-top: 3px solid var(--c); }
+.ntm-dash__cols .ntm-dash__table th .sw { margin-right: 5px; }
+.ntm-dash__cols .ntm-dash__table td.v { border-left: 2px solid transparent; }
+.ntm-dash__cols .ntm-dash__table td.v.s1 { border-left-color: var(--viz-1); }
+.ntm-dash__cols .ntm-dash__table td.v.s2 { border-left-color: var(--viz-2); }
+.ntm-dash__cols .ntm-dash__table td.v.s3 { border-left-color: var(--viz-3); }
+
+.ntm-dash__cols-plot { position: relative; flex: 1; min-height: 210px; padding: 8px 0 22px 54px; }
+.ntm-dash__cols-area { position: relative; height: 100%; }
+.ntm-dash__cols-tick { position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed var(--ntm-border); }
+.ntm-dash__cols-tick:first-child { border-top-style: solid; }
+.ntm-dash__cols-tick span {
+  position: absolute; right: calc(100% + 8px); top: -7px; font-size: 10.5px; line-height: 1;
+  color: var(--ntm-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.ntm-dash__cols-groups { position: absolute; inset: 0; display: flex; gap: 6px; }
+.ntm-dash__cols-group { position: relative; flex: 1 1 0; min-width: 0; border-radius: 8px; outline: none; cursor: default; }
+.ntm-dash__cols-group:hover,
+.ntm-dash__cols-group:focus-visible { background: rgba(148, 163, 184, 0.12); }
+.ntm-dash__cols-group:focus-visible { box-shadow: 0 0 0 2px var(--ntm-accent); }
+.ntm-dash__cols-group .bars { height: 100%; display: flex; align-items: flex-end; justify-content: center; gap: 2px; }
+.ntm-dash__cols-group .bar {
+  width: clamp(8px, 22%, 28px); min-height: 2px; border-radius: 4px 4px 0 0;
+  background: linear-gradient(180deg, var(--c-hi) 0%, var(--c) 55%, var(--c-lo) 100%);
+  transform-origin: bottom; animation: ntm-dash-grow 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ntm-dash__cols-group .bar.s2 { animation-delay: 60ms; }
+.ntm-dash__cols-group .bar.s3 { animation-delay: 120ms; }
+.ntm-dash__cols-group .x {
+  position: absolute; top: calc(100% + 5px); left: 0; right: 0; text-align: center;
+  font-size: 11px; font-weight: 600; color: var(--ntm-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+@keyframes ntm-dash-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) { .ntm-dash__cols-group .bar { animation: none; } }
+
+/* Right column of the first row: yesterday's sales above recent activity. */
+.ntm-dash__stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ntm-dash__stack > .ntm-dash__panel { flex: 1 1 auto; }
+.ntm-dash__row--wide { align-items: stretch; }
+.ntm-dash__row--wide > .ntm-dash__panel { min-height: 0; }
+
+/* Supplier snapshot: full-width table with grouped headers. */
+.ntm-dash__scroll-x { overflow-x: auto; }
+.ntm-dash__table--suppliers { min-width: 1180px; }
+.ntm-dash__table--suppliers th,
+.ntm-dash__table--suppliers td { white-space: nowrap; }
+.ntm-dash__table--suppliers td.name { max-width: 300px; overflow: hidden; text-overflow: ellipsis; }
+.ntm-dash__table--suppliers tr.grp th {
+  padding-bottom: 0; font-size: 10px; letter-spacing: 0.5px; text-align: center;
+  color: var(--ntm-text-muted); border-bottom: 0;
+}
+.ntm-dash__table--suppliers tr.grp th:not(:empty) { border-bottom: 1px solid var(--ntm-border); }
+.ntm-dash__table--suppliers td small { display: block; font-size: 10.5px; color: var(--ntm-text-muted); }
+.ntm-dash__table--suppliers td.bad,
+.ntm-dash__table--suppliers td.bad b { color: var(--ntm-error); }
+.ntm-dash__table--suppliers tfoot td { border-top: 1px solid var(--ntm-border); font-weight: 650; color: var(--ntm-text-primary); padding-top: 6px; }
+
+/* Quick access: equal cards. auto-fit fills the row (no empty slot at the
+   end), every card in a row has the same height, links sit in a fixed
+   two-column grid with one line each (long names end in "...", full name on
+   hover), and the "+N more" line is always reserved -- so no card is
+   cramped, cut off or overlapping. */
+.ntm-dash__quick {
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  align-items: stretch;
+  gap: 10px;
+  margin-bottom: 24px;
+}
+.ntm-dash__quick-group { display: flex; flex-direction: column; min-width: 0; padding: 10px 12px; }
+.ntm-dash__quick-group header { margin-bottom: 8px; min-width: 0; }
+.ntm-dash__quick-group h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ntm-dash__quick-group > div {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 26px;
+  align-content: start;
+  gap: 5px;
+  min-height: calc(3 * 26px + 2 * 5px);
+}
+.ntm-dash__quick-group a {
+  display: flex; align-items: center; min-width: 0; height: 26px; padding: 0 9px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 7px;
+}
+.ntm-dash__quick-group a span { overflow: hidden; text-overflow: ellipsis; }
+.ntm-dash__quick-group .ntm-dash__more {
+  grid-column: 1 / -1; align-self: end; width: auto; margin: 0; padding: 0; font-size: 11px; line-height: 26px;
+}

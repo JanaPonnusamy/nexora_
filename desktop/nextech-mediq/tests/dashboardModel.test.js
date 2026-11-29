@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formatCompactInr, percentOf, monthKey, summarizeStockStores, barWidths, trendPoints, topSuppliers,
+  niceTicks, stockCoverDays,
 } from '../src/modules/dashboard/dashboardModel.js';
 
 test('formatCompactInr uses Indian units and tolerates bad input', () => {
@@ -76,4 +77,21 @@ test('activityKind and humanizeAction read audit entries', () => {
 test('withShares adds percent of total and survives a zero total', () => {
   assert.deepEqual(withShares([{ value: 1 }, { value: 3 }]).map((r) => r.pct), [25, 75]);
   assert.deepEqual(withShares([{ value: 0 }]).map((r) => r.pct), [0]);
+});
+
+test('niceTicks covers the max with round steps from zero', () => {
+  // NMC month-to-date sales 59.48 L -> 0, 20 L, 40 L, 60 L
+  assert.deepEqual(niceTicks(5948000), [0, 2000000, 4000000, 6000000]);
+  const t = niceTicks(7304525);
+  assert.equal(t[0], 0);
+  assert.ok(t[t.length - 1] >= 7304525);
+  assert.deepEqual(niceTicks(0), [0, 1]);
+  assert.deepEqual(niceTicks(null), [0, 1]);
+});
+
+test('stockCoverDays divides stock by daily cost of sales', () => {
+  // 30 L stock, 31 L sales with 6 L GP over 25 days -> 25 L cost / 25 = 1 L a day -> 30 days
+  assert.equal(stockCoverDays(3000000, 3100000, 600000, 25), 30);
+  assert.equal(stockCoverDays(100, 0, 0, 10), null);
+  assert.equal(stockCoverDays(null, 100, 0, 10), null);
 });

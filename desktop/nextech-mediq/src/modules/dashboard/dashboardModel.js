@@ -135,3 +135,27 @@ export function withShares(rows, key = 'value') {
   const total = sumBy(rows, key);
   return (rows || []).map((row) => ({ ...row, pct: total > 0 ? ((num(row[key]) || 0) / total) * 100 : 0 }));
 }
+
+// Round axis: a "nice" top value and evenly spaced ticks (0 included) that
+// cover `max`, e.g. 59.5 L -> 0, 20 L, 40 L, 60 L.
+export function niceTicks(max, count = 4) {
+  const m = num(max);
+  if (m === null || m <= 0) return [0, 1];
+  const raw = m / count;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((f) => f * mag).find((s) => s >= raw) || 10 * mag;
+  const ticks = [];
+  for (let i = 0; i * step < m + step * 0.001; i += 1) ticks.push(i * step);
+  if (ticks[ticks.length - 1] < m) ticks.push(ticks[ticks.length - 1] + step);
+  return ticks;
+}
+
+// How many days of sales the closing stock covers: stock (at cost) divided by
+// the month-to-date cost of sales per day. Null when there were no sales.
+export function stockCoverDays(stock, sales, gp, daysElapsed) {
+  const s = num(stock);
+  const cost = (num(sales) || 0) - (num(gp) || 0);
+  const days = Math.max(1, num(daysElapsed) || 1);
+  if (s === null || cost <= 0) return null;
+  return s / (cost / days);
+}

@@ -116,7 +116,7 @@ export function OwDocumentCard({ kind, store, row, productCode, onClose }) {
                     <tr key={i} ref={current ? currentRef : undefined} className={`${current ? 'ow-doc-current' : ''}${Number(l.FreeQty) > 0 ? ' ow-freerow' : ''}`}>
                       <td className="ow-num">{i + 1}</td>
                       {columns.map(([key, , type]) => (
-                        <td key={key} className={type === 'name' ? 'ow-doc-name' : type === 'text' || type === 'date' ? undefined : 'ow-num'} title={type === 'name' ? l[key] || '' : undefined}>
+                        <td key={key} className={type === 'name' ? 'ow-doc-name' : type === 'text' || type === 'date' ? undefined : `ow-num${key === 'FreeQty' ? ' ow-col-free' : ''}`} title={type === 'name' ? l[key] || '' : undefined}>
                           {type === 'name' ? (l[key] || `#${l.ProductCode}`) : owFmtDocCell(type, l[key])}
                         </td>
                       ))}

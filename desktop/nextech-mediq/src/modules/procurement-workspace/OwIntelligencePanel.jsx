@@ -160,7 +160,7 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
               {purchaseRows.map((row, i) => (
                 <tr key={i} className={`ow-intel-clickable${Number(row.FreeQty) > 0 ? ' ow-freerow' : ''}`} title="Click to see the whole purchase invoice" onClick={() => onPurchaseSelect?.(row)}>
                   <td className="ow-num">{fmtOwQty(row.RStock)}</td>
-                  <td className="ow-num">{fmtOwQty(row.FreeQty)}</td>
+                  <td className="ow-num ow-col-free">{fmtOwQty(row.FreeQty)}</td>
                   <td className="ow-num ow-grp">{fmtOwPct(row.DIS)}</td>
                   <td className="ow-num">{fmtOwPct(owLandingPct(row.PTR, row.ItemCost))}</td>
                   <td className="ow-num ow-grp ow-col-cost">{fmtOwMoney(row.ItemCost)}</td>

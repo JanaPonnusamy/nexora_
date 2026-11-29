@@ -62,3 +62,24 @@ def test_merge_live_only_supplier_and_warehouse_label():
     assert by["ST_2"]["is_warehouse"] is True
     assert "Warehouse" in by["ST_2"]["supplier_name"]
     assert "warehouse" in rank_suppliers(merged)[[r["supplier_code"] for r in rank_suppliers(merged)].index("ST_2")]["tags"]
+
+
+def test_other_stores_failure_still_returns_suppliers(monkeypatch):
+    """A crash in the secondary 'other stores' lookup must not take the
+    supplier cards down with it (it used to 500 the whole endpoint, which the
+    desktop app showed as 'Failed to fetch')."""
+    from modules.procurement import suggestion_service as svc
+
+    monkeypatch.setattr(svc.repo, "purchase_suppliers", lambda *a: [
+        {"supplier_code": "1", "supplier_name": "S1", "purchase_frequency": 3,
+         "last_grn_date": "2026-11-10", "last_purchase_rate": 54.86},
+    ])
+    monkeypatch.setattr(svc.repo, "live_supplier_stock", lambda *a: [])
+
+    def _boom(*a):
+        raise RuntimeError("mapping lookup failed")
+
+    monkeypatch.setattr(svc, "other_stores", _boom)
+    out = svc.product_suggestions("t1", "s1", "461")
+    assert [s["supplier_code"] for s in out["suppliers"]] == ["1"]
+    assert out["other_stores"] == [] and out["non_moving_stock"] == 0

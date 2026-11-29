@@ -446,14 +446,28 @@ def _contribution_rows(rows):
     return kept, summary
 
 
+def _fy_start(to_date):
+    """1 April of the financial year that `to_date` (YYYY-MM-DD) falls in."""
+    from datetime import date
+    try:
+        d = date.fromisoformat(to_date)
+    except ValueError:
+        d = date.today()
+    return date(d.year if d.month >= 4 else d.year - 1, 4, 1).isoformat()
+
+
 def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expiry_days=90):
     """Key report: supplier-wise stock, sales, margin on sale, plus stock aging
-    (non-moving, expiring within N days, already expired). Values at cost."""
+    (non-moving, expiring within N days, already expired). Values at cost;
+    stock also at MRP. Expiry returns to the supplier for the financial year
+    to date: given / received at cost and MRP, loss = given - received at cost."""
     if not tenant_id:
         raise HTTPException(status_code=400, detail="tenant_id is required")
     if not (from_date and to_date):
         raise HTTPException(status_code=400, detail="from and to dates are required")
-    _, raw = repo.supplier_overview(tenant_id, store_id or None, from_date, to_date, nm_days, expiry_days)
+    expiry_from = _fy_start(to_date)
+    _, raw = repo.supplier_overview(tenant_id, store_id or None, from_date, to_date, nm_days, expiry_days,
+                                    expiry_from=expiry_from, expiry_to=to_date)
     f = lambda v: float(v or 0)
     pct = lambda part, whole: round(part / whole * 100, 2) if whole else 0.0
     rows = []
@@ -461,13 +475,19 @@ def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expir
         stock, sales, cost = f(r["StockValue"]), f(r["Sales"]), f(r["SalesCost"])
         nm, soon, gone = f(r["NonMovingValue"]), f(r["ExpiringValue"]), f(r["ExpiredValue"])
         out = f(r["Outstanding"])
-        if not (stock or sales or out):
+        eg_c, eg_m = f(r.get("ExpiryGivenCost")), f(r.get("ExpiryGivenMrp"))
+        er_c, er_m = f(r.get("ExpiryReceivedCost")), f(r.get("ExpiryReceivedMrp"))
+        if not (stock or sales or out or eg_c):
             continue
         rows.append({
             "Supplier": r["Supplier"], "Items": int(r["Items"] or 0),
-            "StockValue": round(stock, 2), "Sales": round(sales, 2),
+            "StockValue": round(stock, 2), "StockMrpValue": round(f(r.get("StockMrpValue")), 2),
+            "Sales": round(sales, 2),
             "Margin": round(sales - cost, 2), "MarginPercent": pct(sales - cost, sales),
             "NonMovingValue": round(nm, 2), "NonMovingPercent": pct(nm, stock),
+            "ExpiryGivenCost": round(eg_c, 2), "ExpiryGivenMrp": round(eg_m, 2),
+            "ExpiryReceivedCost": round(er_c, 2), "ExpiryReceivedMrp": round(er_m, 2),
+            "ExpiryLossCost": round(eg_c - er_c, 2),
             "ExpiringValue": round(soon, 2), "ExpiringPercent": pct(soon, stock),
             "ExpiredValue": round(gone, 2), "ExpiredPercent": pct(gone, stock),
             "AtRiskValue": round(nm + soon + gone, 2), "AtRiskPercent": pct(nm + soon + gone, stock),
@@ -480,7 +500,11 @@ def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expir
     stock_t, sales_t, margin_t = t("StockValue"), t("Sales"), t("Margin")
     totals = {
         "Supplier": "Total", "Items": sum(x["Items"] for x in rows),
-        "StockValue": stock_t, "Sales": sales_t, "Margin": margin_t, "MarginPercent": pct(margin_t, sales_t),
+        "StockValue": stock_t, "StockMrpValue": t("StockMrpValue"),
+        "Sales": sales_t, "Margin": margin_t, "MarginPercent": pct(margin_t, sales_t),
+        "ExpiryGivenCost": t("ExpiryGivenCost"), "ExpiryGivenMrp": t("ExpiryGivenMrp"),
+        "ExpiryReceivedCost": t("ExpiryReceivedCost"), "ExpiryReceivedMrp": t("ExpiryReceivedMrp"),
+        "ExpiryLossCost": t("ExpiryLossCost"),
         "NonMovingValue": t("NonMovingValue"), "NonMovingPercent": pct(t("NonMovingValue"), stock_t),
         "ExpiringValue": t("ExpiringValue"), "ExpiringPercent": pct(t("ExpiringValue"), stock_t),
         "ExpiredValue": t("ExpiredValue"), "ExpiredPercent": pct(t("ExpiredValue"), stock_t),
@@ -491,6 +515,7 @@ def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expir
     return {
         "success": True, "scope": "store" if store_id else "all-stores",
         "from": from_date, "to": to_date, "nm_days": int(nm_days), "expiry_days": int(expiry_days),
+        "expiry_from": expiry_from, "expiry_to": to_date,
         "rows": rows, "totals": totals,
     }
 

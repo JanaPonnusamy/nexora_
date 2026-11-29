@@ -1,4 +1,6 @@
-from datetime import datetime
+import threading
+import time
+from datetime import date as _date, datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -12,6 +14,37 @@ from modules.procurement.reports.report_service import ReportService
 router = APIRouter(prefix="/reports", tags=["Procurement Reports"])
 
 report_service = ReportService()
+
+# Short read-through cache for the two Dashboard reports (month KPIs ~10 s and
+# daily summary ~25 s cold). Several users opening the dashboard within a few
+# minutes then share ONE query instead of each re-running it; a per-key lock
+# makes concurrent first requests wait for that one run. Per process, in
+# memory; the data only changes when stores sync, so minutes-old is fine.
+_DASH_TTL_SECONDS = 5 * 60
+_DAILY_TTL_SECONDS = 10 * 60
+_CACHE_MAX_KEYS = 200
+_cache: dict = {}
+_cache_locks: dict = {}
+_cache_guard = threading.Lock()
+
+
+def _cached(key, ttl, compute):
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    with _cache_guard:
+        lock = _cache_locks.setdefault(key, threading.Lock())
+    with lock:
+        hit = _cache.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+        value = compute()
+        _cache[key] = (time.time(), value)
+        if len(_cache) > _CACHE_MAX_KEYS:
+            oldest = sorted(_cache.items(), key=lambda kv: kv[1][0])[: len(_cache) - _CACHE_MAX_KEYS]
+            for k, _ in oldest:
+                _cache.pop(k, None)
+        return value
 
 
 @router.get("/health")
@@ -28,7 +61,11 @@ def dashboard(
     current_user: dict = Depends(get_current_user),
 ):
     assert_tenant_access(current_user, tenant_id)
-    return report_service.dashboard(tenant_id, from_month, to_month, source)
+    return _cached(
+        ("dashboard", str(tenant_id).upper(), from_month, to_month, str(source).upper()),
+        _DASH_TTL_SECONDS,
+        lambda: report_service.dashboard(tenant_id, from_month, to_month, source),
+    )
 
 
 @router.get("/store-analysis")
@@ -191,7 +228,12 @@ def daily_summary(
     """Previous-day (default) sales per store, split by bill series, plus the
     stock-correction (series SA) value. Final after 09:30."""
     assert_tenant_access(current_user, tenant_id)
-    return report_service.daily_summary(tenant_id, date)
+    # No date = "the previous day", which moves at midnight: key on today too.
+    return _cached(
+        ("daily", str(tenant_id).upper(), date or f"default:{_date.today().isoformat()}"),
+        _DAILY_TTL_SECONDS,
+        lambda: report_service.daily_summary(tenant_id, date),
+    )
 
 
 @router.get("/daily-summary/export.xlsx")
