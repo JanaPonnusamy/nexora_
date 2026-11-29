@@ -400,6 +400,14 @@ export const NAV_GROUPS = [
         sectionLabel: 'Synchronization',
       },
       {
+        id: 'platform-hos',
+        label: 'Platform HOs',
+        path: '/sync/platform-hos',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'building',
+        description: 'The platform HO and every HO linked below it: add an HO, test its LAN/public link, and see its stores and devices. Super admin only.',
+      },
+      {
         id: 'administration',
         label: 'Administration',
         path: '/administration',
