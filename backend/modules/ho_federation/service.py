@@ -24,6 +24,22 @@ _TIMEOUT = float(os.getenv("NEXORA_HO_FEDERATION_TIMEOUT", "12"))
 _HOME_LABEL = os.getenv("NEXORA_HO_LABEL", "This HO")
 
 
+def _home_label() -> str:
+    """This node's name in results: its Platform Hub registry name when it is
+    the platform HO (so the UI can match it to its registry card), else
+    NEXORA_HO_LABEL."""
+    try:
+        from modules.platform_hub import repository, service
+
+        if service.platform_mode():
+            node = repository.self_node()
+            if node:
+                return node["label"]
+    except Exception:
+        pass
+    return os.getenv("NEXORA_HO_LABEL", _HOME_LABEL)
+
+
 def _peer_headers() -> dict:
     """Peer secret for the _local-* endpoints, plus a federation assertion as
     the bearer token -- without one, a peer's require_auth middleware rejects
@@ -108,9 +124,9 @@ def fan_out(path: str, params: dict | None = None) -> dict:
     results = []
     try:
         data = _get_local(path, params)
-        results.append({"ho": _HOME_LABEL, "ho_id": _self_ho_id(), "url": None, "is_self": True, "ok": True, "data": data})
+        results.append({"ho": _home_label(), "ho_id": _self_ho_id(), "url": None, "is_self": True, "ok": True, "data": data})
     except Exception as ex:  # local failure still isolated, same as a peer's
-        results.append({"ho": _HOME_LABEL, "ho_id": _self_ho_id(), "url": None, "is_self": True, "ok": False, "error": str(ex)})
+        results.append({"ho": _home_label(), "ho_id": _self_ho_id(), "url": None, "is_self": True, "ok": False, "error": str(ex)})
 
     headers = _peer_headers()
     for peer in list_peers():
@@ -135,12 +151,12 @@ def all_stores() -> dict:
         if not r["ok"]:
             continue
         for s in (r["data"] or []):
-            stores.append({**s, "ho": r["ho"], "ho_url": r["url"]})
+            stores.append({**s, "ho": r["ho"], "ho_id": r.get("ho_id"), "ho_url": r["url"]})
     return {
         "stores": stores,
         "ho_count": len(fanned["results"]),
         "ho_ok_count": fanned["ok_count"],
-        "errors": [{"ho": r["ho"], "error": r.get("error")} for r in fanned["results"] if not r["ok"]],
+        "errors": [{"ho": r["ho"], "ho_id": r.get("ho_id"), "error": r.get("error")} for r in fanned["results"] if not r["ok"]],
     }
 
 
@@ -154,12 +170,12 @@ def search_stock(query: str, only_stock: bool = False) -> dict:
         if not r["ok"]:
             continue
         for row in (r["data"] or []):
-            rows.append({**row, "ho": r["ho"], "ho_url": r["url"]})
+            rows.append({**row, "ho": r["ho"], "ho_id": r.get("ho_id"), "ho_url": r["url"]})
     return {
         "rows": rows,
         "ho_count": len(fanned["results"]),
         "ho_ok_count": fanned["ok_count"],
-        "errors": [{"ho": r["ho"], "error": r.get("error")} for r in fanned["results"] if not r["ok"]],
+        "errors": [{"ho": r["ho"], "ho_id": r.get("ho_id"), "error": r.get("error")} for r in fanned["results"] if not r["ok"]],
     }
 
 
@@ -173,7 +189,7 @@ def health() -> dict:
     for r in status_fanned["results"]:
         sync = sync_by_ho.get(r["ho"], {})
         nodes.append({
-            "ho": r["ho"], "url": r["url"], "is_self": r["is_self"],
+            "ho": r["ho"], "ho_id": r.get("ho_id"), "url": r["url"], "is_self": r["is_self"],
             "reachable": r["ok"],
             "status": r.get("data") if r["ok"] else None,
             "status_error": r.get("error"),
@@ -199,5 +215,5 @@ def all_devices() -> dict:
         "devices": devices,
         "ho_count": len(fanned["results"]),
         "ho_ok_count": fanned["ok_count"],
-        "errors": [{"ho": r["ho"], "error": r.get("error")} for r in fanned["results"] if not r["ok"]],
+        "errors": [{"ho": r["ho"], "ho_id": r.get("ho_id"), "error": r.get("error")} for r in fanned["results"] if not r["ok"]],
     }

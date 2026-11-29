@@ -87,7 +87,9 @@ def assert_tenant_access(user: dict, tenant_id) -> None:
     """Raise 403 if a non-broad user asks for a tenant that isn't their own."""
     if has_unrestricted_scope(user):
         return
-    if str(user.get("tenant_id") or "") != str(tenant_id or ""):
+    # GUIDs: SQL Server hands them out upper-case, the platform directory
+    # lower-case -- compare without case.
+    if str(user.get("tenant_id") or "").strip().lower() != str(tenant_id or "").strip().lower():
         raise HTTPException(status_code=403, detail="You do not have access to this tenant.")
 
 

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from services.tenant_service import TenantService
 from dtos.tenant_request import TenantRequest, TenantStatusRequest
 from dependencies.auth import get_current_user_optional, get_current_user
-from dependencies.store_scope import has_unrestricted_scope
+from dependencies.store_scope import assert_tenant_access, has_unrestricted_scope, require_super_admin
 from modules.audit.writer import record_audit
 from modules.audit.diff import compute_mutation_diff
 from modules.audit.context import AuditContext
@@ -36,14 +36,18 @@ def get_tenants(current_user: dict | None = Depends(get_current_user_optional)):
     return [t for t in tenants if t["tenant_id"] == own_tenant_id]
 
 @router.get("/{tenant_id}")
-def get_tenant(tenant_id: str):
+def get_tenant(tenant_id: str, current_user: dict | None = Depends(get_current_user_optional)):
+    # Same rule as the list above: only a super admin/platform user (or the
+    # setup-token flow) may read a tenant other than their own.
+    if current_user is not None:
+        assert_tenant_access(current_user, tenant_id)
     r = TenantService().get_by_id(tenant_id)
     if not r:
         raise HTTPException(status_code=404, detail="Tenant Not Found")
     return _serialize(r)
 
 @router.post("", status_code=201)
-def create_tenant(body: TenantRequest, request: Request, current_user: dict = Depends(get_current_user)):
+def create_tenant(body: TenantRequest, request: Request, current_user: dict = Depends(require_super_admin)):
     new_id = TenantService().create(
         body.tenant_code, body.tenant_abbreviation, body.tenant_name, body.db_name, body.legacy_db_name
     )
@@ -64,7 +68,7 @@ def create_tenant(body: TenantRequest, request: Request, current_user: dict = De
     return serialized
 
 @router.put("/{tenant_id}")
-def update_tenant(tenant_id: str, body: TenantRequest, request: Request, current_user: dict = Depends(get_current_user)):
+def update_tenant(tenant_id: str, body: TenantRequest, request: Request, current_user: dict = Depends(require_super_admin)):
     existing = TenantService().get_by_id(tenant_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Tenant Not Found")
@@ -94,7 +98,7 @@ def update_tenant(tenant_id: str, body: TenantRequest, request: Request, current
     return after
 
 @router.patch("/{tenant_id}/status")
-def set_tenant_status(tenant_id: str, body: TenantStatusRequest, request: Request, current_user: dict = Depends(get_current_user)):
+def set_tenant_status(tenant_id: str, body: TenantStatusRequest, request: Request, current_user: dict = Depends(require_super_admin)):
     existing = TenantService().get_by_id(tenant_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Tenant Not Found")

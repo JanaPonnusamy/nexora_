@@ -20,6 +20,21 @@
 .phub-dialog { width: min(460px, calc(100vw - 32px)); background: var(--ntm-panel); border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-md); padding: 18px; display: flex; flex-direction: column; gap: 10px; color: var(--ntm-text-primary); }
 .phub-dialog h3 { margin: 0 0 4px; }
 .phub-dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ntm-text-secondary); }
-.phub-dialog input[type='text'], .phub-dialog input:not([type]) { font: inherit; font-size: 13px; background: var(--ntm-elevated); color: var(--ntm-text-primary); border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); padding: 6px 10px; }
+.phub-dialog input[type='text'], .phub-dialog input[type='password'], .phub-dialog input:not([type]), .phub-dialog select, .phub-test-row select { font: inherit; font-size: 13px; background: var(--ntm-elevated); color: var(--ntm-text-primary); border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); padding: 6px 10px; }
 .phub-dialog .phub-check { flex-direction: row; align-items: center; gap: 6px; }
 .phub-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+/* Tenants section */
+.phub-tenants { margin-top: 18px; display: flex; flex-direction: column; gap: 8px; }
+.phub-tenants .phub-bar { margin-bottom: 0; }
+.phub-hint { font-size: 12.5px; color: var(--ntm-text-secondary); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.phub-linkbtn { font: inherit; font-size: 12px; font-weight: 600; color: var(--ntm-teal); background: none; border: 1px solid var(--ntm-border); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+.phub-muted { color: var(--ntm-text-muted); }
+.phub-row-actions { display: flex; gap: 6px; white-space: nowrap; }
+.phub-dialog--wide { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; }
+.phub-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.phub-span2 { grid-column: 1 / -1; }
+.phub-section-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ntm-text-muted); margin-top: 4px; }
+.phub-test-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+.phub-import-list { max-height: 320px; overflow: auto; }
+@media (max-width: 560px) { .phub-form-grid { grid-template-columns: 1fr; } }

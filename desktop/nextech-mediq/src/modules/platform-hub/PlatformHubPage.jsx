@@ -9,10 +9,25 @@ import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { federationStores } from '../../services/hoFederationService.js';
 import {
   platformStatus, listHoNodes, createHoNode, updateHoNode, deleteHoNode, testHoNode, federationDevices,
+  listTenantLinks,
 } from '../../services/platformHubService.js';
+import { useAuth } from '../../contexts/AuthContext.jsx';
+import { TenantRegistry } from './TenantRegistry.jsx';
 import './platformHub.css';
 
 const EMPTY = { ho_code: '', label: '', lan_url: '', public_url: '', notes: '', is_active: true, is_self: false };
+
+// Rows from the federation fan-out carry the HO's registry id (ho_id); older
+// HO backends only send its name, so fall back to that.
+function belongsTo(row, node) {
+  if (row?.ho_id) return String(row.ho_id).toLowerCase() === String(node.ho_id).toLowerCase();
+  return row?.ho === node.label;
+}
+
+function deviceStore(d) {
+  const first = (d.stores || [])[0];
+  return first?.store_name || first?.store_code || '(unassigned)';
+}
 
 function ago(iso) {
   if (!iso) return 'never';
@@ -57,6 +72,7 @@ function HoDialog({ initial, onClose, onSaved }) {
         <label>Public URL<input value={form.public_url || ''} onChange={set('public_url')} placeholder="https://ho.qvault.in" /></label>
         <label>Notes<input value={form.notes || ''} onChange={set('notes')} /></label>
         <label className="phub-check"><input type="checkbox" checked={form.is_active} onChange={(e) => setForm((f) => ({ ...f, is_active: e.target.checked }))} /> Active</label>
+        <label className="phub-check"><input type="checkbox" checked={Boolean(form.is_self)} onChange={(e) => setForm((f) => ({ ...f, is_self: e.target.checked }))} /> This is the platform HO (the one MediQ connects to)</label>
         {error && <div className="status-line error">{error}</div>}
         <div className="phub-actions">
           <button type="button" className="ntm-button ntm-button--secondary" onClick={onClose} disabled={busy}>Cancel</button>
@@ -68,7 +84,7 @@ function HoDialog({ initial, onClose, onSaved }) {
   );
 }
 
-function HoCard({ node, stores, devices, reachable, error, onEdit, onDelete }) {
+function HoCard({ node, stores, devices, reachable, error, tenantNames, onEdit, onDelete }) {
   const [open, setOpen] = useState(false);
   const [test, setTest] = useState(null);
   const [testing, setTesting] = useState(false);
@@ -81,7 +97,7 @@ function HoCard({ node, stores, devices, reachable, error, onEdit, onDelete }) {
   const devicesByStore = useMemo(() => {
     const byStore = new Map();
     devices.forEach((d) => {
-      const key = (d.store_names && d.store_names[0]) || d.store_name || '(unassigned)';
+      const key = deviceStore(d);
       if (!byStore.has(key)) byStore.set(key, []);
       byStore.get(key).push(d);
     });
@@ -124,7 +140,7 @@ function HoCard({ node, stores, devices, reachable, error, onEdit, onDelete }) {
               <tbody>
                 {stores.map((s, i) => (
                   <tr key={`${s.store_id}-${i}`}>
-                    <td className="trp-left">{s.tenant_name || s.tenant_id}</td>
+                    <td className="trp-left">{s.tenant_name || tenantNames.get(String(s.tenant_id).toLowerCase()) || s.tenant_id}</td>
                     <td className="trp-left">{s.store_name}</td>
                     <td className="trp-left">{s.store_code}</td>
                     <td className="trp-center">{s.is_active ? '✓' : <span className="rta-warn">no</span>}</td>
@@ -165,31 +181,46 @@ export function PlatformHubPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [dialog, setDialog] = useState(null);
+  const [tenantLinks, setTenantLinks] = useState({ tenants: [], unlinked_local: [] });
+  const { refreshDirectory } = useAuth();
 
   const load = useCallback(() => {
     setLoading(true); setError('');
-    Promise.allSettled([platformStatus(), listHoNodes(), federationStores(), federationDevices()])
-      .then(([st, ho, sto, dev]) => {
+    Promise.allSettled([platformStatus(), listHoNodes(), federationStores(), federationDevices(), listTenantLinks()])
+      .then(([st, ho, sto, dev, links]) => {
         if (st.status === 'fulfilled') setStatus(st.value);
         if (ho.status === 'fulfilled') setNodes(ho.value.nodes || []);
         else setError(ho.reason?.message || 'Could not read the HO registry');
         if (sto.status === 'fulfilled') setStores(sto.value);
         if (dev.status === 'fulfilled') setDevices(dev.value);
+        if (links.status === 'fulfilled') setTenantLinks(links.value);
       })
       .finally(() => setLoading(false));
   }, []);
   useEffect(load, [load]);
 
+  // A registry change alters which tenants the top-bar switcher offers and
+  // which HO serves them, so reload that too.
+  const changed = useCallback(() => { load(); refreshDirectory?.(); }, [load, refreshDirectory]);
+
+  const tenantNames = useMemo(() => {
+    const names = new Map();
+    [...(tenantLinks.unlinked_local || []), ...(tenantLinks.tenants || [])].forEach((t) => {
+      names.set(String(t.tenant_id).toLowerCase(), t.tenant_name || t.tenant_code);
+    });
+    return names;
+  }, [tenantLinks]);
+
   const remove = async (node) => {
     if (!window.confirm(`Remove HO "${node.label}" from the platform? Its stores and devices stay on that HO.`)) return;
-    try { await deleteHoNode(node.ho_id); load(); } catch (err) { setError(err.message || 'Could not remove the HO'); }
+    try { await deleteHoNode(node.ho_id); changed(); } catch (err) { setError(err.message || 'Could not remove the HO'); }
   };
 
-  const errorFor = (label) => [...(stores.errors || []), ...(devices.errors || [])].find((e) => e.ho === label)?.error;
-  const rows = useMemo(() => nodes.filter((n) => n.is_active || n.is_self || true), [nodes]);
+  const errorFor = (node) => [...(stores.errors || []), ...(devices.errors || [])].find((e) => belongsTo(e, node))?.error;
+  const rows = nodes;
 
   return (
-    <PageLayout title="Platform" description="The platform HO and every HO linked below it. Stores and devices are read live from each HO through the platform HO." dense>
+    <PageLayout title="Platform HOs & Tenants" description="The platform HO, every HO linked below it, and which HO serves each tenant (with that tenant's database). Stores and devices are read live from each HO through the platform HO." dense>
       <div className="phub-bar">
         <span className="status-line">
           {status?.platform_mode ? 'This HO is the platform HO' : 'This HO is not in platform mode — only its own registry is shown'}
@@ -202,15 +233,18 @@ export function PlatformHubPage() {
       {error && <div className="status-line error">{error}</div>}
       <div className="phub-grid">
         {rows.map((node) => {
-          const err = errorFor(node.label);
+          const err = errorFor(node);
+          const nodeStores = (stores.stores || []).filter((s) => belongsTo(s, node));
+          const nodeDevices = (devices.devices || []).filter((d) => belongsTo(d, node));
           return (
             <HoCard
               key={node.ho_id}
               node={node}
-              stores={(stores.stores || []).filter((s) => s.ho === node.label)}
-              devices={(devices.devices || []).filter((d) => d.ho === node.label)}
-              reachable={err ? false : (stores.stores || []).some((s) => s.ho === node.label) || (devices.devices || []).some((d) => d.ho === node.label) ? true : undefined}
+              stores={nodeStores}
+              devices={nodeDevices}
+              reachable={err ? false : nodeStores.length || nodeDevices.length ? true : undefined}
               error={err}
+              tenantNames={tenantNames}
               onEdit={(n) => setDialog(n)}
               onDelete={remove}
             />
@@ -218,7 +252,8 @@ export function PlatformHubPage() {
         })}
         {!rows.length && !loading && <div className="empty-state">No HOs registered yet. Use “Add HO” to link one.</div>}
       </div>
-      {dialog && <HoDialog initial={dialog.ho_id ? dialog : null} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load(); }} />}
+      <TenantRegistry nodes={nodes} links={tenantLinks.tenants || []} unlinkedLocal={tenantLinks.unlinked_local || []} onChanged={changed} />
+      {dialog && <HoDialog initial={dialog.ho_id ? dialog : null} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); changed(); }} />}
     </PageLayout>
   );
 }

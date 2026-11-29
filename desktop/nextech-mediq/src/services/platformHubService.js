@@ -44,3 +44,38 @@ export function saveTenantLink(tenantId, body) {
 export function federationDevices() {
   return apiGet('/api/federation/devices');
 }
+
+export function deleteTenantLink(tenantId) {
+  return apiDelete(`/api/platform-hub/tenants/${encodeURIComponent(tenantId)}`);
+}
+
+/** Link tenants an HO already holds (code/name/DB names are read from it). */
+export function importTenants(hoId, tenantIds) {
+  return apiPost('/api/platform-hub/tenants/import', { ho_id: hoId, tenant_ids: tenantIds });
+}
+
+/** Try DB settings. With tenant_id and no db_password, the stored password is used.
+ *  The password is never sent back. */
+export function testTenantDb(body) {
+  return apiPost('/api/platform-hub/tenants/test-db', body, { timeoutMs: 30000 });
+}
+
+// The tenant record itself lives on the HO that serves it (dbo.tenants there).
+// These go through the platform gateway to that HO: X-Nexora-HO names it
+// explicitly, overriding the HO of whatever tenant is selected in the top bar.
+function onHo(hoId) {
+  return { headers: { 'X-Nexora-HO': hoId } };
+}
+
+/** Create a brand-new tenant on the given HO; returns it with its new tenant_id. */
+export function createTenantOnHo(hoId, body) {
+  return apiPost('/api/tenants', body, onHo(hoId));
+}
+
+export function getTenantOnHo(hoId, tenantId) {
+  return apiGet(`/api/tenants/${encodeURIComponent(tenantId)}`, onHo(hoId));
+}
+
+export function updateTenantOnHo(hoId, tenantId, body) {
+  return apiPut(`/api/tenants/${encodeURIComponent(tenantId)}`, body, onHo(hoId));
+}
