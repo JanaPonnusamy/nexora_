@@ -61,12 +61,46 @@ def _parse_tenants():
 
 
 def known_tenants():
-    """Engine-local tenant keys this backend is configured to reach."""
-    return sorted(_parse_tenants().keys())
+    """Engine-local tenant keys this backend is configured to reach (env
+    entries plus, on the platform HO, registry tenants with DB settings)."""
+    keys = set(_parse_tenants().keys())
+    try:
+        from modules.platform_hub import repository, service
+
+        if service.platform_mode():
+            keys.update(str(l["tenant_code"]).strip().upper() for l in repository.list_links()
+                        if l["is_active"] and l.get("db_server") and l.get("tenant_code"))
+    except Exception:
+        pass
+    return sorted(keys)
 
 
 def _tenant_conf(tenant_key):
     return _parse_tenants().get(str(tenant_key or "").upper())
+
+
+def _registry_connection_string(tenant_key):
+    """Platform HO: a tenant's DB settings from the Tenants & HOs screen
+    (modules.platform_hub), matched by tenant code. Purchase data lives in the
+    tenant's legacy Order DB when one is set, else its main DB. Env entries
+    above still win, so existing setups are unchanged."""
+    try:
+        from modules.platform_hub import repository, service
+
+        if not service.platform_mode():
+            return None
+        key = str(tenant_key or "").strip().upper()
+        link = next((l for l in repository.list_links()
+                     if l["is_active"] and str(l["tenant_code"] or "").strip().upper() == key
+                     and l.get("db_server")), None)
+        if not link:
+            return None
+        database = link.get("legacy_db_name") or link.get("db_database")
+        if not database:
+            return None
+        return service.tenant_connection_string(link, repository.link_db_password(link["tenant_id"]), database)
+    except Exception:
+        return None
 
 
 def connection_string(tenant_key):
@@ -80,6 +114,9 @@ def connection_string(tenant_key):
             f"PWD={conf['password']};"
             "TrustServerCertificate=yes;"
         )
+    registry = _registry_connection_string(tenant_key)
+    if registry:
+        return registry
     # NATHAN is this backend's own platform DB (DB_SERVER/DB_DATABASE in
     # backend/.env) -- no separate SUPPLIER_RATE_ENGINE_TENANTS entry needed
     # unless Nathan's purchase data is ever moved off this instance.

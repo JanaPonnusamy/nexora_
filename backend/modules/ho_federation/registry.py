@@ -17,7 +17,28 @@ from __future__ import annotations
 import os
 
 
+def _registry_peers() -> list[dict] | None:
+    """Active remote HOs from the Platform Hub registry (platform HO only).
+    None when the registry isn't in use, so the env fallbacks apply."""
+    try:
+        from modules.platform_hub import repository, service
+
+        if not service.platform_mode():
+            return None
+        nodes = [n for n in repository.list_nodes(use_cache=True) if n["is_active"] and not n["is_self"]]
+        if not nodes:
+            return None
+        return [{"label": n["label"], "url": service.base_url(n), "ho_id": n["ho_id"]} for n in nodes]
+    except Exception:
+        return None
+
+
 def list_peers() -> list[dict]:
+    """Registry (Tenants & HOs screen) first, then NEXORA_HO_PEERS, then
+    NEXORA_HO_NODES."""
+    registry = _registry_peers()
+    if registry is not None:
+        return registry
     env = os.getenv("NEXORA_HO_PEERS", "").strip()
     if env:
         peers = []

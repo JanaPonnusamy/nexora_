@@ -8,6 +8,7 @@
 import { apiGet, apiPost, apiPut } from '../api/client.js';
 import { getSession } from './sessionStore.js';
 import { resolveApiBaseUrl } from './settingsStore.js';
+import { hoRoutingHeaders } from './hoRouting.js';
 
 function qs(params) {
   const search = new URLSearchParams();
@@ -152,7 +153,7 @@ async function fetchBlob(path) {
   const token = getSession()?.token || '';
   const url = `${String(resolveApiBaseUrl() || '').replace(/\/+$/, '')}/${String(path).replace(/^\/+/, '')}`;
   const response = await fetch(url, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers: { ...hoRoutingHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
   if (!response.ok) {
     let message = `Request failed with status ${response.status}`;

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { login as loginRequest, logout as logoutRequest, currentUser, devSkipLogin } from '../services/authService.js';
-import { listStores, listTenants } from '../services/directoryService.js';
+import { listStores, listTenants, platformDirectory } from '../services/directoryService.js';
+import { isSuperAdmin } from '../navigation/access.js';
 import {
   clearSession,
   consumeSessionEndReason,
@@ -23,6 +24,11 @@ export function AuthProvider({ children }) {
   const [stores, setStores] = useState([]);
   const [directoryError, setDirectoryError] = useState(null);
   const [directoryLoading, setDirectoryLoading] = useState(false);
+  // Platform HO (super admin): the registered HOs and any HO that could not
+  // be reached while loading the directory.
+  const [hos, setHos] = useState([]);
+  const [directoryWarnings, setDirectoryWarnings] = useState([]);
+  const [directoryVersion, setDirectoryVersion] = useState(0);
 
   useEffect(() => {
     const onUnauthorized = (event) => {
@@ -30,6 +36,8 @@ export function AuthProvider({ children }) {
       setUser(null);
       setTenants([]);
       setStores([]);
+      setHos([]);
+      setDirectoryWarnings([]);
       setDirectoryError(null);
       setNotice(event.detail?.message || 'Your session is no longer valid. Sign in again.');
     };
@@ -73,11 +81,21 @@ export function AuthProvider({ children }) {
     let cancelled = false;
     setDirectoryLoading(true);
     setDirectoryError(null);
-    Promise.all([listTenants(), listStores()])
-      .then(([tenantRows, storeRows]) => {
+    // A super admin signed in through the platform HO sees every HO's tenants
+    // and stores; everyone else gets their own HO's (already tenant-scoped)
+    // directory -- a pinned tenant user's calls are routed to their own HO.
+    const session = getSession();
+    const crossHo = Boolean(session?.platform && !session?.pinnedHo && isSuperAdmin(user));
+    const load = crossHo
+      ? platformDirectory()
+      : Promise.all([listTenants(), listStores()]).then(([t, s]) => ({ tenants: t, stores: s, hos: [], errors: [] }));
+    load
+      .then(({ tenants: tenantRows, stores: storeRows, hos: hoRows, errors }) => {
         if (cancelled) return;
         setTenants(tenantRows);
         setStores(storeRows);
+        setHos(hoRows);
+        setDirectoryWarnings(errors);
         setWorkspace((current) => {
           const next = reconcileWorkspace(current, user, tenantRows, storeRows);
           saveSettings(next);
@@ -94,7 +112,9 @@ export function AuthProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, directoryVersion]);
+
+  const refreshDirectory = useCallback(() => setDirectoryVersion((v) => v + 1), []);
 
   const login = useCallback(async (username, password) => {
     setIsAuthenticating(true);
@@ -127,20 +147,20 @@ export function AuthProvider({ children }) {
 
   const changeTenant = useCallback((tenantId) => {
     setWorkspace((current) => {
-      const next = selectTenant(current, tenantId, stores);
+      const next = selectTenant(current, tenantId, stores, tenants);
       saveSettings(next);
       return next;
     });
-  }, [stores]);
+  }, [stores, tenants]);
 
   const changeStore = useCallback((storeId) => {
     setWorkspace((current) => {
       const store = stores.find((row) => String(row.store_id) === String(storeId)) || null;
-      const next = selectStore(current, store);
+      const next = selectStore(current, store, tenants);
       saveSettings(next);
       return next;
     });
-  }, [stores]);
+  }, [stores, tenants]);
 
   const value = useMemo(
     () => ({
@@ -154,10 +174,14 @@ export function AuthProvider({ children }) {
       tenantId: workspace.tenantId || '',
       storeId: workspace.storeId || '',
       storeName: workspace.storeName || '',
+      hoId: workspace.hoId || '',
       tenants,
       stores,
+      hos,
+      directoryWarnings,
       directoryError,
       directoryLoading,
+      refreshDirectory,
       changeTenant,
       changeStore,
     }),
@@ -171,8 +195,11 @@ export function AuthProvider({ children }) {
       workspace,
       tenants,
       stores,
+      hos,
+      directoryWarnings,
       directoryError,
       directoryLoading,
+      refreshDirectory,
       changeTenant,
       changeStore,
     ]

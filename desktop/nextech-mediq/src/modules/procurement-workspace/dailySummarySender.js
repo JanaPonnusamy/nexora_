@@ -7,6 +7,7 @@ import { useEffect, useRef } from 'react';
 import { apiGet, apiPost } from '../../api/client.js';
 import { resolveApiBaseUrl } from '../../services/settingsStore.js';
 import { getSession } from '../../services/sessionStore.js';
+import { hoRoutingHeaders } from '../../services/hoRouting.js';
 
 const CHECK_MS = 60 * 1000;
 const SEND_FROM_HOUR = 20;
@@ -23,7 +24,7 @@ function blobToBase64(blob) {
 
 async function summaryImage(store) {
   const token = getSession()?.token || '';
-  const res = await fetch(`${resolveApiBaseUrl()}${base(store)}.png?product_type=all`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const res = await fetch(`${resolveApiBaseUrl()}${base(store)}.png?product_type=all`, { headers: { ...hoRoutingHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
   if (!res.ok) throw new Error(`Could not build the day summary (${res.status}).`);
   return res.blob();
 }

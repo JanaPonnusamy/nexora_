@@ -178,6 +178,9 @@ from modules.mobile_bff.repository import ensure_schema as ensure_mobile_bff_sch
 from repositories.tenant_repository import TenantRepository
 from modules.ho_ops.router import router as ho_ops_router
 from modules.ho_federation.router import router as ho_federation_router
+from modules.platform_hub.router import router as platform_hub_router
+from modules.platform_hub import gateway as platform_gateway
+from modules.platform_hub.repository import ensure_schema as ensure_platform_hub_schema
 from modules.bootstrap.router import (
     router as bootstrap_router,
     admin_router as ho_routes_admin_router,
@@ -204,6 +207,11 @@ except Exception:
 
 try:
     TenantRepository().ensure_schema()
+except Exception:
+    pass
+
+try:
+    ensure_platform_hub_schema()
 except Exception:
     pass
 
@@ -237,6 +245,9 @@ _cors_regex_compiled = re.compile(_cors_regex)
 # has to exist before the API is reachable from outside the LAN.
 _PUBLIC_API_PATHS = {
     '/api/auth/login',
+    # MediQ's sign-in on the platform HO (modules/platform_hub/router.py):
+    # credentials in the body, same as /api/auth/login.
+    '/api/platform-hub/login',
     '/api/auth/setup-login',
     # Forgot Password: a locked-out user has no JWT yet, by definition.
     # Both endpoints are self-contained-safe without auth -- /request never
@@ -394,6 +405,14 @@ async def require_auth(request: Request, call_next):
 # (including 401/403 authorization denials) on audited endpoints.
 app.add_middleware(AuditFailureMiddleware)
 
+# Platform gateway (NEXORA_PLATFORM_MODE=1 on the platform HO only): forwards a
+# request naming another HO in X-Nexora-HO to that HO. Registered after
+# require_auth/AuditFailureMiddleware so it runs BEFORE them -- a pinned tenant
+# user's token is only valid on their own HO, so require_auth here would reject
+# it -- and before CORS so forwarded responses still get this HO's CORS headers.
+from starlette.middleware.base import BaseHTTPMiddleware as _BaseHTTPMiddleware
+app.add_middleware(_BaseHTTPMiddleware, dispatch=platform_gateway.dispatch)
+
 # Added after require_auth so it wraps as the OUTERMOST middleware (Starlette
 # builds the stack in reverse registration order) - otherwise require_auth's
 # early 401 returns bypass this middleware entirely and reach the browser
@@ -484,6 +503,7 @@ app.include_router(bootstrap_router)
 app.include_router(ho_routes_admin_router)
 app.include_router(ho_ops_router)
 app.include_router(ho_federation_router)
+app.include_router(platform_hub_router)
 app.include_router(device_auth_router)
 app.include_router(device_agent_router)
 app.include_router(device_admin_router)

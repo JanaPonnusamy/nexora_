@@ -13,11 +13,13 @@ import { userPrefsMe } from '../services/legacyOrderService.js';
 import { canViewPurchase, isSuperAdmin } from '../navigation/access.js';
 
 function GuardedOutlet() {
-  const { user } = useAuth();
+  const { user, hoId } = useAuth();
   const location = useLocation();
   const redirect = resolvePathForUser(user, location.pathname);
   if (redirect && redirect !== location.pathname) return <Navigate to={redirect} replace />;
-  return <Outlet />;
+  // A super admin switching to a tenant on another HO: remount the page so it
+  // reloads everything from that HO instead of showing the previous HO's data.
+  return <Outlet key={hoId || 'platform'} />;
 }
 
 export function AppShell() {

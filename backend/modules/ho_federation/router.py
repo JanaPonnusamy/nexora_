@@ -38,6 +38,12 @@ def health(_: dict = Depends(require_super_admin)):
     return service.health()
 
 
+@router.get("/devices")
+def devices(_: dict = Depends(require_super_admin)):
+    """Every Device Controller PC across every registered HO, tagged by HO."""
+    return service.all_devices()
+
+
 @router.get("/_local-stock-search")
 def local_stock_search(q: str = Query(..., min_length=2), only_stock: bool = False,
                         _: dict = Depends(require_federation_peer)):

@@ -10,7 +10,10 @@ const SETTINGS_KEY = 'nextechMediq.settings';
 // editable from Settings (owner decision 2026-11-24, reversing the earlier
 // "never read a saved host" design): a build-time VITE_API_BASE_URL still
 // overrides everything below, for a dev build pinned at one specific host.
-export const DEFAULT_LAN_URL = 'http://192.168.10.73:8000';
+// .80 is the platform HO (owner decision 2026-11-29): MediQ signs in there and
+// the platform forwards each request to the HO that owns the selected tenant
+// (.73 Nathan, .32 SMS/Success) -- see services/hoRouting.js.
+export const DEFAULT_LAN_URL = 'http://192.168.10.80:8000';
 export const DEFAULT_PUBLIC_URL = 'http://122.252.246.181:8443';
 export const DEFAULT_API_BASE_URL = DEFAULT_LAN_URL;
 
@@ -29,6 +32,10 @@ export function defaultSettings() {
     tenantId: '',
     storeId: '',
     storeName: '',
+    // HO that owns the selected tenant (platform HO routing) and the HO this
+    // PC's last pinned tenant user signed in through (tried first next time).
+    hoId: '',
+    loginHoHint: '',
   };
 }
 

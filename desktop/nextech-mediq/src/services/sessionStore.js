@@ -139,6 +139,11 @@ export function setSession(session, options = {}) {
   const stored = {
     token: session.token,
     user: session.user ?? null,
+    // Platform HO sign-in (services/hoRouting.js): `platform` = signed in
+    // through the .80 platform HO; `pinnedHo` = the tenant user's own HO, which
+    // every request is routed to.
+    platform: Boolean(session.platform),
+    pinnedHo: session.pinnedHo || null,
     loginDate: new Date().toDateString(),
     remember: options.remember !== false,
   };

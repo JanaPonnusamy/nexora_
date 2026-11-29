@@ -25,8 +25,16 @@ _HOME_LABEL = os.getenv("NEXORA_HO_LABEL", "This HO")
 
 
 def _peer_headers() -> dict:
+    """Peer secret for the _local-* endpoints, plus a federation assertion as
+    the bearer token -- without one, a peer's require_auth middleware rejects
+    the call before the route's own peer check ever runs."""
+    from modules.ho_federation import assertion
+
     secret = peer_secret()
-    return {"X-Ho-Peer-Secret": secret} if secret else {}
+    headers = {"X-Ho-Peer-Secret": secret} if secret else {}
+    if assertion.is_enabled():
+        headers["Authorization"] = f"Bearer {assertion.create_assertion('ho-federation')}"
+    return headers
 
 
 def _get_local(path: str, params: dict | None = None):
@@ -54,6 +62,10 @@ def _get_local(path: str, params: dict | None = None):
         return health_monitor.current_status()
     if path == "/api/federation/_local-stock-search":
         return _local_stock_search(params or {})
+    if path == "/api/device-controller/devices":
+        from modules.device_controller import repository as dc_repository
+
+        return {"devices": dc_repository.list_devices()}
     raise ValueError(f"no local handler for {path}")
 
 
@@ -77,6 +89,18 @@ def _local_stock_search(params: dict) -> list[dict]:
     return rows
 
 
+def _self_ho_id():
+    try:
+        from modules.platform_hub import repository, service
+
+        if service.platform_mode():
+            node = repository.self_node()
+            return node["ho_id"] if node else None
+    except Exception:
+        pass
+    return None
+
+
 def fan_out(path: str, params: dict | None = None) -> dict:
     """GET `path` on this node (in-process) + every registered peer (HTTP,
     with the peer secret), tag each result with its HO label/url, and return
@@ -84,9 +108,9 @@ def fan_out(path: str, params: dict | None = None) -> dict:
     results = []
     try:
         data = _get_local(path, params)
-        results.append({"ho": _HOME_LABEL, "url": None, "is_self": True, "ok": True, "data": data})
+        results.append({"ho": _HOME_LABEL, "ho_id": _self_ho_id(), "url": None, "is_self": True, "ok": True, "data": data})
     except Exception as ex:  # local failure still isolated, same as a peer's
-        results.append({"ho": _HOME_LABEL, "url": None, "is_self": True, "ok": False, "error": str(ex)})
+        results.append({"ho": _HOME_LABEL, "ho_id": _self_ho_id(), "url": None, "is_self": True, "ok": False, "error": str(ex)})
 
     headers = _peer_headers()
     for peer in list_peers():
@@ -94,9 +118,9 @@ def fan_out(path: str, params: dict | None = None) -> dict:
         try:
             resp = requests.get(f"{url}{path}", params=params, headers=headers, timeout=_TIMEOUT)
             resp.raise_for_status()
-            results.append({"ho": peer["label"], "url": url, "is_self": False, "ok": True, "data": resp.json()})
+            results.append({"ho": peer["label"], "ho_id": peer.get("ho_id"), "url": url, "is_self": False, "ok": True, "data": resp.json()})
         except Exception as ex:
-            results.append({"ho": peer["label"], "url": url, "is_self": False, "ok": False, "error": str(ex)})
+            results.append({"ho": peer["label"], "ho_id": peer.get("ho_id"), "url": url, "is_self": False, "ok": False, "error": str(ex)})
 
     ok_count = sum(1 for r in results if r["ok"])
     return {"results": results, "ok_count": ok_count, "error_count": len(results) - ok_count}
@@ -157,3 +181,23 @@ def health() -> dict:
             "sync_health_error": sync.get("error") if not sync.get("ok") else None,
         })
     return {"nodes": nodes}
+
+
+def all_devices() -> dict:
+    """Every Device Controller PC across every registered HO, tagged with the
+    HO it is enrolled with. Commands/terminals still go through that HO (the
+    platform gateway forwards them when MediQ names it in X-Nexora-HO), so no
+    store PC has to be re-enrolled."""
+    fanned = fan_out("/api/device-controller/devices")
+    devices = []
+    for r in fanned["results"]:
+        if not r["ok"]:
+            continue
+        for d in ((r["data"] or {}).get("devices") or []):
+            devices.append({**d, "ho": r["ho"], "ho_id": r.get("ho_id"), "ho_is_self": r["is_self"]})
+    return {
+        "devices": devices,
+        "ho_count": len(fanned["results"]),
+        "ho_ok_count": fanned["ok_count"],
+        "errors": [{"ho": r["ho"], "error": r.get("error")} for r in fanned["results"] if not r["ok"]],
+    }

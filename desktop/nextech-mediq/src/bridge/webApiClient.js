@@ -5,6 +5,7 @@
 import { apiRequest, ApiError as DesktopApiError } from '../api/client.js';
 import { resolveApiBaseUrl } from '../services/settingsStore.js';
 import { getSession } from '../services/sessionStore.js';
+import { hoRoutingHeaders } from '../services/hoRouting.js';
 
 // Kept for any existing display/debug reads -- NOT used for requests below,
 // since a value captured once at module load would never pick up a Settings
@@ -47,7 +48,7 @@ async function call(path, options) {
 
 async function raw(path, init) {
   const token = getSession()?.token || '';
-  const headers = { ...(init.headers || {}) };
+  const headers = { ...hoRoutingHeaders(), ...(init.headers || {}) };
   if (token && !headers.Authorization) headers.Authorization = `Bearer ${token}`;
   let response;
   try {

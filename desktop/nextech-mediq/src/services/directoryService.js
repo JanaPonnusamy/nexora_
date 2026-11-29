@@ -16,3 +16,15 @@ export function listTenants() {
 export function listStores() {
   return apiGet('/api/stores').then(activeRows);
 }
+
+// Platform HO only (super admin): every tenant and store across every HO,
+// each tagged with the HO that owns it (ho_id / ho_label). Always served by
+// the platform HO itself -- never routed (backend/modules/platform_hub).
+export function platformDirectory() {
+  return apiGet('/api/platform-hub/directory', { timeoutMs: 45000 }).then((data) => ({
+    tenants: activeRows(data?.tenants),
+    stores: activeRows(data?.stores),
+    hos: Array.isArray(data?.hos) ? data.hos : [],
+    errors: Array.isArray(data?.errors) ? data.errors : [],
+  }));
+}

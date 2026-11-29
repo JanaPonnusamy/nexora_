@@ -20,6 +20,7 @@
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete, apiRequest } from '../api/client.js';
 import { resolveApiBaseUrl } from './settingsStore.js';
 import { getSession } from './sessionStore.js';
+import { hoRoutingHeaders } from './hoRouting.js';
 
 function qs(params) {
   const search = new URLSearchParams();
@@ -43,7 +44,7 @@ async function fetchBlob(path) {
   let response;
   try {
     response = await fetch(joinUrl(resolveApiBaseUrl(), path), {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: { ...hoRoutingHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     });
   } catch {
     throw new Error('Unable to reach the server. Check that the API is running.');
@@ -313,6 +314,7 @@ async function legacyExportFetch(path, body) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...hoRoutingHeaders(),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(body),
@@ -531,7 +533,8 @@ export async function nonMovingExcel(section, params, body) {
   const response = await fetch(joinUrl(resolveApiBaseUrl(), `/api/non-moving-analysis/${section}${q}`), {
     method: body ? 'POST' : 'GET',
     headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...hoRoutingHeaders(),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -567,6 +570,7 @@ async function fetchBlobPost(path, body) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...hoRoutingHeaders(),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(body),

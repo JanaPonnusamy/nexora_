@@ -5,6 +5,7 @@
 // existing client's code is imported at runtime.
 import { resolveApiBaseUrl } from '../services/settingsStore.js';
 import { clearSession, getSession, notifyUnauthorized } from '../services/sessionStore.js';
+import { hoRoutingHeaders } from '../services/hoRouting.js';
 
 function joinUrl(baseUrl, path) {
   const base = String(baseUrl || '').replace(/\/+$/, '');
@@ -80,7 +81,7 @@ export async function apiRequest(path, options = {}) {
   const method = String(options.method || 'GET').toUpperCase();
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const retries = options.transientRetries ?? (method === 'GET' ? RETRY_DELAYS_MS.length : 0);
-  const { timeoutMs: _t, transientRetries: _r, ignoreUnauthorized, skipAuth, ...fetchOptions } = options;
+  const { timeoutMs: _t, transientRetries: _r, ignoreUnauthorized, skipAuth, skipHoRouting, ...fetchOptions } = options;
 
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
@@ -103,6 +104,7 @@ export async function apiRequest(path, options = {}) {
           // Lets HO tag jobs (e.g. an Order Process) started from MediQ, so the
           // web console can show "from MediQ" on a run it did not start.
           'X-Nexora-Client': 'mediq',
+          ...(skipAuth ? {} : hoRoutingHeaders({ skip: Boolean(skipHoRouting) })),
           ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
           ...auth.headers,
           ...(options.headers || {}),
