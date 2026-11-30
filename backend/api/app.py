@@ -179,6 +179,7 @@ from repositories.tenant_repository import TenantRepository
 from modules.ho_ops.router import router as ho_ops_router
 from modules.ho_federation.router import router as ho_federation_router
 from modules.platform_hub.router import router as platform_hub_router
+from modules.platform_users.router import router as platform_users_router
 from modules.platform_hub import gateway as platform_gateway
 from modules.platform_hub.repository import ensure_schema as ensure_platform_hub_schema
 from modules.bootstrap.router import (
@@ -504,6 +505,7 @@ app.include_router(ho_routes_admin_router)
 app.include_router(ho_ops_router)
 app.include_router(ho_federation_router)
 app.include_router(platform_hub_router)
+app.include_router(platform_users_router)
 app.include_router(device_auth_router)
 app.include_router(device_agent_router)
 app.include_router(device_admin_router)

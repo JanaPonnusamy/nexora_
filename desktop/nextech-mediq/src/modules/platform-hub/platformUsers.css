@@ -1,0 +1,13 @@
+/* Platform users. Reuses the phub-* dialog and --ntm-* tokens. */
+.pusr-search { font: inherit; font-size: 13px; min-width: 200px; background: var(--ntm-elevated); color: var(--ntm-text-primary); border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); padding: 6px 10px; }
+.pusr-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; }
+.pusr-dialog select, .phub-bar select { font: inherit; font-size: 13px; background: var(--ntm-elevated); color: var(--ntm-text-primary); border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); padding: 6px 10px; }
+.pusr-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pusr-assign { border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.pusr-assign-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pusr-store { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.pusr-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.pusr-chips .phub-tag { cursor: pointer; background: none; font-family: inherit; }
+.pusr-secret { font: 600 20px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 0.05em; padding: 10px 12px; border: 1px dashed var(--ntm-border); border-radius: var(--ntm-radius-sm); user-select: all; text-align: center; }
+.pusr-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+.trp-table .phub-tag { margin: 1px 3px 1px 0; display: inline-block; }

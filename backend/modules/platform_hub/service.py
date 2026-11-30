@@ -101,6 +101,24 @@ def peer_get(node: dict, path: str, params: dict | None = None, *, username: str
     return resp.json()
 
 
+def peer_call(node: dict, method: str, path: str, *, json: dict | None = None, params: dict | None = None,
+              username: str = "platform-hub"):
+    """Write-capable twin of peer_get. Returns (status_code, body); a network
+    failure raises. Callers turn 4xx bodies into operator-facing messages."""
+    url = base_url(node)
+    try:
+        resp = requests.request(method, f"{url}{path}", json=json, params=params,
+                                headers=peer_headers(username), timeout=_TIMEOUT)
+    except requests.RequestException:
+        forget_url(node["ho_id"])
+        raise
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {"detail": resp.text[:300]}
+    return resp.status_code, body
+
+
 def _local_tenants() -> list[dict]:
     from services.tenant_service import TenantService
 

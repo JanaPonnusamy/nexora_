@@ -22,6 +22,7 @@ import { RateAnalysisPage } from '../modules/rate-analysis/RateAnalysisPage.jsx'
 import { HelpPage } from '../help/HelpPage.jsx';
 import { HoFederationPage } from '../modules/ho-federation/HoFederationPage.jsx';
 import { PlatformHubPage } from '../modules/platform-hub/PlatformHubPage.jsx';
+import { PlatformUsersPage } from '../modules/platform-hub/PlatformUsersPage.jsx';
 import { AiIntelligencePage } from '../modules/ai-intelligence/AiIntelligencePage.jsx';
 import { SupplierStockPage } from '../modules/supplier-stock/SupplierStockPage.jsx';
 import { SupplierStockList } from '../modules/supplier-stock/SupplierStockList.jsx';
@@ -135,6 +136,7 @@ export function App() {
                 <Route path="sync/terminal" element={web('remote-terminal')} />
                 <Route path="sync/all-hos" element={<HoFederationPage />} />
                 <Route path="sync/platform-hos" element={<PlatformHubPage />} />
+                <Route path="sync/platform-users" element={<PlatformUsersPage />} />
                 <Route path="administration" element={workspace('administration')} />
                 <Route path="administration/permissions" element={web('permissions')} />
                 <Route path="administration/modules" element={web('modules')} />
