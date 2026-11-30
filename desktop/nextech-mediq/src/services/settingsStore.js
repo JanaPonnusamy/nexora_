@@ -26,7 +26,7 @@ const WEB_ORIGIN = (() => {
   }
 })();
 export const DEFAULT_LAN_URL = WEB_ORIGIN || 'http://192.168.10.80:8000';
-export const DEFAULT_PUBLIC_URL = WEB_ORIGIN || 'http://122.252.246.181:8443';
+export const DEFAULT_PUBLIC_URL = WEB_ORIGIN || 'http://122.252.246.181:8445';
 export const DEFAULT_API_BASE_URL = DEFAULT_LAN_URL;
 
 function sanitizeUrl(value) {
