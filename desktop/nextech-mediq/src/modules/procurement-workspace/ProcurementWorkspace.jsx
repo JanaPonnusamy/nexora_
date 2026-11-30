@@ -609,15 +609,30 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
 
   // The store's legacy supplier list: the By Supplier picker AND the card ->
   // UnifiedSupplierCODE resolution.
+  // A failed load used to leave the list silently empty until a restart (the
+  // app asks right at start-up, when the session/HO route can still be settling).
+  // Retry a few times, then show the reason and let the picker ask again.
+  const [suppliersError, setSuppliersError] = useState('');
+  const [suppliersTick, setSuppliersTick] = useState(0);
+  const [suppliersLoaded, setSuppliersLoaded] = useState(false);
   useEffect(() => {
-    setSuppliers([]); setSupplier(null);
+    setSuppliers([]); setSupplier(null); setSuppliersError(''); setSuppliersLoaded(false);
     if (!store) return undefined;
     let cancelled = false;
-    legacySuppliers(store, '')
-      .then((r) => { if (!cancelled) setSuppliers(pwAsArray(r)); })
-      .catch(() => { if (!cancelled) setSuppliers([]); });
-    return () => { cancelled = true; };
-  }, [store]);
+    let timer;
+    const delays = [1500, 4000, 10000];
+    const load = (attempt) => {
+      legacySuppliers(store, '')
+        .then((r) => { if (!cancelled) { setSuppliers(pwAsArray(r)); setSuppliersError(''); setSuppliersLoaded(true); } })
+        .catch((e) => {
+          if (cancelled) return;
+          if (attempt < delays.length) timer = setTimeout(() => load(attempt + 1), delays[attempt]);
+          else setSuppliersError((e && e.message) || 'Could not load the supplier list');
+        });
+    };
+    load(0);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [store, suppliersTick]);
 
   const loadWorkflow = useCallback(() => {
     if (!store) return;
@@ -2219,7 +2234,8 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
       <div className="pw-filterbar">
         {(view === 'supplier' || view === 'assigned') && (
           <span className="pw-supplier-pick" title="Supplier">
-            <SupplierPicker suppliers={suppliers} value={supplier} onChange={setSupplier} />
+            <SupplierPicker suppliers={suppliers} value={supplier} onChange={setSupplier}
+              loadError={suppliersError} loaded={suppliersLoaded} onReload={() => setSuppliersTick((t) => t + 1)} />
           </span>
         )}
         {view === 'supplier' && (

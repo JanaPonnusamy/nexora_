@@ -262,7 +262,7 @@ export function OwGridSettings({ title, anchorRef, base, cfg, onToggle, onMove, 
 // handlers (_CellClick, _CellContentClick) never set the supplier, so this
 // matches a keyboard-only picker instead of inventing click-to-pick behavior
 // that can race with the hide-on-select sequence below.
-export function OwSupplierPicker({ suppliers, value, onChange }) {
+export function OwSupplierPicker({ suppliers, value, onChange, loadError = '', loaded = true, onReload }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -388,7 +388,17 @@ export function OwSupplierPicker({ suppliers, value, onChange }) {
               <span className="ow-supplier-code">{s.supplier_code}</span>
             </li>
           ))}
-          {!filtered.length && (
+          {!suppliers.length && (
+            <li className="ow-supplier-empty">
+              {loadError ? `Could not load suppliers (${loadError}). ` : (loaded ? 'No suppliers for this store. ' : 'Loading suppliers… ')}
+              {onReload && (loadError || loaded) && (
+                <button type="button" className="ow-supplier-retry"
+                  style={{ marginLeft: 4, padding: 0, border: 0, background: 'none', color: 'inherit', font: 'inherit', fontWeight: 700, textDecoration: 'underline', cursor: 'pointer' }}
+                  onMouseDown={(e) => { e.preventDefault(); onReload(); }}>Retry</button>
+              )}
+            </li>
+          )}
+          {!!suppliers.length && !filtered.length && (
             <li className="ow-supplier-empty">
               {term.length < 2 ? 'Type at least 2 characters…' : 'No suppliers match.'}
             </li>
