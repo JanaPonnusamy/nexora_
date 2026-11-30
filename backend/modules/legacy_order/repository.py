@@ -1965,12 +1965,12 @@ def auto_assign_proposals(store_name):
         frequent = {}
         for r in cur.execute(
             "WITH pend AS (" + _AUTO_ASSIGN_PENDING_SQL + ") "
-            "SELECT pt.ProductCode, RTRIM(pt.SupplierCode), COUNT(DISTINCT pt.Grnnumber) AS n, MAX(pt.GRNDate) "
+            "SELECT pt.ProductCode, RTRIM(pt.SupplierCode), COUNT(DISTINCT pt.Grnnumber) AS n "
             "FROM PurchaseTrans pt WITH (NOLOCK) JOIN pend ON pend.productcode = pt.ProductCode "
             "WHERE pt.StoreName = ? AND RTRIM(pt.InvoiceSeries) = 'IV' AND pt.StockReceived > 0 "
             "GROUP BY pt.ProductCode, RTRIM(pt.SupplierCode) "
             "UNION ALL "
-            "SELECT b.ProductCode, RTRIM(b.OrSupplierCode), -COUNT(*), MAX(b.OrderId) "
+            "SELECT b.ProductCode, RTRIM(b.OrSupplierCode), -COUNT(*) "
             "FROM OrderManagementBackup b WITH (NOLOCK) JOIN pend ON pend.productcode = b.ProductCode "
             "WHERE b.StoreName = ? AND b.OrSupplierCode IS NOT NULL "
             "GROUP BY b.ProductCode, RTRIM(b.OrSupplierCode)",
