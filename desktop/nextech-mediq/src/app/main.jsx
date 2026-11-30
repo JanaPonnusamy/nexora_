@@ -15,6 +15,17 @@ import { hydrateSession } from '../services/sessionStore.js';
   };
 });
 
+// A phone (or any browser) that cached an older index.html asks for page chunks
+// a newer build deleted, so in-app links do nothing while a freshly typed
+// address works. Reload once to pick up the current build.
+window.addEventListener('vite:preloadError', () => {
+  try {
+    if (sessionStorage.getItem('nextechMediq.preloadReload')) return;
+    sessionStorage.setItem('nextechMediq.preloadReload', '1');
+  } catch { /* storage blocked: still reload once below */ }
+  window.location.reload();
+});
+
 const root = createRoot(document.getElementById('root'));
 hydrateSession().finally(() => {
   root.render(<App />);

@@ -125,3 +125,6 @@ backend/device_controller_releases/
 
 # HO login tokens dropped by ops sessions
 _token*.txt
+
+# MediQ web portal build (served by the platform HO at /mediq/)
+dist-web/

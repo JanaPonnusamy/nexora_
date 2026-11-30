@@ -724,6 +724,31 @@ app.mount('/updates', _UpdatesStaticFiles(directory=_updates_dir), name='desktop
 # generated /config.js that points the SPA at the configured API URL. API
 # routers above are registered first and therefore take precedence over the
 # routes below. Unset in development, so nothing changes when running locally.
+# index.html must never be cached: a phone that kept an old copy asks for hashed
+# chunks a newer build deleted, and in-app links stop working.
+_NO_CACHE_HEADERS = {'Cache-Control': 'no-cache, no-store, must-revalidate'}
+
+# Multi-HO web portal: the MediQ web build (desktop/nextech-mediq `npm run
+# build:web`) served at /mediq/ by the platform HO. Same origin as the API, so it
+# signs in and routes to every HO exactly like the desktop app.
+_mediq_web_dir = os.getenv('UNINEX_MEDIQ_WEB_DIR')
+if _mediq_web_dir and os.path.isfile(os.path.join(_mediq_web_dir, 'index.html')):
+    from fastapi.responses import FileResponse as _MediqFileResponse
+    from fastapi.staticfiles import StaticFiles as _MediqStaticFiles
+
+    _mediq_root = os.path.realpath(_mediq_web_dir)
+    _mediq_assets = os.path.join(_mediq_root, 'assets')
+    if os.path.isdir(_mediq_assets):
+        app.mount('/mediq/assets', _MediqStaticFiles(directory=_mediq_assets), name='mediq-assets')
+
+    @app.get('/mediq')
+    @app.get('/mediq/{full_path:path}')
+    def mediq_web(full_path: str = ''):
+        candidate = os.path.realpath(os.path.join(_mediq_root, full_path))
+        if full_path and candidate.startswith(_mediq_root + os.sep) and os.path.isfile(candidate):
+            return _MediqFileResponse(candidate)
+        return _MediqFileResponse(os.path.join(_mediq_root, 'index.html'), headers=_NO_CACHE_HEADERS)
+
 _frontend_dir = os.getenv('UNINEX_FRONTEND_DIR')
 if _frontend_dir and os.path.isdir(_frontend_dir):
     from fastapi.responses import FileResponse, Response
@@ -769,7 +794,7 @@ if _frontend_dir and os.path.isdir(_frontend_dir):
         candidate = os.path.join(_frontend_dir, full_path)
         if full_path and os.path.isfile(candidate):
             return FileResponse(candidate)
-        return FileResponse(os.path.join(_frontend_dir, 'index.html'))
+        return FileResponse(os.path.join(_frontend_dir, 'index.html'), headers=_NO_CACHE_HEADERS)
 
 if __name__ == '__main__':
     import uvicorn

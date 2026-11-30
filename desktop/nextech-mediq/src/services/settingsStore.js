@@ -13,8 +13,20 @@ const SETTINGS_KEY = 'nextechMediq.settings';
 // .80 is the platform HO (owner decision 2026-11-29): MediQ signs in there and
 // the platform forwards each request to the HO that owns the selected tenant
 // (.73 Nathan, .32 SMS/Success) -- see services/hoRouting.js.
-export const DEFAULT_LAN_URL = 'http://192.168.10.80:8000';
-export const DEFAULT_PUBLIC_URL = 'http://122.252.246.181:8443';
+// Opened in a normal browser (the multi-HO web portal served by .80 at /mediq/)
+// there is no Electron bridge: call the same origin that served the page.
+const WEB_ORIGIN = (() => {
+  try {
+    const w = globalThis.window;
+    if (!w || w.nextechMediq || !/^https?:$/.test(w.location.protocol)) return '';
+    if (import.meta.env?.DEV) return '';
+    return w.location.origin;
+  } catch {
+    return '';
+  }
+})();
+export const DEFAULT_LAN_URL = WEB_ORIGIN || 'http://192.168.10.80:8000';
+export const DEFAULT_PUBLIC_URL = WEB_ORIGIN || 'http://122.252.246.181:8443';
 export const DEFAULT_API_BASE_URL = DEFAULT_LAN_URL;
 
 function sanitizeUrl(value) {

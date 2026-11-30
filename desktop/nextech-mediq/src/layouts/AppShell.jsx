@@ -22,10 +22,32 @@ function GuardedOutlet() {
   return <Outlet key={hoId || 'platform'} />;
 }
 
+// Phones: the sidebar becomes a slide-in menu instead of taking most of the width.
+const PHONE_QUERY = '(max-width: 820px)';
+function useIsPhone() {
+  const query = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(PHONE_QUERY) : null;
+  const [phone, setPhone] = useState(() => Boolean(query && query.matches));
+  useEffect(() => {
+    if (!query) return undefined;
+    const onChange = (e) => setPhone(e.matches);
+    if (query.addEventListener) query.addEventListener('change', onChange);
+    else query.addListener(onChange);
+    return () => {
+      if (query.removeEventListener) query.removeEventListener('change', onChange);
+      else query.removeListener(onChange);
+    };
+  }, [query]);
+  return phone;
+}
+
 export function AppShell() {
   const [collapsed, setCollapsed] = useState(() => loadCollapsed());
   const { user } = useAuth();
   const location = useLocation();
+  const isPhone = useIsPhone();
+  const [menuOpen, setMenuOpen] = useState(false);
+  // Close the menu after every navigation (tapping a link) and when leaving phone width.
+  useEffect(() => { setMenuOpen(false); }, [location.pathname, isPhone]);
   // Keep this PM's store order cache downloaded to this PC.
   useOrderCacheSync(user);
   // A new order for this PM's store opens Procurement > Qty Check.
@@ -50,8 +72,13 @@ export function AppShell() {
   }
 
   return (
-    <div className={`ntm-shell${collapsed ? ' ntm-shell--collapsed' : ''}`}>
-      <Sidebar collapsed={collapsed} onToggle={toggleCollapsed} />
+    <div className={`ntm-shell${collapsed && !isPhone ? ' ntm-shell--collapsed' : ''}${menuOpen ? ' ntm-shell--menu-open' : ''}`}>
+      <Sidebar collapsed={collapsed && !isPhone} onToggle={toggleCollapsed} />
+      <button type="button" className="ntm-mobile-menu" aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+        aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
+        <span aria-hidden="true">{menuOpen ? '✕' : '☰'}</span>
+      </button>
+      <div className="ntm-mobile-scrim" aria-hidden="true" onClick={() => setMenuOpen(false)} />
       {/* Photo glass backdrop behind everything (Settings > Appearance). */}
       <div className="ntm-backdrop" aria-hidden="true" />
       {/* Theme-tinted watermark over the whole window (Settings > Appearance). */}

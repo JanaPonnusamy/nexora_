@@ -1709,3 +1709,68 @@
 
 /* Light themes: deeper accent text on light chips. */
 [data-bs-theme='light'] .ntm-sidebar__sub-icon { color: color-mix(in srgb, var(--ntm-group-accent) 75%, #0f172a); }
+
+/* Phone / narrow browser: the sidebar is a slide-in menu opened by the button. */
+.ntm-mobile-menu,
+.ntm-mobile-scrim {
+  display: none;
+}
+
+@media (max-width: 820px) {
+  .ntm-sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 70;
+    width: min(300px, 84vw);
+    transform: translateX(-105%);
+    transition: transform 0.2s ease;
+    overflow-y: auto;
+    padding-top: 56px;
+    background: var(--ntm-bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.25);
+  }
+
+  .ntm-shell--menu-open .ntm-sidebar {
+    transform: none;
+  }
+
+  .ntm-shell__main {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .ntm-topbar {
+    padding-left: 60px;
+  }
+
+  .ntm-mobile-menu {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    z-index: 80;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    border: 1px solid var(--ntm-border);
+    border-radius: 12px;
+    background: var(--ntm-panel);
+    color: var(--ntm-text-primary);
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .ntm-shell--menu-open .ntm-mobile-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 65;
+    background: rgba(0, 0, 0, 0.45);
+  }
+}
