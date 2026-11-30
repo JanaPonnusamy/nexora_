@@ -354,6 +354,7 @@ export function OwSupplierPicker({ suppliers, value, onChange, loadError = '', l
         type="text"
         placeholder="Search supplier or code…"
         value={open ? query : (value?.supplier_name || '')}
+        onMouseDown={() => { if (!document.hasFocus()) window.nexoraDesktop?.refocus?.(); }}
         onFocus={(e) => { setOpen(true); setQuery(''); e.target.select(); }}
         onClick={(e) => { if (!open) { setOpen(true); setQuery(''); } e.target.select(); }}
         onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
