@@ -30,7 +30,7 @@ import { WorkspaceModulePage } from '../modules/workspace/WorkspaceModulePage.js
 import { WebModuleHost } from '../bridge/WebModuleHost.jsx';
 import MaintenanceScreen from '../components/MaintenanceScreen.jsx';
 import { MyWhatsAppPage } from '../modules/procurement-workspace/MyWhatsAppPage.jsx';
-import { resolveApiBaseUrl } from '../services/settingsStore.js';
+import { reportHoUnreachable, resolveApiBaseUrl } from '../services/settingsStore.js';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap-icons/font/bootstrap-icons.css';
 // The web app's design system (.ds-* stat cards, KPI bars, filter bars...) styles the
@@ -59,7 +59,7 @@ function web(pageId) {
 export function App() {
   return (
     <ThemeProvider>
-      <MaintenanceScreen getBaseUrl={resolveApiBaseUrl} />
+      <MaintenanceScreen getBaseUrl={resolveApiBaseUrl} onUnreachable={reportHoUnreachable} />
       <AuthProvider>
         <UserAppearanceSync />
         <HashRouter>

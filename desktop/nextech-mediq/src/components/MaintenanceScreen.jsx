@@ -4,7 +4,9 @@
 // being auto-repaired, with the reason. Hides itself once the HO answers
 // healthy again. Identical copy of
 // desktop/supplier-stock-client/src/MaintenanceScreen.jsx; the host passes
-// getBaseUrl (read on every poll, so a Settings change / HO failover is used).
+// getBaseUrl (read on every poll, so a Settings change / HO failover is used)
+// and optionally onUnreachable(url), told about each failed poll so it can
+// fail over (e.g. LAN -> public when the PC has left the store LAN).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import './maintenance.css';
 
@@ -34,7 +36,7 @@ async function probe(baseUrl) {
   }
 }
 
-export default function MaintenanceScreen({ getBaseUrl }) {
+export default function MaintenanceScreen({ getBaseUrl, onUnreachable }) {
   const [state, setState] = useState(null); // null = healthy / not known yet
   const [checkedAt, setCheckedAt] = useState(null);
   // "Hide for 2 min": lets the operator reach Settings (e.g. another HO link).
@@ -49,6 +51,7 @@ export default function MaintenanceScreen({ getBaseUrl }) {
     setCheckedAt(new Date());
     let next = null;
     if (r.unreachable) {
+      onUnreachable?.(baseUrl);
       fails.current += 1;
       if (fails.current >= FAILS_BEFORE_SHOWING) {
         next = { kind: 'ho', title: 'HO under maintenance', message: 'Working on connecting to the HO server…', detail: `${baseUrl} — ${r.detail}` };
@@ -62,7 +65,7 @@ export default function MaintenanceScreen({ getBaseUrl }) {
     }
     setState(next);
     timer.current = setTimeout(check, next || fails.current ? DOWN_POLL_MS : POLL_MS);
-  }, [getBaseUrl]);
+  }, [getBaseUrl, onUnreachable]);
 
   useEffect(() => {
     check();

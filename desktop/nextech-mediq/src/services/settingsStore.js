@@ -131,14 +131,40 @@ function refreshActiveUrlInBackground(candidates) {
   });
 }
 
-export function resolveApiBaseUrl() {
+function pinnedBuildUrl() {
   let raw = '';
   try {
     raw = import.meta.env?.VITE_API_BASE_URL || '';
   } catch {
     raw = '';
   }
-  const pinned = sanitizeUrl(raw);
+  return sanitizeUrl(raw);
+}
+
+/** A request to `url` got no HTTP answer at all (network error / timeout).
+ *  If that is the URL in use, re-probe the candidates now -- ignoring the
+ *  throttle -- so a PC that left the store LAN (e.g. moved to another Wi-Fi)
+ *  fails over to the public URL within one probe. Without this a cached LAN
+ *  URL was never re-checked: resolveApiBaseUrl() only re-probes while on the
+ *  public fallback, so the app sat on the dead LAN address until restarted. */
+export function reportHoUnreachable(url) {
+  if (pinnedBuildUrl()) return;
+  const candidates = getHoUrlCandidates();
+  if (candidates.length < 2) return;
+  const failed = String(url || '').trim().replace(/\/+$/, '');
+  if (cachedActiveUrl && failed && failed !== cachedActiveUrl) return; // already moved on
+  lastProbeAt = 0;
+  refreshActiveUrlInBackground(candidates);
+}
+
+/** Resolves once any in-flight LAN/public probe has finished (tests, and
+ *  callers that want the post-failover URL). */
+export function settleHoProbe() {
+  return probeInFlight || Promise.resolve();
+}
+
+export function resolveApiBaseUrl() {
+  const pinned = pinnedBuildUrl();
   if (pinned) return pinned;
 
   const candidates = getHoUrlCandidates();

@@ -3,7 +3,7 @@
 // sites and this app's in-memory session supplies the bearer token.
 // The token is not copied into localStorage.
 import { apiRequest, ApiError as DesktopApiError } from '../api/client.js';
-import { resolveApiBaseUrl } from '../services/settingsStore.js';
+import { reportHoUnreachable, resolveApiBaseUrl } from '../services/settingsStore.js';
 import { getSession } from '../services/sessionStore.js';
 import { hoRoutingHeaders } from '../services/hoRouting.js';
 
@@ -51,9 +51,11 @@ async function raw(path, init) {
   const headers = { ...hoRoutingHeaders(), ...(init.headers || {}) };
   if (token && !headers.Authorization) headers.Authorization = `Bearer ${token}`;
   let response;
+  const baseUrl = resolveApiBaseUrl();
   try {
-    response = await fetch(`${resolveApiBaseUrl()}${path}`, { ...init, headers });
+    response = await fetch(`${baseUrl}${path}`, { ...init, headers });
   } catch {
+    if (!init.signal?.aborted) reportHoUnreachable(baseUrl);
     throw new ApiError('Unable to reach the server. Check that the API is running.', 0);
   }
   if (!response.ok) {

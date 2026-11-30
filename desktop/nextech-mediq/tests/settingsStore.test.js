@@ -59,6 +59,86 @@ test('resolveApiBaseUrl falls back to the LAN candidate first when two are confi
   }
 });
 
+// A fetch stub whose hosts can be switched on/off; answers /health only.
+function installHealthFetch(up) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const host = new URL(url).origin;
+    if (!up.has(host)) throw new TypeError('Failed to fetch');
+    return { ok: true, status: 200 };
+  };
+  return () => { globalThis.fetch = originalFetch; };
+}
+
+test('a cached LAN URL fails over to public once a request reports it unreachable', async () => {
+  // The PC was on the store LAN, then moved to another Wi-Fi: before the fix
+  // the cached LAN URL was never re-probed and MediQ sat on "HO under
+  // maintenance" for the dead LAN address.
+  const mod = await import('../src/services/settingsStore.js?t=' + Date.now());
+  const lan = 'http://10.0.0.1:8000';
+  const pub = 'http://10.0.0.2:8000';
+  const up = new Set([lan, pub]);
+  const restore = installHealthFetch(up);
+  try {
+    mod.saveSettings({ lanUrl: lan, publicUrl: pub });
+    mod.resolveApiBaseUrl();
+    await mod.settleHoProbe();
+    assert.equal(mod.resolveApiBaseUrl(), lan);
+
+    up.delete(lan);
+    assert.equal(mod.resolveApiBaseUrl(), lan, 'no re-probe without a failure (throttled)');
+    mod.reportHoUnreachable(lan);
+    await mod.settleHoProbe();
+    assert.equal(mod.resolveApiBaseUrl(), pub);
+  } finally {
+    restore();
+  }
+});
+
+test('nothing reachable at startup does not pin the LAN URL forever', async () => {
+  const mod = await import('../src/services/settingsStore.js?t=' + Date.now());
+  const lan = 'http://10.0.0.1:8000';
+  const pub = 'http://10.0.0.2:8000';
+  const up = new Set();
+  const restore = installHealthFetch(up);
+  try {
+    mod.saveSettings({ lanUrl: lan, publicUrl: pub });
+    mod.resolveApiBaseUrl();
+    await mod.settleHoProbe();
+    assert.equal(mod.resolveApiBaseUrl(), lan);
+
+    up.add(pub); // network comes up, but only the public route works
+    mod.reportHoUnreachable(lan);
+    await mod.settleHoProbe();
+    assert.equal(mod.resolveApiBaseUrl(), pub);
+  } finally {
+    restore();
+  }
+});
+
+test('a failure report for a URL no longer in use does not trigger a probe', async () => {
+  const mod = await import('../src/services/settingsStore.js?t=' + Date.now());
+  const lan = 'http://10.0.0.1:8000';
+  const pub = 'http://10.0.0.2:8000';
+  const up = new Set([pub]);
+  const restore = installHealthFetch(up);
+  try {
+    mod.saveSettings({ lanUrl: lan, publicUrl: pub });
+    mod.resolveApiBaseUrl();
+    await mod.settleHoProbe();
+    assert.equal(mod.resolveApiBaseUrl(), pub);
+    let calls = 0;
+    const inner = globalThis.fetch;
+    globalThis.fetch = async (...args) => { calls += 1; return inner(...args); };
+    mod.reportHoUnreachable(lan); // a late failure from before the switch
+    await mod.settleHoProbe();
+    assert.equal(calls, 0);
+    assert.equal(mod.resolveApiBaseUrl(), pub);
+  } finally {
+    restore();
+  }
+});
+
 test('settings storage key is namespaced separately from existing clients', async () => {
   const mod = await import('../src/services/settingsStore.js?t=' + Date.now());
   mod.saveSettings({ apiBaseUrl: 'http://example.test' });

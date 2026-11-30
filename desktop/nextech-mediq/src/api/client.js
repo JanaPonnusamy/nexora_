@@ -3,7 +3,7 @@
 // discovery §1 "its API client has retry-aware integration patterns"),
 // reimplemented against this app's own settings/session stores so neither
 // existing client's code is imported at runtime.
-import { resolveApiBaseUrl } from '../services/settingsStore.js';
+import { reportHoUnreachable, resolveApiBaseUrl } from '../services/settingsStore.js';
 import { clearSession, getSession, notifyUnauthorized } from '../services/sessionStore.js';
 import { hoRoutingHeaders } from '../services/hoRouting.js';
 
@@ -94,9 +94,10 @@ export async function apiRequest(path, options = {}) {
       else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
     }
 
+    const baseUrl = resolveApiBaseUrl();
     try {
       const auth = skipAuth ? { token: '', headers: {} } : currentAuth();
-      const response = await fetch(joinUrl(resolveApiBaseUrl(), path), {
+      const response = await fetch(joinUrl(baseUrl, path), {
         ...fetchOptions,
         signal: controller.signal,
         headers: {
@@ -142,6 +143,9 @@ export async function apiRequest(path, options = {}) {
     } catch (err) {
       clearTimeout(timer);
       lastError = err;
+      // No HTTP answer at all (not a caller abort): the HO URL may have gone
+      // away (PC left the store LAN) -- let the store re-probe LAN/public.
+      if (!(err instanceof ApiError) && !options.signal?.aborted) reportHoUnreachable(baseUrl);
       if (err.name === 'AbortError' && !isLastAttempt) {
         continue;
       }
