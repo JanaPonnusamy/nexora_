@@ -62,6 +62,30 @@ A multi-tenant retail/pharmacy platform: a Head Office (HO) admin system
 extraction, time/attendance) fed by data synchronized from each store's own
 POS SQL Server database via a per-store **Store Agent**.
 
+## Multi-tenant, multi-HO platform (one MediQ for every HO)
+
+Full design: `docs/PLATFORM_MULTI_HO.md`. In short:
+
+- HOs are separate backends/DBs/users: **.80 = platform HO** (platform
+  manager), **.73 = Nathan**, **.32 = SMS + Success**. Databases are never
+  merged.
+- MediQ (Electron) always connects to **.80**. .80 keeps the registry (HO
+  LAN/public links, which HO serves each tenant, each tenant's DB settings —
+  password encrypted, write-only) in `dbo.platform_ho_nodes` /
+  `dbo.platform_tenant_links` (`backend/modules/platform_hub/`).
+- Each request names its HO in `X-Nexora-HO`; .80's gateway forwards it
+  there. A **super admin** (account on .80) is sent on as a 60 s federation
+  assertion signed with the shared `NEXORA_HO_PEER_SECRET`; **any other role**
+  is pinned at sign-in to its own HO and tenant and can never cross (403/401
+  server-side). The HO link is set **per tenant**, not per user or role.
+- Device Control and user management for any HO run from the same MediQ,
+  routed to that HO; store PCs are not re-enrolled.
+- Settings: .80 `NEXORA_PLATFORM_MODE=1` + `NEXORA_HO_PEER_SECRET` +
+  `NEXORA_HO_LABEL`; .73/.32 need the same `NEXORA_HO_PEER_SECRET` and a
+  backend release with this code. Not yet deployed (2026-11-30).
+- Dev: `backend/scripts/dev_platform_testbed.py seed|peers|unseed` simulates
+  .73/.32 on one PC against the local test DB.
+
 ## Applications
 
 | App | Where | Tech |
