@@ -1063,7 +1063,16 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
     e.stopPropagation();
   }
 
+  // The HO answered and refused the change (404 = line no longer open, 400/
+  // 403/422) -- retrying can never save it, so it must not block export.
+  // Connection loss, timeouts and 5xx stay queued and retried.
+  const saveRefused = (e) => e?.status >= 400 && e.status < 500 && ![401, 408, 425, 429].includes(e.status);
   function rememberUnsaved(row, entry, e) {
+    if (saveRefused(e)) {
+      dropEdit(row.key);
+      setError(`NOT SAVED: ${pwCleanName(row.name) || row.key} - the HO refused it (${e.message}). Press ⟳ to see the line as it is on the HO.`);
+      return;
+    }
     setUnsaved((cur) => ({ ...cur, [row.key]: { store, code: row.code, name: pwCleanName(row.name) || `#${row.key}`, ...entry } }));
     if (entry.kind === 'qty') setEdits((cur) => ({ ...cur, [row.key]: entry.value }));
     setError(`NOT SAVED: ${pwCleanName(row.name) || row.key} (${e.message}). Your qty is kept and retried automatically; export waits until it is saved.`);
@@ -1073,10 +1082,12 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
   }
   // Save every pending change again; resolves to how many are still not saved.
   const flushingRef = useRef(null);
+  const unsavedReasonRef = useRef('');
   function flushUnsaved() {
     if (flushingRef.current) return flushingRef.current;
     flushingRef.current = (async () => {
       let left = 0;
+      const refused = [];
       for (const [key, u] of Object.entries(unsavedRef.current)) {
         try {
           if (u.kind === 'skip') await api.legacySkipProduct(u.store, u.code, u.mode, session);
@@ -1087,11 +1098,21 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
             dropEdit(key);
           }
           forgetUnsaved(key);
-        } catch {
-          left += 1;
+        } catch (e) {
+          if (saveRefused(e)) {
+            refused.push(`${u.name} (${e.message})`);
+            if (u.store === store) dropEdit(key);
+            forgetUnsaved(key);
+          } else {
+            left += 1;
+            unsavedReasonRef.current = e?.message || '';
+          }
         }
       }
-      if (!left) setError((cur) => (/^NOT SAVED|not saved on the HO/.test(String(cur || '')) ? '' : cur));
+      if (refused.length) {
+        setError(`${refused.length} change(s) dropped - the HO refused them: ${refused.slice(0, 5).join(', ')}${refused.length > 5 ? ', ...' : ''}. Grid reloaded with the HO's qty.`);
+        setReloadTick((t) => t + 1);
+      } else if (!left) setError((cur) => (/^NOT SAVED|not saved on the HO/.test(String(cur || '')) ? '' : cur));
       return left;
     })().finally(() => { flushingRef.current = null; });
     return flushingRef.current;
@@ -1107,7 +1128,7 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
     if (!Object.keys(unsavedRef.current).length) return false;
     const left = await flushUnsaved();
     if (!left) return false;
-    setError(`${left} qty change(s) are not saved on the HO yet (connection lost). ${action} stopped so the old qty is not used. Retrying every 10 s - or press "Retry now".`);
+    setError(`${left} qty change(s) are not saved on the HO yet (${unsavedReasonRef.current || 'connection lost'}). ${action} stopped so the old qty is not used. Retrying every 10 s - or press "Retry now".`);
     return true;
   }
 
@@ -1813,7 +1834,7 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
         <span className="pw-topbar-end">
         {unsavedCount > 0 && (
           <button type="button" className="pw-unsaved-chip" title={Object.values(unsaved).map((u) => `${u.name}: ${u.kind === 'skip' ? 'skip' : `qty ${u.value}`}`).join('\n')}
-            onClick={() => { flushUnsaved().then((left) => { if (left) setError(`${left} change(s) still not saved - HO not reachable.`); }); }}>
+            onClick={() => { flushUnsaved().then((left) => { if (left) setError(`${left} change(s) still not saved - ${unsavedReasonRef.current || 'HO not reachable'}.`); }); }}>
             ⚠ {unsavedCount} not saved · Retry now
           </button>
         )}
