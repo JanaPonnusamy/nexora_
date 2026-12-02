@@ -33,6 +33,8 @@ ASSERTION_TYPE = "nexora-federation"
 ASSERTION_AUDIENCE = "nexora-ho-federation"
 ASSERTION_TTL_SECONDS = int(os.getenv("NEXORA_HO_ASSERTION_TTL_SECONDS", "60"))
 _ALGORITHM = "HS256"
+# Tolerated clock difference between HOs (iat/exp checks on both sides).
+_CLOCK_SKEW_SECONDS = 30
 # Stable namespace so the same federated username always maps to the same
 # synthetic user id on every peer (grid settings, label review, ... key on
 # `sub` as a GUID).
@@ -65,7 +67,9 @@ def create_assertion(username: str, *, actor_sub: str | None = None) -> str:
         "typ": ASSERTION_TYPE,
         "aud": ASSERTION_AUDIENCE,
         "iss": home_label(),
-        "iat": now,
+        # Backdated: a peer clock a fraction of a second behind ours would
+        # otherwise reject the token as not-yet-valid (ImmatureSignatureError).
+        "iat": now - _CLOCK_SKEW_SECONDS,
         "exp": now + ASSERTION_TTL_SECONDS,
         "jti": uuid.uuid4().hex,
         "username": str(username or "").strip(),
@@ -82,7 +86,8 @@ def decode_assertion(token: str) -> dict | None:
     if key is None or not token:
         return None
     try:
-        raw = jwt.decode(token, key, algorithms=[_ALGORITHM], audience=ASSERTION_AUDIENCE)
+        raw = jwt.decode(token, key, algorithms=[_ALGORITHM], audience=ASSERTION_AUDIENCE,
+                         leeway=_CLOCK_SKEW_SECONDS)
     except jwt.ExpiredSignatureError:
         raise
     except jwt.InvalidTokenError:
