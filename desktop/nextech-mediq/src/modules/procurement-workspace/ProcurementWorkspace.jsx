@@ -706,7 +706,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     localPatchesRef.current = new Map();
     // A reload must not hide a qty the HO has not saved yet.
     const pendingEdits = () => Object.fromEntries(Object.entries(unsavedRef.current)
-      .filter(([, u]) => u.store === store && u.kind === 'qty').map(([key, u]) => [key, u.value]));
+      .filter(([, u]) => u.store === store && u.kind === 'qty' && String(u.orderId ?? '') === String(orderIdRef.current ?? '')).map(([key, u]) => [key, u.value]));
     const needsPick = view !== 'qty' && view !== 'pending' && !(view === 'supplier' && (supplierMode === 'all' || supplierMode === 'site')) && !supplier;
     const key = needsPick ? null : gridCacheKey(store, view, supplier?.supplier_code, view === 'supplier' ? supplierMode : '');
     gridKeyRef.current = key;
@@ -1266,7 +1266,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
       setError(`NOT SAVED: ${pwCleanName(row.name) || row.key} - the HO refused it (${e.message}). Press ⟳ to see the line as it is on the HO.`);
       return;
     }
-    setUnsaved((cur) => ({ ...cur, [row.key]: { store, code: row.code, name: pwCleanName(row.name) || `#${row.key}`, ...entry } }));
+    setUnsaved((cur) => ({ ...cur, [row.key]: { store, orderId: orderIdRef.current, code: row.code, name: pwCleanName(row.name) || `#${row.key}`, ...entry } }));
     if (entry.kind === 'qty') setEdits((cur) => ({ ...cur, [row.key]: entry.value }));
     setError(`NOT SAVED: ${pwCleanName(row.name) || row.key} (${e.message}). Your qty is kept and retried automatically; export waits until it is saved.`);
   }
@@ -1310,6 +1310,21 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     })().finally(() => { flushingRef.current = null; });
     return flushingRef.current;
   }
+  // A change belongs to the order it was typed on. When the order is
+  // regenerated (NMS 2026-12-02: 12:28 then 12:56) the old order's lines are
+  // gone, so its queued changes can never save -- drop them instead of
+  // retrying them forever and blocking export of the new order.
+  useEffect(() => {
+    const id = orderHeader?.order_id;
+    if (id == null) return;
+    const stale = Object.entries(unsavedRef.current)
+      .filter(([, u]) => u.store === store && String(u.orderId ?? '') !== String(id));
+    if (!stale.length) return;
+    setUnsaved((cur) => { const n = { ...cur }; stale.forEach(([k]) => { delete n[k]; }); return n; });
+    setEdits((cur) => { const n = { ...cur }; stale.forEach(([k]) => { delete n[k]; }); return n; });
+    setError('');
+    setBanner(`Order ${id} replaced the order you were editing - ${stale.length} unsaved change(s) of the old order were discarded. Review those lines again on this order.`);
+  }, [orderHeader?.order_id, store]); // eslint-disable-line react-hooks/exhaustive-deps
   const unsavedCount = Object.keys(unsaved).length;
   useEffect(() => {
     if (!unsavedCount) return undefined;
