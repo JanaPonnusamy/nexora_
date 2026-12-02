@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { JobOriginTag, LiveJobLog } from './jobLive'
-import { legacyOrderService, type CompareMode, type OrderEngine } from '../../services/legacyOrderService'
+import { legacyOrderService, type CompareMode, type FastRule, type OrderEngine, type OrderHeader } from '../../services/legacyOrderService'
 import { ApiError } from '../../services/apiClient'
 import type { LegacyDbHealth, LegacyDbRecovery, LegacyJob, LegacyStore, OrderMode, PreviousOrder, PreviousOrderSupplier, QtyCheckConfirmation, RestorableOrderPreview, SupplierComparisonProduct } from '../../types/legacyOrder'
 import './legacy-order.css'
@@ -20,7 +20,15 @@ const COMPARE_MODE_LABEL: Record<CompareMode, string> = {
   NONE: 'No compare',
   HO: 'HO order (no compare)',
 }
-type StoreSettings = { minDays: number; maxDays: number; recencyDays: number; mode: OrderMode }
+// engine / fast / fastMin / fastMax / notify: this run only; unset = the store's saved setting.
+type StoreSettings = {
+  minDays: number; maxDays: number; recencyDays: number; mode: OrderMode
+  engine?: OrderEngine | ''; fast?: boolean; fastMin?: string; fastMax?: string; notify?: boolean
+}
+const ENGINE_LABEL: Record<OrderEngine, string> = { LEGACY: 'Legacy', RULEBOOK: 'Rule book' }
+const FAST_DEFAULT: FastRule = { enabled: false, auto_enabled: false, min_days: 8, max_days: 10, top_n: 100 }
+type LayoutView = 'grid' | 'cards'
+const VIEW_KEY = 'nexora.legacyOrder.view'
 type OrderDefaults = Awaited<ReturnType<typeof legacyOrderService.defaults>>
 
 // A store's Order settings defaults: recency (only products sold in the last
@@ -48,7 +56,7 @@ function fmtStamp(value: string | null | undefined): string {
   if (!value) return ''
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: 'numeric', minute: '2-digit', hour12: true })
+  return d.toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: 'numeric', minute: '2-digit', hourCycle: 'h12' })
     .replace(/\b([ap])m\b/gi, (s) => s.toUpperCase())
 }
 
@@ -56,7 +64,7 @@ function fmtNextRun(value: string | null | undefined): string {
   if (!value) return 'off'
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return 'off'
-  const time = d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true }).replace(/\b([ap])m\b/gi, (x) => x.toUpperCase())
+  const time = d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hourCycle: 'h12' }).replace(/\b([ap])m\b/gi, (x) => x.toUpperCase())
   const tomorrow = new Date()
   tomorrow.setDate(tomorrow.getDate() + 1)
   if (d.toDateString() === new Date().toDateString()) return `today ${time}`
@@ -360,6 +368,53 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
   )
 }
 
+// ⚡ Fast: tick = the fast-mover rule for this run (top products by bills get
+// F-min / F-max days instead of Min/Max; stock already covering F-min = left
+// out of the order). The days are editable while ticked.
+function FastControls({ storeName, config, saved, disabled, onChange }: {
+  storeName: string; config: StoreSettings; saved: FastRule | undefined; disabled: boolean
+  onChange: (patch: Partial<StoreSettings>) => void
+}) {
+  const rule = saved ?? FAST_DEFAULT
+  const savedOn = Boolean(rule.enabled)
+  const on = typeof config.fast === 'boolean' ? config.fast : savedOn
+  const fields: Array<['fastMin' | 'fastMax', number, string]> = [['fastMin', rule.min_days, 'F-min'], ['fastMax', rule.max_days, 'F-max']]
+  return (
+    <span className={`lo-fast${typeof config.fast === 'boolean' && config.fast !== savedOn ? ' is-override' : ''}`}
+      title={`Top ${rule.top_n} products get F-min / F-max days; products whose stock already covers F-min days are left out of the order.${typeof config.fast === 'boolean' && config.fast !== savedOn ? ` This run only (saved: ${savedOn ? 'on' : 'off'}).` : ' Saved setting.'}`}>
+      <input type="checkbox" aria-label={`${storeName} fast-mover rule`} checked={on} disabled={disabled}
+        onChange={(e) => onChange({ fast: e.target.checked === savedOn ? undefined : e.target.checked })} />
+      {fields.map(([field, savedDays, label], i) => (
+        <span key={field} className="lo-fast-pair">
+          {i === 1 && <span className="lo-muted">/</span>}
+          <input className={`lo-fast-num${config[field] && Number(config[field]) !== savedDays ? ' is-override' : ''}`}
+            inputMode="numeric" aria-label={`${storeName} ${label} days`} title={`${label} days`}
+            value={config[field] ?? String(savedDays)} disabled={disabled || !on}
+            onChange={(e) => onChange({ [field]: e.target.value.replace(/\D/g, '').slice(0, 2) })} />
+        </span>
+      ))}
+    </span>
+  )
+}
+
+function OrderMeta({ head }: { head: OrderHeader | undefined }) {
+  if (!head || head.order_id == null) return <span className="lo-muted">—</span>
+  const today = head.order_datetime ? new Date(head.order_datetime).toDateString() === new Date().toDateString() : false
+  const parts = [
+    head.min_days != null && head.max_days != null ? `${head.min_days}/${head.max_days} days` : '',
+    head.engine ? ENGINE_LABEL[head.engine] : '',
+    head.fast_days ? `⚡ ${head.fast_days}` : '',
+    head.run_type ?? '',
+  ].filter(Boolean)
+  return (
+    <span className="lo-order-cell">
+      #{head.order_no ?? head.order_id}<span className="lo-muted"> · {fmtStamp(head.order_datetime)}</span>
+      {today && <span className="lo-chip lo-chip-ok">today</span>}
+      {parts.length > 0 && <small className="lo-order-meta">{parts.join(' · ')}</small>}
+    </span>
+  )
+}
+
 export default function LegacyOrderPage() {
   const { user } = useAuth()
   // Restore remains an admin-only action (server-enforced in router.py via
@@ -399,6 +454,16 @@ export default function LegacyOrderPage() {
   const [infoOpenFor, setInfoOpenFor] = useState<string | null>(null)
   // Order engine per store (both kept): legacy SQL or the Procurement rule book.
   const [engines, setEngines] = useState<Record<string, OrderEngine>>({})
+  const [fastRules, setFastRules] = useState<Record<string, FastRule>>({})
+  const [headers, setHeaders] = useState<Record<string, OrderHeader>>({})
+  // Grid (same as MediQ / Stock Client) or the original cards; remembered per browser.
+  const [view, setView] = useState<LayoutView>(() => {
+    try { return localStorage.getItem(VIEW_KEY) === 'cards' ? 'cards' : 'grid' } catch { return 'grid' }
+  })
+  const changeView = (next: LayoutView) => {
+    setView(next)
+    try { localStorage.setItem(VIEW_KEY, next) } catch { /* storage blocked */ }
+  }
   const [comparing, setComparing] = useState<string | null>(null)
   const [pushNote, setPushNote] = useState<Record<string, string>>({})
   const [pushAllBusy, setPushAllBusy] = useState(false)
@@ -423,11 +488,17 @@ export default function LegacyOrderPage() {
         setCompareStore((current) => current || (storeList[0]?.store_name ?? ''))
         void Promise.all(storeList.map((store) => legacyOrderService.getOrderEngine(store.store_name)
           .then((r) => [store.store_name, r.engine, (r.compare_mode ?? (r.compare_today_previous ? 'TODAY' : 'NONE')) as CompareMode] as const)
-          .catch(() => [store.store_name, 'LEGACY' as OrderEngine, 'NONE' as CompareMode] as const)))
+          .catch(() => [store.store_name, 'RULEBOOK' as OrderEngine, 'NONE' as CompareMode] as const)))
           .then((rows) => {
             setEngines(Object.fromEntries(rows.map(([name, engine]) => [name, engine])))
             setCompareModeState(Object.fromEntries(rows.map(([name, , mode]) => [name, mode])))
           })
+        void Promise.all(storeList.map((store) => legacyOrderService.getFastRule(store.store_name)
+          .then((r) => [store.store_name, r] as const).catch(() => [store.store_name, FAST_DEFAULT] as const)))
+          .then((rows) => setFastRules(Object.fromEntries(rows)))
+        void Promise.all(storeList.map((store) => legacyOrderService.orderHeader(store.store_name)
+          .then((r) => [store.store_name, r] as const).catch(() => null)))
+          .then((rows) => setHeaders(Object.fromEntries(rows.filter((r): r is readonly [string, OrderHeader] => r !== null))))
       }), [])
 
   const changeEngine = (storeName: string, engine: OrderEngine) => {
@@ -699,6 +770,13 @@ export default function LegacyOrderPage() {
     legacyOrderService.startOrderProcess(
       storeName, config.minDays, config.maxDays, config.mode, confirm, confirmStaleOrder, config.recencyDays,
       undefined, compareMode[storeName],
+      {
+        engine: config.engine || null,
+        fastRule: typeof config.fast === 'boolean' ? config.fast : null,
+        fastMinDays: positiveIntOrNull(config.fastMin ?? ''),
+        fastMaxDays: positiveIntOrNull(config.fastMax ?? ''),
+        notifyGroup: config.notify !== false,
+      },
     )
       .then(({ job_id }) => watch(job_id))
       .catch((e: Error) => {
@@ -879,6 +957,35 @@ export default function LegacyOrderPage() {
   }
 
   // Store cards grouped per tenant (multi-tenant HOs such as .32: Success + SMS).
+  const finishedKey = Object.values(jobs).filter((j) => j.status !== 'running').map((j) => j.job_id).sort().join(',')
+  useEffect(() => {
+    if (!stores.length) return
+    void Promise.all(stores.map((store) => legacyOrderService.orderHeader(store.store_name)
+      .then((r) => [store.store_name, r] as const).catch(() => null)))
+      .then((rows) => setHeaders(Object.fromEntries(rows.filter((r): r is readonly [string, OrderHeader] => r !== null))))
+  }, [finishedKey, stores])
+
+  // Saves this row's Min/Max/Recency and fast F-min / F-max as the store's default.
+  const saveRowDefaults = (storeName: string) => {
+    const config = settings[storeName] ?? defaultSettings(orderDefaults, storeName)
+    const now = fastRules[storeName] ?? FAST_DEFAULT
+    const fast = {
+      ...now,
+      min_days: positiveIntOrNull(config.fastMin ?? '') ?? now.min_days,
+      max_days: positiveIntOrNull(config.fastMax ?? '') ?? now.max_days,
+    }
+    Promise.all([
+      legacyOrderService.setOrderDefaults(storeName, { min_days: config.minDays, max_days: config.maxDays, recency_days: config.recencyDays }),
+      fast.min_days !== now.min_days || fast.max_days !== now.max_days ? legacyOrderService.setFastRule(storeName, fast) : Promise.resolve(now),
+    ])
+      .then(([, savedFast]) => {
+        setFastRules((cur) => ({ ...cur, [storeName]: savedFast }))
+        patchSettings(storeName, { fastMin: undefined, fastMax: undefined })
+        setError(null)
+      })
+      .catch((e: Error) => setError(e.message))
+  }
+
   const storeGroups = useMemo(() => {
     const groups = new Map<string, { key: string; name: string; stores: LegacyStore[] }>()
     for (const store of stores) {
@@ -1004,9 +1111,96 @@ export default function LegacyOrderPage() {
 
       <section className="lo-card">
         <div className="lo-section-title">
-          <div><h2>Store operations</h2><p className="lo-note">Process runs Sync → Order → Stock automatically. Defaults: 13 min days / 18 max days.</p></div>
+          <div><h2>Store operations</h2><p className="lo-note">Process runs Sync → Order → Stock automatically. Defaults: Rule book, 13 min days / 18 max days, fast movers 8/10.</p></div>
+          <div className="lo-view-toggle" role="tablist" aria-label="Layout">
+            <button type="button" role="tab" aria-selected={view === 'grid'} className={`lo-btn${view === 'grid' ? ' lo-btn-primary' : ''}`} onClick={() => changeView('grid')}><i className="bi bi-table" /> Grid</button>
+            <button type="button" role="tab" aria-selected={view === 'cards'} className={`lo-btn${view === 'cards' ? ' lo-btn-primary' : ''}`} onClick={() => changeView('cards')}><i className="bi bi-grid-3x2-gap" /> Cards</button>
+          </div>
         </div>
-        {storeGroups.map((group) => (
+        {view === 'grid' && stores.length > 0 && (
+          <div className="lo-grid-wrap">
+            <table className="lo-grid">
+              <thead>
+                <tr>
+                  <th className="lo-left">Store</th><th>Type</th><th>Engine</th><th>Source</th>
+                  <th>Min</th><th>Max</th><th>Recency</th>
+                  <th title="Fast-mover rule for this run: top products by bills get F-min / F-max days (default 8/10) instead of Min/Max; products whose stock already covers F-min days are left out of the order.">⚡ Fast (F-min / F-max)</th>
+                  <th className="lo-left">Current order</th><th>Compare mode</th><th className="lo-left">Status</th><th />
+                </tr>
+              </thead>
+              <tbody>
+                {storeGroups.map((group) => [
+                  storeGroups.length > 1 && (
+                    <tr key={`g-${group.key}`} className="lo-grid-group"><td colSpan={12}>{group.name} <span className="lo-muted">· {group.stores.length} store{group.stores.length === 1 ? '' : 's'}</span></td></tr>
+                  ),
+                  ...group.stores.map((store) => {
+                    const name = store.store_name
+                    const config = settings[name] ?? defaultSettings(orderDefaults, name)
+                    const running = runningFor(name)
+                    const agentSynced = !store.server_name && !store.database
+                    const warehouse = orderDefaults?.warehouse_stores?.includes(name.toUpperCase()) ?? false
+                    const invalid = config.minDays <= 0 || config.maxDays <= 0 || config.minDays > config.maxDays || config.recencyDays <= 0
+                    const lastJob = sortedJobs.find((job) => job.store_name === name && job.status !== 'running')
+                    const busy = Boolean(running)
+                    const fast = fastRules[name] ?? FAST_DEFAULT
+                    const edited = Boolean(config.fastMin && Number(config.fastMin) !== fast.min_days) || Boolean(config.fastMax && Number(config.fastMax) !== fast.max_days)
+                    const num = (field: 'minDays' | 'maxDays' | 'recencyDays') => (
+                      <input className="lo-grid-num" inputMode="numeric" aria-label={`${name} ${field}`} value={config[field]} disabled={busy}
+                        onChange={(e) => patchSettings(name, { [field]: Number(e.target.value.replace(/\D/g, '')) })} />
+                    )
+                    return (
+                      <tr key={name} className={running ? 'is-running' : ''}>
+                        <td className="lo-left"><strong>{store.display_name || name}</strong></td>
+                        <td>{warehouse ? <span className="lo-chip lo-chip-wh">Warehouse</span> : agentSynced ? <span className="lo-chip lo-chip-agent">Agent</span> : <span className="lo-chip">LAN</span>}</td>
+                        <td>
+                          <select aria-label={`${name} engine`} value={config.engine ?? ''} disabled={busy}
+                            onChange={(e) => patchSettings(name, { engine: e.target.value as OrderEngine | '' })}>
+                            <option value="">{`Saved · ${ENGINE_LABEL[engines[name] ?? 'RULEBOOK']}`}</option>
+                            <option value="LEGACY">Legacy</option>
+                            <option value="RULEBOOK">Rule book</option>
+                          </select>
+                        </td>
+                        <td>
+                          {agentSynced ? (
+                            <select aria-label={`${name} order source`} value="agent" disabled><option value="agent">Agent sync (fixed)</option></select>
+                          ) : (
+                            <select aria-label={`${name} order source`} value={config.mode} disabled={busy} onChange={(e) => patchSettings(name, { mode: e.target.value as OrderMode })}>
+                              <option value="local">Local copy</option>{!warehouse && <option value="remote">Remote live</option>}<option value="nexora">Nexora live</option>
+                            </select>
+                          )}
+                        </td>
+                        <td>{num('minDays')}</td><td>{num('maxDays')}</td><td>{num('recencyDays')}</td>
+                        <td>{warehouse ? <span className="lo-muted" title="Warehouses keep their own cover days">—</span> : (
+                          <FastControls storeName={name} config={config} saved={fastRules[name]} disabled={busy} onChange={(patch) => patchSettings(name, patch)} />
+                        )}</td>
+                        <td className="lo-left"><OrderMeta head={headers[name]} /></td>
+                        <td>
+                          <select aria-label={`${name} compare mode`} value={compareMode[name] ?? 'NONE'} disabled={busy}
+                            onChange={(e) => changeCompareMode(name, e.target.value as CompareMode)}>
+                            {COMPARE_MODES.map((m) => <option key={m} value={m}>{COMPARE_MODE_LABEL[m]}</option>)}
+                          </select>
+                        </td>
+                        <td className="lo-left lo-grid-status">
+                          {running ? <small>{running.message}</small>
+                            : lastJob ? <span className={`lo-chip lo-chip-${lastJob.status}`} title={lastJob.message ?? ''}>{lastJob.status}{lastJob.finished_at ? ` · ${fmtStamp(lastJob.finished_at)}` : ''}</span>
+                              : <span className="lo-muted">—</span>}
+                        </td>
+                        <td className="lo-grid-actions">
+                          <label className="lo-inline" title="Send the order summary image to the store's WhatsApp group when this run finishes. Untick for an HO / warehouse order.">
+                            <input type="checkbox" checked={config.notify !== false} disabled={busy} onChange={(e) => patchSettings(name, { notify: e.target.checked })} /> Group image
+                          </label>
+                          <button type="button" className="lo-btn lo-btn-primary" disabled={busy || invalid} onClick={() => startProcess(name)}>{busy ? 'Processing…' : 'Generate'}</button>
+                          {edited && <button type="button" className="lo-btn" title="Save this row's Min/Max/Recency and F-min/F-max as the store's default" onClick={() => saveRowDefaults(name)}>Save default</button>}
+                        </td>
+                      </tr>
+                    )
+                  }),
+                ])}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {view === 'cards' && storeGroups.map((group) => (
         <div className="lo-tenant-group" key={group.key}>
           {storeGroups.length > 1 && (
             <h3 className="lo-tenant-title">{group.name}<span>{group.stores.length} store{group.stores.length === 1 ? '' : 's'}</span></h3>
@@ -1064,12 +1258,18 @@ export default function LegacyOrderPage() {
                     </label>
                     <label title="Which calculation Order Process uses for this store. Both write the same order tables; switch any time.">
                       <span>Order engine</span>
-                      <select aria-label={`${store.store_name} order engine`} value={engines[store.store_name] ?? 'LEGACY'} disabled={Boolean(running)}
+                      <select aria-label={`${store.store_name} order engine`} value={engines[store.store_name] ?? 'RULEBOOK'} disabled={Boolean(running)}
                         onChange={(e) => changeEngine(store.store_name, e.target.value as OrderEngine)}>
                         <option value="LEGACY">Legacy (old SQL)</option>
                         <option value="RULEBOOK">Rule book</option>
                       </select>
                     </label>
+                    {!(orderDefaults?.warehouse_stores?.includes(store.store_name.toUpperCase()) ?? false) && (
+                      <label title="Fast-mover rule for this run: top products get F-min / F-max days; stock already covering F-min is left out of the order.">
+                        <span>⚡ Fast (F-min / F-max)</span>
+                        <FastControls storeName={store.store_name} config={config} saved={fastRules[store.store_name]} disabled={Boolean(running)} onChange={(patch) => patchSettings(store.store_name, patch)} />
+                      </label>
+                    )}
                     {invalid && <small className="lo-invalid">{config.recencyDays <= 0 ? 'Recency days must be positive' : 'Min must be ≤ max'}</small>}
                     <div className="lo-op-settings-actions">
                       <button type="button" className="lo-btn" onClick={() => { patchSettings(store.store_name, defaultSettings(orderDefaults, store.store_name)) }}>Reset default</button>
@@ -1101,6 +1301,10 @@ export default function LegacyOrderPage() {
                         onChange={(e) => changeCompareMode(store.store_name, e.target.value as CompareMode)}>
                         {COMPARE_MODES.map((m) => <option key={m} value={m}>{COMPARE_MODE_LABEL[m]}</option>)}
                       </select>
+                    </label>
+                    <div className="lo-op-meta"><span>Current order</span><OrderMeta head={headers[store.store_name]} /></div>
+                    <label className="lo-inline" title="Send the order summary image to the store's WhatsApp group when this run finishes. Untick for an HO / warehouse order.">
+                      <input type="checkbox" checked={config.notify !== false} onChange={(e) => patchSettings(store.store_name, { notify: e.target.checked })} /> Group image
                     </label>
                     <button
                       type="button"

@@ -411,11 +411,14 @@ class StaleCurrentOrder(ValueError):
         super().__init__(f"{reason} Confirm Order & Process to continue anyway.")
 
 
-def _set_fast_override(store_name, fast_rule):
-    """A manual run's one-off Fast-mover on/off (None = the store setting)."""
+def _set_fast_override(store_name, fast_rule, min_days=None, max_days=None):
+    """A manual run's one-off Fast-mover on/off (None = the store setting)
+    and its own fast min / max days (None = the saved days)."""
+    if fast_rule is None and (min_days is not None or max_days is not None):
+        fast_rule = True  # days are only typed with the box ticked
     try:
         from modules.legacy_order import fast_mover
-        fast_mover.set_run_override(store_name, fast_rule)
+        fast_mover.set_run_override(store_name, fast_rule, min_days, max_days)
     except Exception:  # noqa: BLE001 - the order runs on the store setting
         logger.exception("fast-mover override not set for %s", store_name)
 
@@ -426,7 +429,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
                          confirmed_stale_order=False, engine=None, recency_days=None,
                          compare_today_previous=None, last_bill=None, last_grn=None,
                          compare_mode=None, trigger="manual", require_today_bill=False, notify_group=True,
-                         fast_rule=None):
+                         fast_rule=None, fast_min_days=None, fast_max_days=None):
     """recency_days: only products sold in the last N days are ordered (the
     store's Order settings); None = default_recency_days(store_name).
     last_bill/last_grn: the store's last sale bill and last GRN as the
@@ -467,13 +470,17 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
             _rb.mark_manual_order(store["store_name"])
         except Exception:
             logger.exception("could not record the manual Order Process marker for %s", store_name)
-    # Engine: this run's choice, else the store's setting (default LEGACY).
+    # Engine: this run's choice, else the store's setting (default RULEBOOK).
     # Both engines stay available; neither replaces the other.
     from modules.legacy_order import rulebook_order
     engine = str(engine).upper() if engine else rulebook_order.get_store_engine(store["store_name"])
     if engine not in rulebook_order.ENGINES:
         raise ValueError(f"Engine must be one of {', '.join(rulebook_order.ENGINES)}.")
     store["engine"] = engine
+    if fast_min_days is not None or fast_max_days is not None:
+        from modules.legacy_order import fast_mover
+        # Refuse a bad pair now (max below min) instead of skipping the rule mid-order.
+        fast_mover.run_days(fast_mover.get_settings(store["store_name"]), fast_min_days, fast_max_days)
     # Compare mode (rulebook_order.COMPARE_MODES): this run's choice, else the
     # legacy on/off flag (on = TODAY), else the store's saved mode.
     if compare_mode:
@@ -551,7 +558,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
         plan = list(sync_engine.TABLE_PLAN)
         job_id = _new_job("order", store_name, len(plan) + 4)
         _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
-        _set_fast_override(store_name, fast_rule)
+        _set_fast_override(store_name, fast_rule, fast_min_days, fast_max_days)
         threading.Thread(
             target=database.tenant_scoped(store, _run_agent_sync_then_order),
             args=(job_id, store, store_id, plan, min_days, max_days, mode,
@@ -629,7 +636,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
         plan = list(sync_engine.TABLE_PLAN)
         job_id = _new_job("order", store_name, len(plan) + 4)
         _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
-        _set_fast_override(store_name, fast_rule)
+        _set_fast_override(store_name, fast_rule, fast_min_days, fast_max_days)
         threading.Thread(
             target=database.tenant_scoped(store, _run_agent_sync_then_order),
             args=(job_id, store, store_id, plan, min_days, max_days, mode,
@@ -647,7 +654,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
     plan = list(sync_engine.TABLE_PLAN)
     job_id = _new_job("order", store_name, len(plan) + 3)
     _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
-    _set_fast_override(store_name, fast_rule)
+    _set_fast_override(store_name, fast_rule, fast_min_days, fast_max_days)
     threading.Thread(
         target=database.tenant_scoped(store, _run_sync_then_order),
         args=(job_id, store, plan, min_days, max_days, mode, warehouse, recency_days,

@@ -234,10 +234,6 @@
   align-items: center;
   gap: 6px;
 }
-.lgo-status.lgo-run progress {
-  width: 60px;
-  height: 6px;
-}
 .lgo-status .lgo-msg {
   max-width: 230px;
   overflow: hidden;
@@ -500,3 +496,6 @@
 .lgo-fast-days span { margin: 0 3px; color: var(--nx-text-muted); }
 .lgo-fast-days .lgo-set-num { width: 46px; }
 .lgo-fast { gap: 4px; white-space: nowrap; font-size: 12px; }
+.lgo-fast .lgo-num-fast { width: 34px; height: 24px; }
+.lgo-fast .lgo-num-fast:disabled { opacity: 0.45; }
+.lgo-order-meta { font-size: 11px; margin-top: 2px; white-space: nowrap; }

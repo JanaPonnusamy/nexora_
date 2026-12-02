@@ -78,6 +78,34 @@ export interface ReceivedNotOrdered {
 export type OrderEngine = 'LEGACY' | 'RULEBOOK'
 
 /** Evening auto-order schedule, as returned by GET and PUT /schedule/evening. */
+export interface FastRule {
+  enabled: boolean
+  auto_enabled: boolean
+  min_days: number
+  max_days: number
+  top_n: number
+}
+
+export interface OrderHeader {
+  store_name: string
+  order_id: number | null
+  order_no: number | null
+  order_datetime: string | null
+  min_days?: number | null
+  max_days?: number | null
+  run_type?: string | null
+  engine?: OrderEngine | null
+  fast_days?: string | null
+}
+
+export interface RunOptions {
+  engine?: OrderEngine | null
+  fastRule?: boolean | null
+  fastMinDays?: number | null
+  fastMaxDays?: number | null
+  notifyGroup?: boolean
+}
+
 export interface EveningScheduleState {
   enabled: boolean; run_at: string; stores: string[] | null
   last_run_date: string | null; last_run_started_at: string | null; last_run_finished_at: string | null
@@ -180,6 +208,9 @@ export const legacyOrderService = {
     checkpoint?: { lastBill: string; lastGrn: string },
     // PREVIOUS_PENDING / TODAY / NONE / HO; undefined = the store's saved mode.
     compareMode?: CompareMode,
+    // This run's engine, fast-mover rule (+ its F-min / F-max days) and group
+    // image; undefined = the store's saved setting (same as MediQ / Stock Client).
+    run?: RunOptions,
   ) =>
     api.post<{ job_id: string }>(`${BASE}/order-process`, {
       store_name: storeName,
@@ -194,7 +225,22 @@ export const legacyOrderService = {
       last_bill: checkpoint?.lastBill.trim() || null,
       last_grn: checkpoint?.lastGrn.trim() || null,
       compare_mode: compareMode ?? null,
+      engine: run?.engine ?? null,
+      fast_rule: run?.fastRule ?? null,
+      fast_min_days: run?.fastMinDays ?? null,
+      fast_max_days: run?.fastMaxDays ?? null,
+      notify_group: run?.notifyGroup ?? true,
     }),
+
+  // Fast-mover cover rule per store (fast_mover.py): top products by bills get
+  // F-min / F-max days; stock already covering F-min is left out of the order.
+  getFastRule: (storeName: string) =>
+    api.get<FastRule>(`${BASE}/engine/${encodeURIComponent(storeName)}/fast-rule`),
+  setFastRule: (storeName: string, rule: FastRule) =>
+    api.put<FastRule>(`${BASE}/engine/${encodeURIComponent(storeName)}/fast-rule`, rule),
+  // The store's current order: no, date, and how it was built (days, engine, fast days).
+  orderHeader: (storeName: string) =>
+    api.get<OrderHeader>(`${BASE}/orders/${encodeURIComponent(storeName)}/header`),
 
   restorableOrderPreview: (storeName: string, orderId: number) =>
     api.get<RestorableOrderPreview>(

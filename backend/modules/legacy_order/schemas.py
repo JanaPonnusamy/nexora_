@@ -50,6 +50,9 @@ class OrderProcessRequest(BaseModel):
     # Fast-mover cover rule (8/10 days for top products) for this run only;
     # None = the store's saved setting (fast_mover.py).
     fast_rule: Optional[bool] = None
+    # This run's fast min / max days (the grid's editable 8/10); None = saved.
+    fast_min_days: Optional[int] = None
+    fast_max_days: Optional[int] = None
     # The store's last sale bill (C01042645, or just 42645) and last GRN as
     # read off its POS. After the pre-order sync both must be in OrderNMC or
     # no order is generated; None = no check (service.start_order_process).

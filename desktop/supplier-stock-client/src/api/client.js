@@ -1001,6 +1001,14 @@ export const api = {
     return request(`/api/legacy-order/engine/${encodeURIComponent(storeName)}`, { session });
   },
 
+  // Fast-mover cover rule (F-min / F-max, default 8/10) per store (fast_mover.py).
+  legacyFastRule(storeName, session) {
+    return request(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`, { session });
+  },
+  legacySetFastRule(storeName, payload, session) {
+    return request(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`, { method: 'PUT', session, body: JSON.stringify(payload) });
+  },
+
   // POST /order-process -> {job_id}. A 409 carries either "already running"
   // or one of the two Order Process warnings ("... Confirm Order & Process").
   legacyStartOrderProcess(payload, session) {

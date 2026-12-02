@@ -2125,3 +2125,31 @@ select.qc-col-filter--select { padding: 0 0.25rem; }
 }
 @keyframes lo-live-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .lo-live-dot { animation: none; } }
+
+/* Grid view (same columns as MediQ / Stock Client) + fast-mover F-min/F-max. */
+.lo-view-toggle { display: inline-flex; gap: 6px; }
+.lo-grid-wrap { overflow-x: auto; border: 1px solid var(--bs-border-color); border-radius: 10px; margin-top: 10px; }
+.lo-grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+.lo-grid th { position: sticky; top: 0; background: var(--bs-tertiary-bg); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--bs-secondary-color); padding: 8px; text-align: center; white-space: nowrap; border-bottom: 1px solid var(--bs-border-color); }
+.lo-grid td { padding: 8px; text-align: center; border-bottom: 1px solid var(--bs-border-color); vertical-align: middle; }
+.lo-grid .lo-left { text-align: left; }
+.lo-grid select { font-size: 12.5px; padding: 3px 6px; border: 1px solid var(--bs-border-color); border-radius: 6px; background: var(--bs-body-bg); color: var(--bs-body-color); }
+.lo-grid tr.is-running td { background: var(--bs-primary-bg-subtle, rgba(13, 110, 253, 0.06)); }
+.lo-grid-group td { text-align: left; font-weight: 700; background: var(--bs-tertiary-bg); }
+.lo-grid-num { width: 50px; text-align: center; padding: 3px 4px; border: 1px solid var(--bs-border-color); border-radius: 6px; background: var(--bs-body-bg); color: var(--bs-body-color); }
+.lo-grid-status { max-width: 220px; }
+.lo-grid-actions { white-space: nowrap; }
+.lo-grid-actions .lo-btn { margin-left: 6px; }
+.lo-inline { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; }
+.lo-muted { color: var(--bs-secondary-color); }
+.lo-fast { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.lo-fast-pair { display: inline-flex; align-items: center; gap: 3px; }
+.lo-fast-num { width: 34px; text-align: center; padding: 2px 3px; border: 1px solid var(--bs-border-color); border-radius: 6px; background: var(--bs-body-bg); color: var(--bs-body-color); }
+.lo-fast-num:disabled { opacity: 0.45; }
+.lo-fast.is-override, .lo-fast-num.is-override { outline: 2px solid var(--bs-warning, #ffc107); outline-offset: 1px; border-radius: 6px; }
+.lo-chip-wh { border-color: var(--bs-info, #0dcaf0); }
+.lo-chip-agent { border-color: var(--bs-warning, #ffc107); }
+.lo-order-cell .lo-chip { margin-left: 6px; }
+.lo-order-meta { display: block; font-size: 11px; color: var(--bs-secondary-color); margin-top: 2px; white-space: nowrap; }
+.lo-op-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12px; margin: 6px 0; }
+.lo-op-meta > span:first-child { color: var(--bs-secondary-color); font-size: 11px; text-transform: uppercase; }

@@ -3,6 +3,8 @@ classes (procurement.nonmoving_network) -- pure logic, no database."""
 import contextlib
 import decimal
 
+import pytest
+
 from modules.legacy_order import fast_mover
 from modules.procurement import nonmoving_network as net
 
@@ -121,6 +123,17 @@ def test_apply_to_order_off_keeps_covered_lines(monkeypatch):
     with _fake_db(monkeypatch, dict(S, enabled=False, auto_enabled=False), {}):
         out, _, summary = fast_mover.apply_to_order("NMA", COLUMNS, list(rows), trigger="morning")
     assert len(out) == 5 and summary["excluded_lines"] == 0
+
+
+def test_run_override_carries_its_own_fast_days(monkeypatch):
+    # The grid's 5/7 instead of the saved 8/10: DOLO (10 a day, stock 40) needs 70 - 40 = 30 -> 2 packs of 15.
+    fast_mover.set_run_override("NMA", True, 5, 7)
+    with _fake_db(monkeypatch, dict(S, enabled=False), {}):
+        rows, records, summary = fast_mover.apply_to_order("NMA", COLUMNS, _rows())
+    assert summary["active"] and summary["settings"]["min_days"] == 5 and summary["settings"]["max_days"] == 7
+    assert rows[0][7] == "Fast Mover 5/7 Days" and records[0]["fast_days"] == "5/7"
+    with pytest.raises(ValueError):
+        fast_mover.run_days(S, 9, 4)
 
 
 def test_run_override_is_used_once(monkeypatch):

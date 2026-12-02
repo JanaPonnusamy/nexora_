@@ -471,11 +471,24 @@ def order_header_summary(store_name):
                 "updated_at": None,
             }
         header = cur.execute(
-            "SELECT TOP 1 OrderNo, OrderDateTime, LastGRN, LastSaleBillNo, LastBillDateTime "
+            "SELECT TOP 1 OrderNo, OrderDateTime, LastGRN, LastSaleBillNo, LastBillDateTime, MinDays, MaxDays, RunType "
             "FROM OrderHeaderDetails WHERE StoreName = ? AND OrderId = ? "
             "ORDER BY OrderDateTime DESC",
             store_name, order_id,
         ).fetchone()
+        # How the order was built, for the Legacy Order grid: engine (rule-book
+        # lines say so in WantedType) and the fast-mover days when 8/10 was on.
+        rulebook = cur.execute(
+            "SELECT TOP 1 1 FROM OrderManagement WHERE StoreName = ? AND OrderId = ? AND WantedType LIKE 'Rule Book%'",
+            store_name, order_id,
+        ).fetchone()
+        try:
+            fast = cur.execute(
+                "SELECT TOP 1 FastDays FROM dbo.OrderLineCover WHERE StoreName = ? AND OrderId = ? AND RuleApplied = 'FAST'",
+                store_name, order_id,
+            ).fetchone()
+        except Exception:  # cover table not created on this tenant yet
+            fast = None
         last_grn = (header.LastGRN or None) if header else None
         last_grn_datetime = None
         if last_grn:
@@ -504,6 +517,11 @@ def order_header_summary(store_name):
             "last_sale_bill_no": (header.LastSaleBillNo or None) if header else None,
             "last_bill_datetime": header.LastBillDateTime if header else None,
             "updated_at": state.UpdatedAt if state else None,
+            "min_days": header.MinDays if header else None,
+            "max_days": header.MaxDays if header else None,
+            "run_type": header.RunType if header else None,
+            "engine": "RULEBOOK" if rulebook else "LEGACY",
+            "fast_days": fast[0] if fast else None,
         }
 
 

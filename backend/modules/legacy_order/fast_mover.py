@@ -225,18 +225,32 @@ def _pins(cur, store_name):
 
 # ---- per-run decision ---------------------------------------------------------
 
-def set_run_override(store_name, value):
-    """A manual run's one-off on/off (None = use the store setting)."""
+def set_run_override(store_name, value, min_days=None, max_days=None):
+    """A manual run's one-off on/off (None = use the store setting), with the
+    fast min/max days typed on the Legacy Order grid (None = the saved days)."""
     with _override_lock:
         if value is None:
             _run_override.pop(store_name, None)
         else:
-            _run_override[store_name] = bool(value)
+            _run_override[store_name] = (bool(value), min_days, max_days)
 
 
 def _take_run_override(store_name):
+    """(on/off, min_days, max_days) for this run, or None."""
     with _override_lock:
         return _run_override.pop(store_name, None)
+
+
+def run_days(settings, min_days, max_days):
+    """The saved settings with a run's own fast days put in (checked like the saved ones)."""
+    out = dict(settings)
+    if min_days is not None:
+        out["min_days"] = max(1, min(int(min_days), MAX_DAYS_LIMIT))
+    if max_days is not None:
+        out["max_days"] = max(1, min(int(max_days), MAX_DAYS_LIMIT))
+    if out["max_days"] < out["min_days"]:
+        raise ValueError("Fast max days cannot be below fast min days.")
+    return out
 
 
 def is_active(settings, trigger, override=None):
@@ -305,8 +319,11 @@ def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, norm
     the rule is on for this run, put the 8/10 quantities into the rows.
     Returns (rows, records, summary); records go to save_cover() once the
     order is written."""
-    override = _take_run_override(store_name)
+    run = _take_run_override(store_name)
+    override = run[0] if run else None
     settings = get_settings(store_name)
+    if run:
+        settings = run_days(settings, run[1], run[2])
     active = is_active(settings, trigger, override)
     idx = {c.lower(): i for i, c in enumerate(columns)}
     need = ["productcode", "slsqty", "totalstock", "saleunit", "minqty", "maxqty", "orderqty", "wantedtype"]

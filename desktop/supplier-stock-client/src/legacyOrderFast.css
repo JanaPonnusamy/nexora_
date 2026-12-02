@@ -1,0 +1,6 @@
+/* Legacy Order grid: fast-mover F-min / F-max inputs and the current order's build details. */
+.lgo-fast { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 12px; }
+.lgo-fast-pair { display: inline-flex; align-items: center; gap: 3px; }
+.lgo-fast .lgo-num-fast { width: 34px; }
+.lgo-fast .lgo-num-fast:disabled { opacity: 0.45; }
+.lgo-order-meta { font-size: 11px; margin-top: 2px; white-space: nowrap; }

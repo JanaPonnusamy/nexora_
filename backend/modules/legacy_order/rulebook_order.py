@@ -116,7 +116,8 @@ def get_store_engine(store_name):
         row = cur.execute(
             "SELECT Engine FROM dbo.LegacyOrderEngine WHERE StoreName = ?", store_name
         ).fetchone()
-    return row[0] if row else ENGINE_LEGACY
+    # Rule book is the default engine (owner 2026-12-02); Legacy stays selectable.
+    return row[0] if row else ENGINE_RULEBOOK
 
 
 def set_store_engine(store_name, engine, actor=None):
