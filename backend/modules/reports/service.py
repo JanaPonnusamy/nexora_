@@ -115,6 +115,50 @@ _META["purchase-contribution"] = {
     "SuppCon%": ("Contribution %", "right", _INT),
 }
 
+_META["daily-sales"] = {
+    "ReportDate": ("Date", "left", None), "Bills": ("Bills", "right", _INT), "Sales": ("Sales", "right", _MONEY),
+    "Returns": ("Returns", "right", _MONEY), "Discount": ("Discount", "right", _MONEY), "Cash": ("Cash", "right", _MONEY),
+    "Card": ("Card", "right", _MONEY), "Credit": ("Credit", "right", _MONEY),
+    "CancelledBills": ("Cancelled", "right", _INT), "CancelledAmount": ("Cancelled Amt", "right", _MONEY),
+    "NetSales": ("Net Sales", "right", _MONEY),
+}
+_META["userwise-sales"] = {
+    "UserName": ("User", "left", None), "Bills": ("Bills", "right", _INT), "Qty": ("Qty", "right", _INT),
+    "Sales": ("Sales", "right", _MONEY), "Discount": ("Discount", "right", _MONEY), "Cost": ("Cost", "right", _MONEY),
+    "Profit": ("Profit", "right", _MONEY), "MarginPct": ("Margin %", "right", _MONEY),
+}
+_META["doctorwise-sales"] = {
+    "Doctor": ("Doctor", "left", None), "Bills": ("Bills", "right", _INT), "Sales": ("Sales", "right", _MONEY),
+    "Discount": ("Discount", "right", _MONEY), "Items": ("Items", "right", _INT),
+}
+_META["abc-analysis"] = {
+    "Rank": ("#", "center", _INT), "ProductCode": ("Code", "left", None), "ProductName": ("Product", "left", None),
+    "Qty": ("Qty", "right", _INT), "Value": ("Value", "right", _MONEY), "SharePct": ("Share %", "right", _MONEY),
+    "CumulativePct": ("Cumulative %", "right", _MONEY), "Class": ("Class", "center", None),
+}
+_META["stock-out"] = {
+    "ProductCode": ("Code", "left", None), "ProductName": ("Product", "left", None),
+    "SupplierName": ("Supplier", "left", None), "SubLocation": ("Location", "left", None),
+    "Stock": ("Stock", "right", _INT), "SoldQty": ("Sold Qty", "right", _INT), "LastSale": ("Last Sale", "center", _DATE),
+}
+_META["purchase-register"] = {
+    "GrnDate": ("GRN Date", "left", None), "GrnNo": ("GRN No", "left", None), "Supplier": ("Supplier", "left", None),
+    "InvoiceNo": ("Invoice", "left", None), "InvoiceDate": ("Inv Date", "left", None), "Items": ("Items", "right", _INT),
+    "Gross": ("Gross", "right", _MONEY), "Discount": ("Discount", "right", _MONEY), "Tax": ("Tax", "right", _MONEY),
+    "InvoiceAmount": ("Invoice Amt", "right", _MONEY), "MarginPct": ("Margin %", "right", _MONEY),
+}
+
+# key -> (procedure, kind, summed columns). kind: range = (tenant, store, from, to); days = (tenant, store, days)
+_PROC_REPORTS = {
+    "daily-sales": ("rpt.usp_DailySalesSummary", "range",
+                    ["Bills", "Sales", "Returns", "Discount", "Cash", "Card", "Credit", "CancelledBills", "CancelledAmount", "NetSales"], "ReportDate"),
+    "userwise-sales": ("rpt.usp_UserwiseSales", "range", ["Bills", "Qty", "Sales", "Discount", "Cost", "Profit"], "UserName"),
+    "doctorwise-sales": ("rpt.usp_DoctorwiseSales", "range", ["Bills", "Sales", "Discount", "Items"], "Doctor"),
+    "abc-analysis": ("rpt.usp_AbcAnalysis", "range", ["Qty", "Value"], "ProductName"),
+    "purchase-register": ("rpt.usp_PurchaseRegister", "range", ["Items", "Gross", "Discount", "Tax", "InvoiceAmount"], "Supplier"),
+    "stock-out": ("rpt.usp_StockOut", "days", ["SoldQty"], "ProductName"),
+}
+
 
 # --- Report catalog -------------------------------------------------------
 
@@ -128,6 +172,12 @@ _CATALOG = [
     {"key": "purchased-not-sold", "label": "Purchased Not Sold", "group": "Stock", "needs_dwell_days": True, "needs_supplier": True},
     {"key": "purchase-contribution", "label": "Purchase Contribution", "group": "Purchase", "needs_date_range": True},
     {"key": "eyrus-7day", "label": "EYRUS (7-Day Sales)", "group": "Sales", "needs_division": True},
+    {"key": "daily-sales", "label": "Daily Sales Summary", "group": "Sales", "needs_date_range": True},
+    {"key": "userwise-sales", "label": "User-wise Sales", "group": "Sales", "needs_date_range": True},
+    {"key": "doctorwise-sales", "label": "Doctor-wise Sales", "group": "Sales", "needs_date_range": True},
+    {"key": "abc-analysis", "label": "ABC Analysis", "group": "Stock", "needs_date_range": True},
+    {"key": "stock-out", "label": "Stock Out (sold, now nil)", "group": "Stock", "needs_dwell_days": True},
+    {"key": "purchase-register", "label": "Purchase Register", "group": "Purchase", "needs_date_range": True},
     {"key": "expiry-pending-supplier", "label": "Expiry Pending (Supplier-wise)", "group": "Expiry", "needs_date_range": True, "needs_supplier": True},
     {"key": "expiry-not-claimed", "label": "Expiry Not Claimed (Product-wise)", "group": "Expiry", "needs_supplier": True},
 ]
@@ -220,6 +270,20 @@ def run(report_key, tenant_id, store_id, from_date=None, to_date=None,
         dwell_days=None, supplier_code=None, division_code=None, live_only=False):
     if not tenant_id or not store_id:
         raise HTTPException(status_code=400, detail="tenant_id and store_id are required")
+
+    if report_key in _PROC_REPORTS:
+        proc, kind, sum_cols, label_col = _PROC_REPORTS[report_key]
+        if kind == "range":
+            if not (from_date and to_date):
+                raise HTTPException(status_code=400, detail="from and to dates are required")
+            params = (tenant_id, store_id, from_date, to_date)
+        else:
+            params = (tenant_id, store_id, int(dwell_days or 90))
+        cols, rows = repo.exec_proc(proc, params)
+        summary = None
+        if rows and sum_cols:
+            summary = {label_col: "Total", **{c: _sum(rows, c) for c in sum_cols}}
+        return _result(report_key, cols, rows, summary)
 
     if report_key == "monthly-sales":
         return _monthly(tenant_id, store_id, from_date, to_date)

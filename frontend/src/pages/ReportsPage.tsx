@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { PageHeader } from '../components/common/PageHeader'
 import { EmptyState } from '../components/common/EmptyState'
 import { ErrorState } from '../components/common/ErrorState'
 import { WhatsAppSendCard } from '../components/common/WhatsAppSendCard'
@@ -40,6 +39,7 @@ export default function ReportsPage() {
   const [storeId, setStoreId] = useState('')
   const [defs, setDefs] = useState<ReportDef[]>([])
   const [reportKey, setReportKey] = useState('')
+  const [reportSearch, setReportSearch] = useState('')
 
   const today = useMemo(() => new Date(), [])
   const [from, setFrom] = useState(iso(new Date(today.getTime() - 30 * 864e5)))
@@ -83,7 +83,9 @@ export default function ReportsPage() {
   // first-seen group order from the catalog.
   const groupedDefs = useMemo(() => {
     const groups: { group: string; items: ReportDef[] }[] = []
+    const q = reportSearch.trim().toLowerCase()
     for (const d of defs) {
+      if (q && !`${d.label} ${d.group ?? ''}`.toLowerCase().includes(q)) continue
       const name = d.group || 'Reports'
       let g = groups.find((x) => x.group === name)
       if (!g) {
@@ -93,7 +95,7 @@ export default function ReportsPage() {
       g.items.push(d)
     }
     return groups
-  }, [defs])
+  }, [defs, reportSearch])
 
   useEffect(() => {
     if (!def?.needs_supplier || !tenantId || !storeId) {
@@ -155,9 +157,26 @@ export default function ReportsPage() {
   const canRun = Boolean(def && tenantId && storeId)
 
   return (
-    <div className="container-fluid px-0 rpt">
-      <PageHeader title="Reports" breadcrumb={['Reports']} />
+    <div className="rpt rpt-split">
+      <aside className="rpt-list" aria-label="Reports">
+        <input className="form-control form-control-sm rpt-list__search" placeholder="Search reports…" value={reportSearch} onChange={(e) => setReportSearch(e.target.value)} />
+        <div className="rpt-list__scroll">
+          {groupedDefs.map((g) => (
+            <div key={g.group} className="rpt-list__group">
+              <div className="rpt-list__label">{g.group}</div>
+              {g.items.map((d) => (
+                <button key={d.key} type="button" className={`rpt-list__item${d.key === reportKey ? ' is-active' : ''}`} onClick={() => { setReportKey(d.key); setResult(null); setError(null) }}>
+                  {d.label}
+                </button>
+              ))}
+            </div>
+          ))}
+          {groupedDefs.length === 0 && <div className="rpt-list__empty">No matching report</div>}
+        </div>
+      </aside>
 
+      <section className="rpt-main">
+      <div className="rpt-title">{def?.label ?? 'Reports'}</div>
       <FilterBar compact className="rpt-bar" ariaLabel="Report filters">
         <select className="form-select form-select-sm" aria-label="Tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
           {tenants.length === 0 && <option value="">Loading…</option>}
@@ -166,13 +185,6 @@ export default function ReportsPage() {
         <select className="form-select form-select-sm" aria-label="Store" value={storeId} onChange={(e) => setStoreId(e.target.value)}>
           {tenantStores.length === 0 && <option value="">No stores</option>}
           {tenantStores.map((s) => <option key={s.store_id} value={s.store_id}>{s.store_name}</option>)}
-        </select>
-        <select className="form-select form-select-sm" aria-label="Report" value={reportKey} onChange={(e) => { setReportKey(e.target.value); setResult(null) }}>
-          {groupedDefs.map((g) => (
-            <optgroup key={g.group} label={g.group}>
-              {g.items.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
-            </optgroup>
-          ))}
         </select>
 
         {def?.needs_date_range && (
@@ -238,6 +250,7 @@ export default function ReportsPage() {
           </table>
         </div>
       )}
+      </section>
     </div>
   )
 }
