@@ -316,6 +316,27 @@
 .expiry-tab-alt { font-size: 0.8rem; padding: 0.25rem 0.75rem; }
 .expiry-tab-alt.active { background: var(--nx-accent, #3b82f6); border-color: var(--nx-accent, #3b82f6); color: var(--nx-text-on, #fff); }
 
+/* Unified report workspace: every report in one searchable list beside the results. */
+.rpt-split { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 14px; align-items: start; }
+.rpt-list {
+  position: sticky; top: 8px; display: flex; flex-direction: column; gap: 8px;
+  background: var(--nx-surface, #fff); border: 1px solid var(--nx-rule, #e2e8f0);
+  border-radius: var(--nx-radius-lg, 12px); padding: 10px; max-height: calc(100vh - 120px);
+}
+.rpt-list__search { background-color: var(--nx-surface-sunk, #f8fafc) !important; color: var(--nx-text, #0f172a) !important; border: 1px solid var(--nx-rule, #e2e8f0) !important; }
+.rpt-list__scroll { overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.rpt-list__label { font-size: 0.675rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--nx-text-soft, #64748b); padding: 2px 8px; }
+.rpt-list__item {
+  display: block; width: 100%; text-align: left; border: 0; background: transparent; cursor: pointer;
+  padding: 6px 10px; border-radius: var(--nx-radius-md, 8px); font-size: 0.82rem; color: var(--nx-text, #0f172a);
+}
+.rpt-list__item:hover { background: var(--nx-surface-hover, #eef4fc); }
+.rpt-list__item.is-active { background: var(--nx-accent-sunk, #dbe7fb); color: var(--nx-accent, #2563eb); font-weight: 600; }
+.rpt-list__empty { font-size: 0.8rem; color: var(--nx-text-soft, #64748b); padding: 8px; }
+.rpt-main { min-width: 0; }
+.rpt-title { font-size: 1.05rem; font-weight: 700; margin: 0 0 8px; }
+@media (max-width: 900px) { .rpt-split { grid-template-columns: 1fr; } .rpt-list { position: static; max-height: 240px; } }
+
 /* Checkboxes in the report tables stay checkbox-sized (the NMW bills screen has
    select-all and per-bill boxes; global input rules stretched them in MediQ). */
 .rpt-table input[type="checkbox"] {

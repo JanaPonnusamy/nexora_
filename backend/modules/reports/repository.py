@@ -30,6 +30,12 @@ def _run(sql, params):
         conn.close()
 
 
+def exec_proc(proc, params):
+    """EXEC a rpt.* stored procedure (positional params) -> (columns, rows)."""
+    marks = ", ".join("?" for _ in params)
+    return _run(f"EXEC {proc} {marks}", tuple(params))
+
+
 # ---------------------------------------------------------------------------
 # Supplier lookup (for Non-Moving / Purchased-Not-Sold filters)
 # ---------------------------------------------------------------------------
@@ -483,36 +489,7 @@ def expiry_not_claimed(tenant_id, store_id, from_date=None, to_date=None,
 # ---------------------------------------------------------------------------
 
 def purchase_contribution(tenant_id, store_id, from_date, to_date):
-    sql = """
-        WITH SupplierTotals AS (
-            SELECT SUM(Invoiceamount) AS TotalInvoiceAmount
-            FROM sync.IndentInformation
-            WHERE tenant_id = ? AND store_id = ?
-              AND CAST(InvoiceDate AS DATE) BETWEEN ? AND ?
-        )
-        SELECT
-            ROW_NUMBER() OVER (ORDER BY SUM(i.Invoiceamount) DESC) AS SerialNo,
-            s.Suppliername AS SuppName,
-            COUNT(*) AS NoOfInv,
-            SUM(i.Invoiceamount) AS InvAmt,
-            SUM(i.ProductDiscount) + SUM(i.Discountamount) AS DiscAmt,
-            CASE WHEN (SUM(i.Grossamount) + SUM(i.ProductDiscount) + SUM(i.Discountamount)) > 0
-                 THEN ROUND(((SUM(i.ProductDiscount) + SUM(i.Discountamount))
-                      / (SUM(i.Grossamount) + SUM(i.ProductDiscount) + SUM(i.Discountamount))) * 100, 0)
-                 ELSE 0 END AS DiscPct,
-            CASE WHEN (SELECT TotalInvoiceAmount FROM SupplierTotals) > 0
-                 THEN ROUND((SUM(i.Invoiceamount) / (SELECT TotalInvoiceAmount FROM SupplierTotals)) * 100, 0)
-                 ELSE 0 END AS SuppContribPct
-        FROM sync.IndentInformation i
-        JOIN sync.Suppliers s
-          ON s.tenant_id = i.tenant_id AND s.store_id = i.store_id AND s.suppliercode = i.suppliercode
-        WHERE i.tenant_id = ? AND i.store_id = ?
-          AND CAST(i.InvoiceDate AS DATE) BETWEEN ? AND ?
-        GROUP BY s.Suppliername
-        ORDER BY InvAmt DESC
-    """
-    return _run(sql, (tenant_id, store_id, from_date, to_date,
-                      tenant_id, store_id, from_date, to_date))
+    return exec_proc("rpt.usp_PurchaseContribution", (tenant_id, store_id, from_date, to_date))
 
 
 # ---------------------------------------------------------------------------
