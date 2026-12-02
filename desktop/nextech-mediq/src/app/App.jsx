@@ -23,6 +23,7 @@ import { HelpPage } from '../help/HelpPage.jsx';
 import { HoFederationPage } from '../modules/ho-federation/HoFederationPage.jsx';
 import { PlatformHubPage } from '../modules/platform-hub/PlatformHubPage.jsx';
 import { PlatformUsersPage } from '../modules/platform-hub/PlatformUsersPage.jsx';
+import { WhatsAppProfilesPage } from '../modules/platform-hub/WhatsAppProfilesPage.jsx';
 import { AiIntelligencePage } from '../modules/ai-intelligence/AiIntelligencePage.jsx';
 import { SupplierStockPage } from '../modules/supplier-stock/SupplierStockPage.jsx';
 import { SupplierStockList } from '../modules/supplier-stock/SupplierStockList.jsx';
@@ -31,7 +32,7 @@ import { WorkspaceModulePage } from '../modules/workspace/WorkspaceModulePage.js
 import { WebModuleHost } from '../bridge/WebModuleHost.jsx';
 import MaintenanceScreen from '../components/MaintenanceScreen.jsx';
 import { MyWhatsAppPage } from '../modules/procurement-workspace/MyWhatsAppPage.jsx';
-import { reportHoUnreachable, resolveApiBaseUrl } from '../services/settingsStore.js';
+import { resolveApiBaseUrl } from '../services/settingsStore.js';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap-icons/font/bootstrap-icons.css';
 // The web app's design system (.ds-* stat cards, KPI bars, filter bars...) styles the
@@ -60,7 +61,7 @@ function web(pageId) {
 export function App() {
   return (
     <ThemeProvider>
-      <MaintenanceScreen getBaseUrl={resolveApiBaseUrl} onUnreachable={reportHoUnreachable} />
+      <MaintenanceScreen getBaseUrl={resolveApiBaseUrl} />
       <AuthProvider>
         <UserAppearanceSync />
         <HashRouter>
@@ -137,6 +138,7 @@ export function App() {
                 <Route path="sync/all-hos" element={<HoFederationPage />} />
                 <Route path="sync/platform-hos" element={<PlatformHubPage />} />
                 <Route path="sync/platform-users" element={<PlatformUsersPage />} />
+                <Route path="sync/whatsapp-profiles" element={<WhatsAppProfilesPage />} />
                 <Route path="administration" element={workspace('administration')} />
                 <Route path="administration/permissions" element={web('permissions')} />
                 <Route path="administration/modules" element={web('modules')} />

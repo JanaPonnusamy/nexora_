@@ -866,7 +866,8 @@ def run_order_process(store, min_days, max_days, mode, on_progress=None,
             st = fast_summary["settings"]
             if fast_summary["active"]:
                 report(f"Fast-mover rule {st['min_days']}/{st['max_days']} days on {fast_summary['fast_lines']} lines "
-                       f"({fast_summary['packs_saved']} packs less; {fast_summary['zero_lines']} lines already covered).")
+                       f"({fast_summary['packs_saved']} packs less; {fast_summary['excluded_lines']} products left out - "
+                       f"stock already covers {st['min_days']} days).")
             elif fast_records:
                 report(f"Fast-mover rule off for this run ({len(fast_records)} lines can be switched to "
                        f"{st['min_days']}/{st['max_days']} days in review).")

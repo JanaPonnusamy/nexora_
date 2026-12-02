@@ -12,8 +12,8 @@ What the rule does, per order line, after either engine (legacy SQL or rule
 book) has calculated it -- the same 90-day average both use:
     fast max = MIN(normal max, MAX(avgDaily * fastMaxDays, largest single bill))
     fast min = MIN(normal min, avgDaily * fastMinDays)
-    fast qty = 0 when stock already covers fast min, else
-               CEILING((fast max - stock) / SaleUnit), never above the normal qty
+    stock already covers fast min -> the product is left out of the order, else
+    fast qty = CEILING((fast max - stock) / SaleUnit), never above the normal qty
 Both quantities are kept in dbo.OrderLineCover, so the PM can switch any line
 between 13/18 and 8/10 during review without recalculating the order.
 
@@ -323,7 +323,7 @@ def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, norm
     wanted_fast = fast_wanted(settings)
     days = f"{settings['min_days']}/{settings['max_days']}"
 
-    out, records, saved_packs = [], [], 0
+    out, records, saved_packs, excluded = [], [], 0, 0
     for row in rows:
         row = list(row)
         out.append(row)
@@ -346,6 +346,14 @@ def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, norm
         if calc is None:
             continue
         fast_min, fast_max, fast_qty = calc
+        # 8/10 on and stock already covers the fast min: the product is left
+        # out of the order entirely (owner 2026-12-02) instead of sitting in
+        # Qty Check at 0 -- every trigger, manual or automatic.
+        if active and fast_qty == 0:
+            out.pop()
+            excluded += 1
+            saved_packs += normal_qty
+            continue
         records.append({
             "product_code": code, "reason": reason, "bills_rank": top.get(code),
             "bills": rank.get(code, {}).get("bills"),
@@ -365,7 +373,7 @@ def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, norm
         "active": active, "override": override, "trigger": trigger, "settings": settings,
         "lines": len(records), "fast_lines": len(records) if active else 0,
         "packs_saved": saved_packs if active else 0,
-        "zero_lines": sum(1 for r in records if r["fast_qty"] == 0) if active else 0,
+        "excluded_lines": excluded,
     }
     return out, records, summary
 

@@ -107,6 +107,7 @@ _PM_WRITE_PATHS = (
     re.compile(r"^/api/legacy-order/orders/[^/]+/gap-review/pending(/bulk|/clear)?$"),
     re.compile(r"^/api/legacy-order/orders/[^/]+/gap-review/complete$"),
     re.compile(r"^/api/legacy-order/orders/[^/]+/daily-summary/sent$"),  # PM app: day summary sent from the PM's WhatsApp
+    re.compile(r"^/api/legacy-order/orders/[^/]+/order-notice/\d+/(claim|result)$"),  # PM app sends the order image HO could not
 )
 # DELETE paths a PM may call on their own store (remove one pending item).
 _PM_DELETE_PATHS = (
@@ -795,6 +796,72 @@ def order_notice_preview(store_name: str, current_user: dict = Depends(require_a
 
     try:
         return Response(order_notice.render(order_notice.collect(store_name)), media_type="image/png")
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/orders/{store_name}/order-notice/pending")
+def order_notice_pending(store_name: str, current_user: dict = Depends(get_current_user)):
+    """The store's order image still waiting for a WhatsApp (HO could not send
+    it), or {"pending": None}. Polled by the PM's Stock Client."""
+    from modules.legacy_order import order_notice
+
+    try:
+        return {"pending": order_notice.pending(store_name)}
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/orders/{store_name}/order-notice/{order_id}/claim")
+def order_notice_claim(store_name: str, order_id: int, current_user: dict = Depends(require_admin_or_store_pm)):
+    """This PC's WhatsApp takes the image (one PC per image, 5-minute lease)."""
+    from modules.legacy_order import order_notice
+
+    try:
+        row = order_notice.claim(store_name, order_id, current_user.get("username"))
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not row:
+        raise HTTPException(status_code=409, detail="Another PC is sending this image, or it was already sent.")
+    return row
+
+
+@router.get("/orders/{store_name}/order-notice/{order_id}/image.png")
+def order_notice_image(store_name: str, order_id: int, current_user: dict = Depends(get_current_user)):
+    """The queued image, exactly as rendered when the order finished."""
+    from fastapi.responses import Response
+    from modules.legacy_order import order_notice
+
+    try:
+        png = order_notice.image(store_name, order_id)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not png:
+        raise HTTPException(status_code=404, detail="No queued image for this order.")
+    return Response(png, media_type="image/png")
+
+
+@router.post("/orders/{store_name}/order-notice/{order_id}/result")
+def order_notice_result(store_name: str, order_id: int, payload: dict, current_user: dict = Depends(require_admin_or_store_pm)):
+    """{status: 'sent'|'failed', sent_to?, error?} from the PC that claimed it."""
+    from modules.legacy_order import order_notice
+
+    payload = payload or {}
+    status = "sent" if payload.get("status") == "sent" else "failed"
+    try:
+        return order_notice.report(store_name, order_id, status, by=current_user.get("username"),
+                                   sent_to=payload.get("sent_to"), error=payload.get("error"))
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/order-notice/outbox")
+def order_notice_outbox(days: int = 7, store_name: str | None = None, current_user: dict = Depends(require_admin)):
+    """Every order image of the last days: who sent it, from where, or why not."""
+    from modules.legacy_order import order_notice
+
+    try:
+        return order_notice.outbox(max(1, min(int(days), 60)), store_name)
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

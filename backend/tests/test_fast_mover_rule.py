@@ -103,6 +103,26 @@ def test_apply_to_order_off_keeps_quantities_but_records_lines(monkeypatch):
     assert all(r["rule"] == fast_mover.RULE_NORMAL for r in records)
 
 
+def test_apply_to_order_leaves_out_lines_stock_already_covers(monkeypatch):
+    rows = _rows()
+    # DOLO with 120 in stock: 900/90 = 10 a day, so the 8-day fast min (80) is covered.
+    rows[0] = (1, "DOLO 650", 120.0, 15.0, 900.0, 130.0, 180.0, "Regular Order Based Min & Max", 1.0, 20261129120000)
+    for trigger in ("manual", "morning", "evening", "auto"):
+        with _fake_db(monkeypatch, dict(S, enabled=True, auto_enabled=True), {4: "FAST"}):
+            out, records, summary = fast_mover.apply_to_order("NMA", COLUMNS, list(rows), trigger=trigger)
+        assert [r[0] for r in out] == [2, 3, 4, 5], trigger
+        assert {r["product_code"] for r in records} == {4}
+        assert summary["excluded_lines"] == 1
+
+
+def test_apply_to_order_off_keeps_covered_lines(monkeypatch):
+    rows = _rows()
+    rows[0] = (1, "DOLO 650", 120.0, 15.0, 900.0, 130.0, 180.0, "Regular Order Based Min & Max", 1.0, 20261129120000)
+    with _fake_db(monkeypatch, dict(S, enabled=False, auto_enabled=False), {}):
+        out, _, summary = fast_mover.apply_to_order("NMA", COLUMNS, list(rows), trigger="morning")
+    assert len(out) == 5 and summary["excluded_lines"] == 0
+
+
 def test_run_override_is_used_once(monkeypatch):
     fast_mover.set_run_override("NMA", True)
     with _fake_db(monkeypatch, dict(S, enabled=False), {}):

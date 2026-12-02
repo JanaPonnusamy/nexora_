@@ -97,12 +97,19 @@ def save_settings(values, actor=None):
     return get_settings()
 
 
-def skip_reason(job):
+def skip_reason(job, store_name=None):
     """Why this order is not announced, or None. A PM order (every manual /
-    PM / morning / evening order) is announced; an HO order is not."""
+    PM / morning / evening order) is announced; an HO order is not.
+    A warehouse store's order is always an HO order, even when its min/max days
+    were left blank (the screen then uses the 32/35 warehouse defaults, so
+    min_days arrives empty and the days test below would not catch it)."""
     job = job or {}
     if job.get("notify_group") is False:
         return "HO order (group message switched off for this run)"
+    if store_name:
+        from modules.legacy_order import service
+        if service.is_warehouse_store(store_name):
+            return f"warehouse order ({store_name})"
     min_days = job.get("min_days")
     if min_days is not None and int(min_days) >= get_settings()["ho_min_days"]:
         return f"HO / warehouse order (min days {min_days})"
@@ -322,28 +329,45 @@ def _ho_profile_id():
     return next((p for p in profiles if p.get("is_default")), profiles[0])["profile_id"]
 
 
+def ho_can_send():
+    """True when HO's own WhatsApp can send unattended (automation engine on
+    and a profile linked). .73 had neither on 2026-12-02, so no group got an
+    order image that day."""
+    from modules.whatsapp import service as wa
+
+    try:
+        settings = wa._load_settings()
+        return bool(settings.get("delivery_mode") == "selenium" and wa._HAVE_PLAYWRIGHT and _ho_profile_id())
+    except Exception:
+        return False
+
+
 def send(store_name, job=None, force=False):
-    """Render and send the image to the store's ORDER_GENERATED targets.
-    Returns {"sent": [...], "failed": [...], "skipped": reason|None}."""
+    """Render the image, queue it in the outbox, and send it from HO's
+    WhatsApp when HO can; otherwise a signed-in PM's Stock Client sends it
+    from the PM's own WhatsApp (claim / report below).
+    Returns {"sent": [...], "failed": [...], "skipped": reason|None, "queued": bool}."""
     from modules.legacy_order import auto_order_entry
     from modules.whatsapp import service as wa
 
     setting = auto_order_entry.get_message_setting(store_name, MESSAGE_TYPE)
     if not force and not setting["enabled"]:
-        return {"sent": [], "failed": [], "skipped": "ORDER_GENERATED message is off for this store"}
+        return {"sent": [], "failed": [], "skipped": "ORDER_GENERATED message is off for this store", "queued": False}
     if not setting["targets"]:
-        return {"sent": [], "failed": [], "skipped": "no WhatsApp group/contact linked to ORDER_GENERATED"}
+        return {"sent": [], "failed": [], "skipped": "no WhatsApp group/contact linked to ORDER_GENERATED", "queued": False}
     if not force:
-        reason = skip_reason(job)
+        reason = skip_reason(job, store_name)
         if reason:
-            return {"sent": [], "failed": [], "skipped": reason}
-    profile_id = _ho_profile_id()
-    if not profile_id:
-        return {"sent": [], "failed": [], "skipped": "no HO WhatsApp profile linked"}
+            return {"sent": [], "failed": [], "skipped": reason, "queued": False}
     info = collect(store_name, job)
     png = render(info)
-    name = f"order_{store_name}_{info.get('order_id') or datetime.datetime.now():%Y%m%d%H%M}.png" \
-        if not info.get("order_id") else f"order_{store_name}_{info['order_id']}.png"
+    order_id = info.get("order_id")
+    name = f"order_{store_name}_{order_id}.png" if order_id else f"order_{store_name}_{datetime.datetime.now():%Y%m%d%H%M}.png"
+    queued = bool(order_id) and queue(store_name, order_id, setting["targets"], png, force=force)
+    if not ho_can_send():
+        logger.info("[ORDER_NOTICE] %s order %s queued for the store's WhatsApp (HO cannot send)", store_name, order_id)
+        return {"sent": [], "failed": [], "skipped": None, "queued": queued}
+    profile_id = _ho_profile_id()
     sent, failed = [], []
     for target in setting["targets"]:
         try:
@@ -352,8 +376,182 @@ def send(store_name, job=None, force=False):
         except Exception as exc:
             logger.exception("[ORDER_NOTICE] send failed %s -> %s", store_name, target)
             failed.append(f"{target['name']}: {exc}")
-    logger.info("[ORDER_NOTICE] %s order %s: sent=%s failed=%s", store_name, info.get("order_id"), sent, failed)
-    return {"sent": sent, "failed": failed, "skipped": None}
+    logger.info("[ORDER_NOTICE] %s order %s: sent=%s failed=%s", store_name, order_id, sent, failed)
+    if queued and sent and not failed:
+        report(store_name, order_id, "sent", by="HO", via="HO", sent_to=", ".join(sent))
+    elif queued and failed:
+        _note_error(store_name, order_id, "; ".join(failed))
+    return {"sent": sent, "failed": failed, "skipped": None, "queued": queued and not (sent and not failed)}
+
+
+# ---- outbox: the store's own WhatsApp sends what HO cannot --------------------
+# Every announced order is queued here with its image. When HO's WhatsApp did
+# not send it, a signed-in PM's Stock Client claims it and sends it from that
+# PM's WhatsApp (desktop/supplier-stock-client/src/orderNoticeSender.js), the
+# same way the 8 PM day summary goes out.
+
+CLAIM_LEASE_SECONDS = 300
+MAX_ATTEMPTS = 5
+# An image nobody could send within this is dropped: the order has moved on.
+PENDING_HOURS = 12
+_OUTBOX_SQL = """
+IF OBJECT_ID('dbo.OrderNoticeOutbox', 'U') IS NULL
+    CREATE TABLE dbo.OrderNoticeOutbox (
+        StoreName NVARCHAR(50) NOT NULL,
+        OrderId BIGINT NOT NULL,
+        Status VARCHAR(12) NOT NULL DEFAULT 'PENDING',
+        TargetsJson NVARCHAR(MAX) NULL,
+        ImagePng VARBINARY(MAX) NULL,
+        CreatedAt DATETIME2(0) NOT NULL DEFAULT SYSDATETIME(),
+        ClaimedBy NVARCHAR(128) NULL,
+        ClaimedAt DATETIME2(0) NULL,
+        Attempts INT NOT NULL DEFAULT 0,
+        SentVia VARCHAR(10) NULL,
+        SentBy NVARCHAR(128) NULL,
+        SentTo NVARCHAR(400) NULL,
+        SentAt DATETIME2(0) NULL,
+        LastError NVARCHAR(400) NULL,
+        CONSTRAINT PK_OrderNoticeOutbox PRIMARY KEY (StoreName, OrderId)
+    );
+"""
+_OUTBOX_COLS = ("StoreName, OrderId, Status, TargetsJson, CreatedAt, ClaimedBy, ClaimedAt, Attempts, "
+                "SentVia, SentBy, SentTo, SentAt, LastError")
+
+
+def _outbox_row(r):
+    import json
+
+    try:
+        targets = json.loads(r[3]) if r[3] else []
+    except ValueError:
+        targets = []
+    at = lambda v: v.isoformat() if v else None  # noqa: E731
+    return {"store_name": r[0], "order_id": str(r[1]), "status": r[2], "targets": targets,
+            "created_at": at(r[4]), "claimed_by": r[5], "claimed_at": at(r[6]), "attempts": int(r[7] or 0),
+            "sent_via": r[8], "sent_by": r[9], "sent_to": r[10], "sent_at": at(r[11]), "last_error": r[12]}
+
+
+def queue(store_name, order_id, targets, png, force=False):
+    """Queue this order's image (once per order). Older images of the store
+    still waiting are dropped -- a new order replaces them. force (admin
+    'send now') re-opens an already sent or failed image."""
+    import json
+
+    oid = int(order_id)
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(_OUTBOX_SQL)
+        cur.execute(
+            "UPDATE dbo.OrderNoticeOutbox SET Status = 'SKIPPED', LastError = ? "
+            "WHERE StoreName = ? AND OrderId <> ? AND Status IN ('PENDING', 'CLAIMED')",
+            f"replaced by order {oid}", store_name, oid)
+        exists = cur.execute("SELECT Status FROM dbo.OrderNoticeOutbox WHERE StoreName = ? AND OrderId = ?",
+                             store_name, oid).fetchone()
+        if not exists:
+            cur.execute(
+                "INSERT INTO dbo.OrderNoticeOutbox (StoreName, OrderId, TargetsJson, ImagePng) VALUES (?, ?, ?, ?)",
+                store_name, oid, json.dumps(targets or []), png)
+        elif force:
+            cur.execute(
+                "UPDATE dbo.OrderNoticeOutbox SET Status = 'PENDING', TargetsJson = ?, ImagePng = ?, Attempts = 0, "
+                "ClaimedBy = NULL, ClaimedAt = NULL, LastError = NULL WHERE StoreName = ? AND OrderId = ?",
+                json.dumps(targets or []), png, store_name, oid)
+        conn.commit()
+    return not exists or force
+
+
+def _note_error(store_name, order_id, error):
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(_OUTBOX_SQL)
+        cur.execute("UPDATE dbo.OrderNoticeOutbox SET LastError = ? WHERE StoreName = ? AND OrderId = ?",
+                    str(error)[:400], store_name, int(order_id))
+        conn.commit()
+
+
+def pending(store_name):
+    """The store's image waiting for a WhatsApp, or None: the newest one, not
+    sent, not held by another PC (lease), tries left, still recent."""
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(_OUTBOX_SQL)
+        conn.commit()
+        r = cur.execute(
+            f"SELECT TOP 1 {_OUTBOX_COLS} FROM dbo.OrderNoticeOutbox "
+            "WHERE StoreName = ? AND Attempts < ? AND CreatedAt >= DATEADD(hour, ?, SYSDATETIME()) "
+            "AND (Status = 'PENDING' OR (Status = 'CLAIMED' AND ClaimedAt < DATEADD(second, ?, SYSDATETIME()))) "
+            "ORDER BY OrderId DESC",
+            store_name, MAX_ATTEMPTS, -PENDING_HOURS, -CLAIM_LEASE_SECONDS).fetchone()
+    return _outbox_row(r) if r else None
+
+
+def claim(store_name, order_id, by):
+    """Take the image for this PC's WhatsApp. Returns the row, or None when
+    another PC already took it (or it was sent / replaced)."""
+    oid = int(order_id)
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(_OUTBOX_SQL)
+        n = cur.execute(
+            "UPDATE dbo.OrderNoticeOutbox SET Status = 'CLAIMED', ClaimedBy = ?, ClaimedAt = SYSDATETIME(), "
+            "Attempts = Attempts + 1 WHERE StoreName = ? AND OrderId = ? AND Attempts < ? "
+            "AND (Status = 'PENDING' OR (Status = 'CLAIMED' AND ClaimedAt < DATEADD(second, ?, SYSDATETIME())))",
+            str(by or "")[:128], store_name, oid, MAX_ATTEMPTS, -CLAIM_LEASE_SECONDS).rowcount
+        conn.commit()
+        if not n:
+            return None
+        r = cur.execute(f"SELECT {_OUTBOX_COLS} FROM dbo.OrderNoticeOutbox WHERE StoreName = ? AND OrderId = ?",
+                        store_name, oid).fetchone()
+    return _outbox_row(r) if r else None
+
+
+def image(store_name, order_id):
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(_OUTBOX_SQL)
+        conn.commit()
+        r = cur.execute("SELECT ImagePng FROM dbo.OrderNoticeOutbox WHERE StoreName = ? AND OrderId = ?",
+                        store_name, int(order_id)).fetchone()
+    return bytes(r[0]) if r and r[0] else None
+
+
+def report(store_name, order_id, status, by=None, via="STORE", sent_to=None, error=None):
+    """The sender's result: sent -> SENT; failed -> back to PENDING for the
+    next try (FAILED once the tries are used up)."""
+    oid = int(order_id)
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(_OUTBOX_SQL)
+        if status == "sent":
+            cur.execute(
+                "UPDATE dbo.OrderNoticeOutbox SET Status = 'SENT', SentVia = ?, SentBy = ?, SentTo = ?, "
+                "SentAt = SYSDATETIME(), LastError = NULL WHERE StoreName = ? AND OrderId = ?",
+                via, str(by or "")[:128], str(sent_to or "")[:400], store_name, oid)
+        else:
+            cur.execute(
+                "UPDATE dbo.OrderNoticeOutbox SET Status = CASE WHEN Attempts >= ? THEN 'FAILED' ELSE 'PENDING' END, "
+                "LastError = ?, ClaimedAt = NULL WHERE StoreName = ? AND OrderId = ? AND Status <> 'SENT'",
+                MAX_ATTEMPTS, f"{by or ''}: {error or 'send failed'}"[:400], store_name, oid)
+        conn.commit()
+        r = cur.execute(f"SELECT {_OUTBOX_COLS} FROM dbo.OrderNoticeOutbox WHERE StoreName = ? AND OrderId = ?",
+                        store_name, oid).fetchone()
+    return _outbox_row(r) if r else None
+
+
+def outbox(days=7, store_name=None):
+    """Admin view: every queued image of the last `days` days, newest first."""
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(_OUTBOX_SQL)
+        conn.commit()
+        sql = (f"SELECT TOP 500 {_OUTBOX_COLS} FROM dbo.OrderNoticeOutbox "
+               "WHERE CreatedAt >= DATEADD(day, ?, SYSDATETIME())")
+        args = [-int(days)]
+        if store_name:
+            sql += " AND StoreName = ?"
+            args.append(store_name)
+        rows = cur.execute(sql + " ORDER BY CreatedAt DESC", *args).fetchall()
+    return [_outbox_row(r) for r in rows]
 
 
 def open_store_clients(store_name):
@@ -388,6 +586,12 @@ def send_async(store_name, job_id=None):
         token = database.set_active_tenant(tenant)
         try:
             job = service.get_job(job_id) if job_id else None
+            # An HO / warehouse order announces nothing and opens nothing.
+            reason = skip_reason(job, store_name)
+            if reason:
+                if job_id:
+                    service._log(job_id, f"Order summary image not sent: {reason}.")
+                return
             opened = []
             try:
                 opened = open_store_clients(store_name)
@@ -406,8 +610,10 @@ def send_async(store_name, job_id=None):
                 service._log(job_id, f"Order summary image sent to {', '.join(result['sent'])}.")
             elif job_id and result.get("skipped"):
                 service._log(job_id, f"Order summary image not sent: {result['skipped']}.")
-            elif job_id and result.get("failed"):
+            elif job_id and result.get("failed") and not result.get("queued"):
                 service._log(job_id, f"Order summary image NOT sent: {'; '.join(result['failed'])}.")
+            if job_id and result.get("queued"):
+                service._log(job_id, "Order summary image queued: the store PM's app sends it from their WhatsApp.")
         except Exception:
             logger.exception("[ORDER_NOTICE] %s failed", store_name)
         finally:

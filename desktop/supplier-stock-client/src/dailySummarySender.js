@@ -10,7 +10,7 @@ import { api } from './api/client.js';
 const CHECK_MS = 60 * 1000;
 const SEND_FROM_HOUR = 20;
 
-function blobToBase64(blob) {
+export function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result).split(',')[1] || '');

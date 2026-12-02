@@ -624,10 +624,15 @@ function listChats(opts = {}) {
 
 // --- lifecycle / IPC --------------------------------------------------------
 
+// The linked account's number, from WhatsApp Web's own storage ("9198...:12@c.us").
+const ACCOUNT_JS = `(() => { try { const v = localStorage.getItem('last-wid-md') || localStorage.getItem('last-wid') || '';
+  const m = String(v).replace(/"/g, '').match(/^(\\d{6,15})/); return m ? '+' + m[1] : ''; } catch (e) { return ''; } })()`;
+
 async function status() {
   if (!waWin || waWin.isDestroyed()) return { state: isEnabled() ? 'starting' : 'off', enabled: isEnabled() };
   const st = await pageState();
-  return { ...st, enabled: isEnabled(), sending, visible: waWin.isVisible() };
+  const account = st.state === 'ready' ? await js(ACCOUNT_JS).catch(() => '') : '';
+  return { ...st, account: account || undefined, enabled: isEnabled(), sending, visible: waWin.isVisible() };
 }
 
 function shutdown() {

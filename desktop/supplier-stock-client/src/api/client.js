@@ -1445,6 +1445,33 @@ export const api = {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/daily-summary/sent`, { method: 'POST', session, body: JSON.stringify({ product_type: productType || 'all' }) });
   },
 
+  // Order image HO could not send itself (orderNoticeSender.js).
+  legacyOrderNoticePending(storeName, session) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/pending`, { session });
+  },
+  legacyOrderNoticeClaim(storeName, orderId, session) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/claim`, { method: 'POST', session, body: '{}' });
+  },
+  async legacyOrderNoticeImage(storeName, orderId, session) {
+    const settings = loadSettings();
+    const response = await fetch(joinUrl(settings.apiBaseUrl, `/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/image.png`), {
+      headers: { ...authHeaders(session) }
+    });
+    if (!response.ok) throw new Error(`Could not load the order image (${response.status}).`);
+    return response.blob();
+  },
+  legacyOrderNoticeResult(storeName, orderId, result, session) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/result`, { method: 'POST', session, body: JSON.stringify(result || {}) });
+  },
+
+  // This app's WhatsApp profile + send log, reported to HO (waReporter.js).
+  waClientHeartbeat(body, session) {
+    return request('/api/wa-clients/heartbeat', { method: 'POST', session, body: JSON.stringify(body || {}) });
+  },
+  waClientUploadMessages(body, session) {
+    return request('/api/wa-clients/messages', { method: 'POST', session, body: JSON.stringify(body || {}) });
+  },
+
   legacyOrderHeader(storeName, session) {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/header`, { session });
   },

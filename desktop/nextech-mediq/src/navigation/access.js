@@ -19,7 +19,7 @@ const PURCHASE_FAMILY = new Set([
   'non-moving-stock',
   'previous-order-comparison',
 ]);
-const SUPER_ONLY = new Set(['supplier-overview', 'supplier-stock-sales', 'store-reports', 'monthly-sales', 'daily-sales-summary', 'administration', 'platform-admin', 'legacy-order', 'export-settings', 'sync-live', 'sync-history', 'store-health', 'device-control', 'remote-terminal', 'ho-federation', 'platform-hos', 'platform-users']);
+const SUPER_ONLY = new Set(['supplier-overview', 'supplier-stock-sales', 'store-reports', 'monthly-sales', 'daily-sales-summary', 'administration', 'platform-admin', 'legacy-order', 'export-settings', 'sync-live', 'sync-history', 'store-health', 'device-control', 'remote-terminal', 'ho-federation', 'platform-hos', 'platform-users', 'whatsapp-profiles']);
 
 function normalizedRoleNames(user) {
   return (user?.roles || [])

@@ -401,11 +401,11 @@ export const NAV_GROUPS = [
       },
       {
         id: 'platform-hos',
-        label: 'Platform HOs & Tenants',
+        label: 'Platform HOs',
         path: '/sync/platform-hos',
         status: MODULE_STATUS.IN_PROGRESS,
         icon: 'building',
-        description: "The platform HO and every HO linked below it: add an HO, test its LAN/public link, see its stores and devices, and register which HO serves each tenant with that tenant's database. Super admin only.",
+        description: 'The platform HO and every HO linked below it: add an HO, test its LAN/public link, and see its stores and devices. Super admin only.',
       },
       {
         id: 'platform-users',
@@ -414,6 +414,14 @@ export const NAV_GROUPS = [
         status: MODULE_STATUS.IN_PROGRESS,
         icon: 'admin',
         description: 'Create store users once and push them to the HO that owns the tenant; change passwords, edit stores/roles, disable. Super admin only.',
+      },
+      {
+        id: 'whatsapp-profiles',
+        label: 'WhatsApp Profiles',
+        path: '/sync/whatsapp-profiles',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'admin',
+        description: 'Every store PC and user WhatsApp in the desktop apps: link state, number, messages sent / failed, order images, and automatic sending on/off. Super admin only.',
       },
       {
         id: 'administration',

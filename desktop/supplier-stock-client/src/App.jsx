@@ -79,6 +79,8 @@ import {
 import { OwDocumentCard } from './OwDocumentCard.jsx';
 import MaintenanceScreen from './MaintenanceScreen.jsx';
 import { useDailySummarySender } from './dailySummarySender.js';
+import { useOrderNoticeSender } from './orderNoticeSender.js';
+import { useWhatsAppReporter } from './waReporter.js';
 import { OrderIntelligence } from './OwIntelligencePanel.jsx';
 import {
   owDefaultExportSettings,
@@ -514,7 +516,11 @@ function AppShell() {
   // After 8 PM: the day-summary image goes to the store's group from this PM's WhatsApp.
   // Owner ruling 2026-11-27: the Pharma PM heads the store -- the Non-Pharma PM works under them -- so the
   // summary covers ALL products and is sent only by a Pharma-default PM's own WhatsApp.
-  useDailySummarySender({ session, storeCodes: pmStoreCodes, productType: 'all', enabled: Boolean(waUser) && productScope === 'Pharma' });
+  // This app's WhatsApp profile + send log go to HO; an admin can stop its automatic sends there.
+  const waSendingEnabled = useWhatsAppReporter({ session, storeCodes: pmStoreCodes, userProfile: Boolean(waUser) });
+  useDailySummarySender({ session, storeCodes: pmStoreCodes, productType: 'all', enabled: Boolean(waUser) && productScope === 'Pharma' && waSendingEnabled });
+  // An order image HO's WhatsApp could not send goes from a store PM's own WhatsApp (any PM of the store).
+  useOrderNoticeSender({ session, storeCodes: pmStoreCodes, enabled: Boolean(waUser) && waSendingEnabled });
 
   const sessionStore = session?.user?.roles?.[0] || null;
   const effectiveTenantId = settings.tenantId || session?.user?.tenant_id || '';
