@@ -1,5 +1,5 @@
 """Evening (second) order: run Order Process for every chosen store, ONE
-store at a time, from a set time each day (default 18:25), each followed by
+store at a time, from a set time each day (default 18:15), each followed by
 Compare with that store's earlier order from today -- the owner's daily manual
 "trigger all stores + compare", automated.
 
@@ -29,7 +29,7 @@ from modules.legacy_order import database, repository
 logger = logging.getLogger(__name__)
 
 SCHEDULE_KEY = "EVENING"
-DEFAULT_RUN_AT = "18:25"
+DEFAULT_RUN_AT = "18:15"
 POLL_SECONDS = 30
 JOB_POLL_SECONDS = 5
 JOB_TIMEOUT_SECONDS = 90 * 60
@@ -40,7 +40,7 @@ BEGIN
     CREATE TABLE dbo.LegacyOrderSchedule (
         ScheduleKey VARCHAR(32) NOT NULL PRIMARY KEY,
         Enabled BIT NOT NULL DEFAULT 0,
-        RunAt CHAR(5) NOT NULL DEFAULT '18:25',
+        RunAt CHAR(5) NOT NULL DEFAULT '18:15',
         Stores NVARCHAR(MAX) NULL,
         LastRunDate DATE NULL,
         LastRunStartedAt DATETIME2(0) NULL,

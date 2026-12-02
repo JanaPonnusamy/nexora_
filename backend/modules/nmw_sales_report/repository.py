@@ -300,12 +300,16 @@ def list_bills(tenant_id, nmw_store_id, dest_store_ids, status, date_from, date_
 
     dest_store_ids: None = every mapped store; a list = restrict to those store
     ids (used to scope a store user to their own store).
-    status: 'pending' | 'approved' | 'all'.
+    status: 'pending' | 'mistake' | 'approved' | 'to_check' (pending + mistake)
+    | 'all'.
     """
+    from modules.nmw_sales_report import bill_check
+
     conn = get_connection()
     cursor = conn.cursor()
     try:
         _ensure_schema(cursor)
+        bill_check.ensure_schema(cursor)
         # Series decides how CustomerCode is interpreted: a 'TO' stock-transfer
         # bill's CustomerCode is a Store-master code (routed via ho_transfer_code);
         # any other series is a Customer code (routed via ho_cust_code). Same
@@ -327,9 +331,11 @@ def list_bills(tenant_id, nmw_store_id, dest_store_ids, status, date_from, date_
             where.append(f"CAST(dst.store_id AS VARCHAR(50)) IN ({placeholders})")
             params.extend(dest_store_ids)
 
-        if status and status.lower() in ("pending", "approved"):
+        if status and status.lower() in ("pending", "approved", "mistake"):
             where.append("ISNULL(ap.status, 'pending') = ?")
             params.append(status.lower())
+        elif status and status.lower() == "to_check":
+            where.append("ISNULL(ap.status, 'pending') IN ('pending', 'mistake')")
 
         if date_from:
             where.append("CAST(si.BillDate AS DATE) >= CAST(? AS DATE)")
@@ -366,7 +372,28 @@ def list_bills(tenant_id, nmw_store_id, dest_store_ids, status, date_from, date_
                 ISNULL(ap.status, 'pending')       AS status,
                 CASE WHEN ap.status = 'approved' THEN 1 ELSE 0 END AS is_shown,
                 ap.approved_by                     AS approved_by,
-                ap.approved_at                     AS approved_at
+                ap.approved_at                     AS approved_at,
+                ap.mistake_note                    AS mistake_note,
+                ap.mistake_lines                   AS mistake_lines,
+                ap.checked_by                      AS checked_by,
+                ap.checked_at                      AS checked_at,
+                ap.store_reply                     AS store_reply,
+                ap.store_reply_at                  AS store_reply_at,
+                ap.store_reply_by                  AS store_reply_by,
+                ap.store_reply_note                AS store_reply_note,
+                ap.corrected_at                    AS corrected_at,
+                -- Excel download: an approved bill the store answered OK, or a
+                -- short bill NMW has since modified; bills approved before the
+                -- reply flow (reply_required = 0) as before.
+                CASE WHEN ap.status = 'approved' AND (ISNULL(ap.reply_required, 0) = 0
+                          OR ap.store_reply = 'ok' OR ap.corrected_at IS NOT NULL)
+                     THEN 1 ELSE 0 END             AS can_download,
+                n.notice_id                        AS notice_id,
+                n.ref_code                         AS notice_ref,
+                n.status                           AS notice_status,
+                n.sent_to                          AS notice_sent_to,
+                n.sent_at                          AS notice_sent_at,
+                n.last_error                       AS notice_error
             FROM src si
             INNER JOIN dbo.stores dst
                 ON dst.tenant_id = si.tenant_id
@@ -381,6 +408,7 @@ def list_bills(tenant_id, nmw_store_id, dest_store_ids, status, date_from, date_
                AND ap.source_store_id = si.store_id
                AND ap.bill_date = si.BillDate
                AND ap.bnumber = si.BNumber
+            LEFT JOIN dbo.nmw_bill_notice n ON n.notice_id = ap.notice_id
             WHERE {' AND '.join(where)}
             ORDER BY si.IssuedDate DESC, si.BillNumber DESC
             """,

@@ -13,6 +13,9 @@ from modules.nmw_sales_report import service
 from modules.nmw_sales_report.schemas import (
     ApproveRequest,
     ApproveResult,
+    CheckRequest,
+    ReplyRequest,
+    WatchReply,
     NmwPurchaseEntry,
     NmwSalesBillItemList,
     NmwSalesBillList,
@@ -64,6 +67,59 @@ def purchase_entry(
 @router.post("/bills/approve", response_model=ApproveResult)
 def approve(req: ApproveRequest, current_user: dict = Depends(get_current_user)):
     return service.approve(current_user, req)
+
+
+# --- Godown check -> dispatch -> store reply ------------------------------
+
+
+@router.post("/bills/check")
+def check_bills(req: CheckRequest, current_user: dict = Depends(get_current_user)):
+    """Godown Update: checked bills without a mistake are dispatched (approved
+    and the store's WhatsApp group told); bills with a mistake stay back."""
+    return service.check_bills(current_user, req)
+
+
+@router.post("/bills/{bill_no}/corrected")
+def mark_corrected(bill_no: str, tenant_id: str, bill_date: str, current_user: dict = Depends(get_current_user)):
+    """Godown: a short bill was settled without a bill change -- open its download."""
+    return service.mark_corrected(current_user, tenant_id, bill_no, bill_date)
+
+
+@router.post("/bills/reply")
+def store_reply(req: ReplyRequest, current_user: dict = Depends(get_current_user)):
+    """Store PM: Received OK / Shortage for a dispatch notice's bills."""
+    return service.store_reply(current_user, req)
+
+
+@router.get("/notices/pending")
+def pending_notices(tenant_id: str, current_user: dict = Depends(get_current_user)):
+    return service.pending_notices(current_user, tenant_id)
+
+
+@router.post("/notices/{notice_id}/claim")
+def claim_notice(notice_id: int, tenant_id: str, current_user: dict = Depends(get_current_user)):
+    return service.claim_notice(current_user, tenant_id, notice_id)
+
+
+@router.post("/notices/{notice_id}/result")
+def notice_result(notice_id: int, tenant_id: str, body: dict, current_user: dict = Depends(get_current_user)):
+    return service.notice_result(current_user, tenant_id, notice_id, body.get("status"),
+                                 body.get("sent_to"), body.get("error"))
+
+
+@router.get("/notices/watch")
+def watch_notices(tenant_id: str, current_user: dict = Depends(get_current_user)):
+    return service.watch_notices(current_user, tenant_id)
+
+
+@router.post("/notices/{notice_id}/watch-reply")
+def watch_reply(notice_id: int, tenant_id: str, body: WatchReply, current_user: dict = Depends(get_current_user)):
+    return service.watch_reply(current_user, tenant_id, notice_id, body.text, body.by)
+
+
+@router.post("/notices/{notice_id}/resend")
+def resend_notice(notice_id: int, current_user: dict = Depends(get_current_user)):
+    return service.resend_notice(current_user, notice_id)
 
 
 @router.post("/bills/approve-before")

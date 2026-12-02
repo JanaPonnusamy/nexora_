@@ -1,0 +1,24 @@
+/* Warehouse Bill Export: godown check -> dispatch -> store reply
+   (backend nmw_sales_report/bill_check.py). */
+.nmw-flow { font-size: 11px; font-weight: 600; white-space: nowrap; }
+.nmw-flow--ok { color: var(--nx-success-ink); }
+.nmw-flow--bad { color: var(--nx-danger-ink); }
+.nmw-flow--wait { color: var(--nx-warning-ink); }
+.nmw-flow--muted { color: var(--nx-text-muted); font-weight: 400; }
+.nmw-flow-line { display: block; }
+.nmw-flow-line .nmw-flow { white-space: normal; }
+.nmw-check-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--nx-rule);
+  border-radius: 8px;
+  background: var(--nx-warning-sunk);
+}
+.nmw-check-mistake { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.nmw-check-note { flex: 1 1 220px; min-width: 160px; }
+.nmw-muted { color: var(--nx-text-muted); font-size: 11px; }
+.nmw-row-mistake td { background: var(--nx-danger-sunk); }

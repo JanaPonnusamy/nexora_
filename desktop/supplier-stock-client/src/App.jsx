@@ -80,6 +80,8 @@ import { OwDocumentCard } from './OwDocumentCard.jsx';
 import MaintenanceScreen from './MaintenanceScreen.jsx';
 import { useDailySummarySender } from './dailySummarySender.js';
 import { useOrderNoticeSender } from './orderNoticeSender.js';
+import { useWarehouseBillNotices } from './warehouseBillNotices.js';
+import './nmwBillFlow.css';
 import { useWhatsAppReporter } from './waReporter.js';
 import { OrderIntelligence } from './OwIntelligencePanel.jsx';
 import {
@@ -277,6 +279,12 @@ function canUnlockDeviceSetup(userOrSession) {
 
 function isWarehouseStore(store) {
   return String(store?.store_code || '').trim().toUpperCase() === 'NMW';
+}
+
+// The godown: any login assigned to the NMW warehouse store (any role). It
+// checks NMW bills and dispatches them (backend nmw_sales_report/bill_check.py).
+function isGodownLogin(session) {
+  return (session?.user?.roles || []).some((r) => isWarehouseStore(r));
 }
 
 // Field-level visibility tier for Purchase/Billing History: NONE hides the
@@ -521,6 +529,13 @@ function AppShell() {
   useDailySummarySender({ session, storeCodes: pmStoreCodes, productType: 'all', enabled: Boolean(waUser) && productScope === 'Pharma' && waSendingEnabled });
   // An order image HO's WhatsApp could not send goes from a store PM's own WhatsApp (any PM of the store).
   useOrderNoticeSender({ session, storeCodes: pmStoreCodes, enabled: Boolean(waUser) && waSendingEnabled });
+  // Godown logins send the warehouse-bill dispatch notices from their own
+  // WhatsApp and watch the store groups for the answer.
+  useWarehouseBillNotices({
+    session,
+    tenantId: settings.tenantId || session?.user?.tenant_id || '',
+    enabled: Boolean(waUser) && waSendingEnabled && (isGodownLogin(session) || isSuperAdmin(session)),
+  });
 
   const sessionStore = session?.user?.roles?.[0] || null;
   const effectiveTenantId = settings.tenantId || session?.user?.tenant_id || '';
@@ -568,7 +583,7 @@ function AppShell() {
     // logins are barred outright. The per-product DETAILS inside a bill are
     // super-admin only and gated inside the screen + server-side (see
     // modules/nmw_sales_report/service.py _assert_can_view_details).
-    const nmwBlocked = isSalesmanOnly(session);
+    const nmwBlocked = isSalesmanOnly(session) && !isGodownLogin(session);
     if (nmwBlocked) base = base.filter((s) => s.id !== 'nmw_sales');
     // Procurement, Order Entry, and Rate Analysis are purchase-manager tools:
     // visible to super admins and purchase-manager logins. The APIs also
@@ -1910,6 +1925,57 @@ const NMW_EXPORT_COLUMNS = [
 
 // completed | pending | not_found | error -> short label used in the column,
 // the detail pane and the export. Kept identical to the web app's wording.
+function nmwStamp(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleString('en-GB', { day: '2-digit', month: '2-digit', hour: 'numeric', minute: '2-digit', hourCycle: 'h12' });
+}
+
+// Dispatched: the godown's check -- dispatched, held back with a mistake, or
+// still waiting for the check.
+function nmwDispatchCell(bill) {
+  if (bill.is_cancelled) return <span className="nmw-flow nmw-flow--muted">Cancelled</span>;
+  if (bill.status === 'approved') {
+    const who = bill.checked_by || bill.approved_by;
+    return <span className="nmw-flow nmw-flow--ok" title={who ? `Checked by ${who}` : ''}>✓ {nmwStamp(bill.checked_at || bill.approved_at)}{who ? ` · ${who}` : ''}</span>;
+  }
+  if (bill.status === 'mistake') {
+    return <span className="nmw-flow nmw-flow--bad" title={bill.mistake_note || ''}>⚠ Mistake{bill.mistake_note ? `: ${bill.mistake_note}` : ''}</span>;
+  }
+  return <span className="nmw-flow nmw-flow--wait">Waiting godown check</span>;
+}
+
+// Received: the store's answer to the dispatch notice.
+function nmwReceivedCell(bill) {
+  if (bill.status !== 'approved') return <span className="nmw-flow nmw-flow--muted">—</span>;
+  if (bill.store_reply === 'ok') {
+    return <span className="nmw-flow nmw-flow--ok" title={bill.store_reply_note || ''}>✓ OK {nmwStamp(bill.store_reply_at)}{bill.store_reply_by ? ` · ${bill.store_reply_by}` : ''}</span>;
+  }
+  if (bill.store_reply === 'shortage') {
+    return (
+      <span className={`nmw-flow ${bill.corrected_at ? 'nmw-flow--ok' : 'nmw-flow--bad'}`} title={bill.store_reply_note || ''}>
+        {bill.corrected_at ? `✓ Short, bill corrected ${nmwStamp(bill.corrected_at)}` : `Short: ${bill.store_reply_note || 'reported'} · waiting bill change`}
+      </span>
+    );
+  }
+  if (!bill.notice_id) return <span className="nmw-flow nmw-flow--muted">—</span>;
+  if (bill.notice_status === 'FAILED') {
+    return <span className="nmw-flow nmw-flow--bad" title={bill.notice_error || ''}>WhatsApp not sent ({bill.notice_ref})</span>;
+  }
+  if (bill.notice_status === 'SENT') {
+    return <span className="nmw-flow nmw-flow--wait" title={`Sent to ${bill.notice_sent_to || ''}`}>Waiting store reply ({bill.notice_ref})</span>;
+  }
+  return <span className="nmw-flow nmw-flow--wait">Sending {bill.notice_ref}…</span>;
+}
+
+function nmwDownloadBlockedReason(bill) {
+  if (bill.can_download) return '';
+  if (bill.status !== 'approved') return 'Download opens after the godown dispatches this bill and the store replies.';
+  if (bill.store_reply === 'shortage') return 'Store reported a shortage: download opens once NMW modifies the bill.';
+  return 'Download opens after the store replies OK on WhatsApp.';
+}
+
 function nmwPurchaseLabel(status) {
   switch (status) {
     case 'completed': return 'Completed';
@@ -4970,7 +5036,14 @@ function NmwSalesReport({ session, settings }) {
   // stores' bills (owner ruling 2026-10-26: every PM can view + download their
   // store bills). Mirrors backend can_view_details(); the server also 403s
   // those endpoints and store-scopes PM logins, so this is defence-in-depth.
-  const canViewDetails = isSuperAdmin(session) || canViewPurchaseDetails(session);
+  const [canCheck, setCanCheck] = useState(false);
+  const canViewDetails = isSuperAdmin(session) || canViewPurchaseDetails(session) || canCheck;
+  // Godown marks per selected bill: { mistake, note, lines: { [lineIndex]: true } }
+  const [checks, setChecks] = useState({});
+  const [syncing, setSyncing] = useState({});
+  const [flash, setFlash] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [replyNote, setReplyNote] = useState('');
 
   const [tenants, setTenants] = useState([]);
   const [stores, setStores] = useState([]);
@@ -5000,17 +5073,21 @@ function NmwSalesReport({ session, settings }) {
     api.listStores(session).then((rows) => setStores(asArray(rows))).catch(() => {});
   }, [session]);
 
-  function loadItems(bill, force = false) {
+  function loadItems(bill, force = false, allowed = canViewDetails) {
     const key = nmwBillKey(bill);
     setActiveKey(key);
+    setReplyNote('');
     // Branches see the list only — never fetch product details / purchase entry.
-    if (!canViewDetails) return;
+    if (!allowed) return;
     // Cache line items per bill, but always refetch when `force` (a Load/refresh)
     // so a server-side data change (e.g. duplicate-line reconcile) is reflected
     // without needing an app restart.
     if ((force || !items[key]) && bill.bill_no) {
       api.getNmwSalesBillItems(bill.bill_no, bill.bill_date, session, { tenantId })
-        .then((result) => setItems((prev) => ({ ...prev, [key]: asArray(result?.items) })))
+        .then((result) => {
+          setItems((prev) => ({ ...prev, [key]: asArray(result?.items) }));
+          setSyncing((prev) => ({ ...prev, [key]: Boolean(result?.syncing) }));
+        })
         .catch(() => setItems((prev) => ({ ...prev, [key]: [] })));
     }
     // Purchase-entry detail (GRN no/date) for this bill, fetched only when a bill
@@ -5039,10 +5116,13 @@ function NmwSalesReport({ session, settings }) {
         const rows = asArray(result?.bills);
         setBills(rows);
         setCanApprove(Boolean(result?.can_approve));
+        const checker = Boolean(result?.can_check);
+        setCanCheck(checker);
+        setChecks({});
         setIsBroad(result?.scope === 'all');
         setPurchaseError(result?.purchase_status_error || '');
         setStatus({ state: 'ok', message: rows.length ? `${rows.length} bill(s).` : 'No bills for this filter.' });
-        if (rows.length) loadItems(rows[0], true);
+        if (rows.length) loadItems(rows[0], true, canViewDetails || checker);
         else setActiveKey(null);
       })
       .catch((error) => setStatus({ state: 'error', message: error.message }));
@@ -5085,11 +5165,117 @@ function NmwSalesReport({ session, settings }) {
       .catch((error) => setStatus({ state: 'error', message: error.message }));
   }
 
+  function patchCheck(bill, patch) {
+    const key = nmwBillKey(bill);
+    setChecks((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), ...patch } }));
+    // Marking a bill counts as checking it.
+    setSelected((prev) => new Set(prev).add(key));
+  }
+
+  function toggleLineMistake(bill, index) {
+    const key = nmwBillKey(bill);
+    const lines = { ...(checks[key]?.lines || {}) };
+    if (lines[index]) delete lines[index];
+    else lines[index] = true;
+    patchCheck(bill, { lines });
+  }
+
+  // Godown Update: every selected bill without a mistake is dispatched
+  // (approved + the store's WhatsApp group told); marked bills stay back.
+  async function updateChecked() {
+    const chosen = pending.filter((b) => selected.has(nmwBillKey(b)));
+    if (!chosen.length || busy) return;
+    const payload = chosen.map((b) => {
+      const key = nmwBillKey(b);
+      const c = checks[key] || {};
+      const rows = items[key] || [];
+      const lines = Object.keys(c.lines || {}).filter((i) => c.lines[i]).map((i) => {
+        const r = rows[Number(i)] || {};
+        return { product_code: r.product_code, product_name: r.product_name, batch_no: r.batch_no, qty: r.qty };
+      });
+      return { bill_date: String(b.bill_date).slice(0, 10), bill_no: b.bill_no, mistake: Boolean(c.mistake) || lines.length > 0, note: c.note || '', lines };
+    });
+    setBusy(true);
+    try {
+      const res = await api.nmwCheckBills(tenantId, payload, session);
+      window.dispatchEvent(new Event('nexora:warehouse-bill-dispatched'));
+      const sent = (res?.notices || []).map((n) => `${n.store_code} ${n.ref_code}${n.status === 'FAILED' ? ' (no WhatsApp group linked)' : ''}`).join(', ');
+      setFlash(`${res?.approved || 0} bill(s) dispatched${sent ? ` · WhatsApp to ${sent}` : ''}${res?.mistakes ? ` · ${res.mistakes} held back with a mistake` : ''}.`);
+      reload();
+    } catch (error) {
+      setStatus({ state: 'error', message: error.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Store PM: answer the dispatch notice; the answer also goes to the store
+  // group from this login's own WhatsApp.
+  async function storeReply(bill, kind) {
+    if (busy || !bill?.notice_id) return;
+    const note = replyNote.trim();
+    if (kind === 'shortage' && !note) {
+      setStatus({ state: 'error', message: 'Write what is short (item and qty) before reporting the shortage.' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.nmwStoreReply(tenantId, bill.notice_id, [{ bill_date: String(bill.bill_date).slice(0, 10), bill_no: bill.bill_no, kind, note }], session);
+      let posted = '';
+      const wa = window.nexoraDesktop?.whatsapp;
+      if (wa?.send && res?.message_text) {
+        const st = await wa.status().catch(() => null);
+        if (st?.state === 'ready') {
+          for (const t of res.targets || []) {
+            const r = await wa.send({ chat: t.name, text: res.message_text, source: 'warehouse-bill-reply' });
+            if (r?.status === 'sent') posted = t.name;
+          }
+        }
+      }
+      setFlash(`${bill.bill_no}: ${kind === 'ok' ? 'received OK' : 'shortage reported'}${posted ? ` · posted to ${posted}` : ' · (your WhatsApp is not linked, so nothing was posted to the group)'}.`);
+      setReplyNote('');
+      reload();
+    } catch (error) {
+      setStatus({ state: 'error', message: error.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function markCorrected(bill) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.nmwMarkCorrected(tenantId, bill.bill_no, bill.bill_date, session);
+      setFlash(`${bill.bill_no}: shortage settled, download opened.`);
+      reload();
+    } catch (error) {
+      setStatus({ state: 'error', message: error.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resendNotice(bill) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const row = await api.nmwNoticeResend(bill.notice_id, session);
+      window.dispatchEvent(new Event('nexora:warehouse-bill-dispatched'));
+      setFlash(row?.status === 'FAILED' ? `${bill.notice_ref}: ${row.last_error}` : `${bill.notice_ref} queued again.`);
+      reload();
+    } catch (error) {
+      setStatus({ state: 'error', message: error.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   // Export is scoped to the single bill currently open in the detail pane
   // (not the whole visible list) — the buttons live in that pane's header.
   // Cancelled bills are view-only: never exportable.
   async function exportBillAs(bill, format) {
-    if (!canViewDetails || !bill || bill.is_cancelled || exporting) return;
+    if (!canViewDetails || !bill || bill.is_cancelled || !bill.can_download || exporting) return;
     setExporting(true);
     setStatus({ state: 'loading', message: `Preparing ${format.toUpperCase()} export...` });
     try {
@@ -5199,8 +5385,10 @@ function NmwSalesReport({ session, settings }) {
           Status
           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
             <option value="all">All</option>
-            <option value="pending">Pending</option>
-            <option value="approved">Approved</option>
+            <option value="to_check">To check (godown)</option>
+            <option value="pending">Waiting check</option>
+            <option value="mistake">Mistake</option>
+            <option value="approved">Dispatched</option>
           </select>
         </label>
         <label className="nmw-toolbar-field">
@@ -5215,7 +5403,13 @@ function NmwSalesReport({ session, settings }) {
 
         <button className="secondary-button" onClick={reload}>Load</button>
 
-        {canApprove && (
+        {canCheck && (
+          <button className="primary-button" disabled={selected.size === 0 || busy} onClick={updateChecked}
+            title="Checked bills without a mistake are dispatched and the store's WhatsApp group is told; bills marked with a mistake stay back">
+            Update checked ({selected.size})
+          </button>
+        )}
+        {canApprove && !canCheck && (
           <button className="primary-button" disabled={selected.size === 0} onClick={approveSelected}>
             Approve selected ({selected.size})
           </button>
@@ -5223,6 +5417,7 @@ function NmwSalesReport({ session, settings }) {
       </div>
 
       <div className={`status-line ${status.state}`}>{status.message}</div>
+      {flash && <div className="status-line ok">{flash}</div>}
       {purchaseError && (
         <div className="status-line error">
           {purchaseError} Sales bills are unaffected; the Purchase Entry column may be unavailable until retried.
@@ -5235,17 +5430,18 @@ function NmwSalesReport({ session, settings }) {
             <table className="nmw-compact-table">
               <thead>
                 <tr>
-                  {canApprove && (
+                  {(canApprove || canCheck) && (
                     <th>
                       <input type="checkbox" checked={allPendingSelected} disabled={pending.length === 0} onChange={toggleSelectAll} />
                     </th>
                   )}
                   <th>Bill No</th>
                   <th>Type</th>
-                  <th>Date</th>
                   {isBroad && <th>Store</th>}
                   <th>Amount</th>
-                  <th>Status</th>
+                  <th title="NMW bill date">Billed</th>
+                  <th title="Godown checked and dispatched">Dispatched</th>
+                  <th title="Store's reply to the dispatch notice">Received</th>
                   <th>Purchase Entry</th>
                 </tr>
               </thead>
@@ -5259,19 +5455,23 @@ function NmwSalesReport({ session, settings }) {
                       className={`${activeKey === key ? 'nmw-row-active' : ''} ${bill.is_cancelled ? 'nmw-row-cancelled' : ''}`}
                       onClick={() => loadItems(bill)}
                     >
-                      {canApprove && (
+                      {(canApprove || canCheck) && (
                         <td onClick={(event) => event.stopPropagation()}>
                           {!isApproved && !bill.is_cancelled && (
                             <input type="checkbox" checked={selected.has(key)} onChange={() => toggleSelect(bill)} />
                           )}
                         </td>
                       )}
-                      <td>{bill.bill_no}</td>
+                      <td>
+                        {bill.bill_no}
+                        {(checks[key]?.mistake || Object.keys(checks[key]?.lines || {}).length > 0) && <span className="nmw-flow nmw-flow--bad" title="Marked with a mistake"> ⚠</span>}
+                      </td>
                       <td>{bill.bill_type || (bill.is_transfer ? 'Transfer' : 'Sale')}</td>
-                      <td>{formatDate(bill.bill_date)}</td>
                       {isBroad && <td>{bill.dest_store_code}</td>}
                       <td>{formatMoney(bill.bill_amount)}</td>
-                      <td>{bill.is_cancelled ? 'Cancelled' : isApproved ? 'Approved' : 'Pending'}</td>
+                      <td>{formatDate(bill.bill_date)}</td>
+                      <td>{nmwDispatchCell(bill)}</td>
+                      <td>{nmwReceivedCell(bill)}</td>
                       <td>
                         {bill.purchase_status
                           ? <span className={nmwPurchaseClass(bill.purchase_status)}>{nmwPurchaseLabel(bill.purchase_status)}</span>
@@ -5297,9 +5497,15 @@ function NmwSalesReport({ session, settings }) {
                     <strong>{activeBill.bill_no}</strong> · {activeBill.bill_type || (activeBill.is_transfer ? 'Transfer' : 'Sale')}
                     <span className="nmw-bill-detail-sub">
                       {formatDate(activeBill.bill_date)} · {activeBill.dest_store_code} — {activeBill.dest_store_name} · {formatMoney(activeBill.bill_amount)}
-                      {' · '}{activeBill.is_cancelled ? 'Cancelled' : activeBill.status === 'approved' ? 'Approved' : 'Pending'}
-                      {activeBill.approved_by ? ` by ${activeBill.approved_by}` : ''}
                     </span>
+                    <span className="nmw-bill-detail-sub nmw-flow-line">
+                      Dispatched: {nmwDispatchCell(activeBill)} · Received: {nmwReceivedCell(activeBill)}
+                    </span>
+                    {syncing[activeKey] && (
+                      <span className="nmw-bill-detail-sub nmw-flow nmw-flow--wait">
+                        This bill was modified at NMW; its new lines are still syncing -- reload in a minute.
+                      </span>
+                    )}
                     {canViewDetails && (
                     <span className="nmw-bill-detail-sub nmw-pe-line">
                       Purchase entry:{' '}
@@ -5346,24 +5552,59 @@ function NmwSalesReport({ session, settings }) {
                     })()}
                   </div>
                   <div className="nmw-bill-detail-actions">
-                    {canViewDetails && !activeBill.is_cancelled && (
-                      <div className="nmw-export-group">
-                        <button className="nmw-icon-button" disabled={exporting} onClick={() => exportBillAs(activeBill, 'csv')} title="Export this bill as CSV">
-                          ⬇ CSV
-                        </button>
-                        <button className="nmw-icon-button" disabled={exporting} onClick={() => exportBillAs(activeBill, 'xlsx')} title="Export this bill as XLSX">
-                          ⬇ XLSX
-                        </button>
-                        <button className="nmw-icon-button" disabled={exporting} onClick={() => exportBillAs(activeBill, 'xls')} title="Export this bill as Excel 97-2003">
-                          ⬇ XLS
-                        </button>
-                      </div>
-                    )}
-                    {canApprove && !activeBill.is_cancelled && activeBill.status !== 'approved' && (
+                    {canViewDetails && !activeBill.is_cancelled && (() => {
+                      const blocked = nmwDownloadBlockedReason(activeBill);
+                      return (
+                        <div className="nmw-export-group" title={blocked}>
+                          {blocked && <span className="nmw-flow nmw-flow--wait">🔒</span>}
+                          <button className="nmw-icon-button" disabled={exporting || Boolean(blocked)} onClick={() => exportBillAs(activeBill, 'csv')} title={blocked || 'Export this bill as CSV'}>
+                            ⬇ CSV
+                          </button>
+                          <button className="nmw-icon-button" disabled={exporting || Boolean(blocked)} onClick={() => exportBillAs(activeBill, 'xlsx')} title={blocked || 'Export this bill as XLSX'}>
+                            ⬇ XLSX
+                          </button>
+                          <button className="nmw-icon-button" disabled={exporting || Boolean(blocked)} onClick={() => exportBillAs(activeBill, 'xls')} title={blocked || 'Export this bill as Excel 97-2003'}>
+                            ⬇ XLS
+                          </button>
+                        </div>
+                      );
+                    })()}
+                    {canApprove && !canCheck && !activeBill.is_cancelled && activeBill.status !== 'approved' && (
                       <button className="primary-button" onClick={() => approveOne(activeBill)}>Approve this bill</button>
+                    )}
+                    {canCheck && activeBill.store_reply === 'shortage' && !activeBill.corrected_at && (
+                      <button className="secondary-button" disabled={busy} onClick={() => markCorrected(activeBill)}
+                        title="The shortage was settled without changing the bill: open the store's download">
+                        Shortage settled
+                      </button>
+                    )}
+                    {canApprove && activeBill.notice_id && activeBill.notice_status === 'FAILED' && (
+                      <button className="secondary-button" disabled={busy} onClick={() => resendNotice(activeBill)}>Resend WhatsApp</button>
                     )}
                   </div>
                 </div>
+
+                {canCheck && !activeBill.is_cancelled && activeBill.status !== 'approved' && (
+                  <div className="nmw-check-bar">
+                    <label className="nmw-check-mistake">
+                      <input type="checkbox" checked={Boolean(checks[activeKey]?.mistake)}
+                        onChange={(e) => patchCheck(activeBill, { mistake: e.target.checked })} />
+                      Mistake in this bill
+                    </label>
+                    <input className="nmw-check-note" placeholder="What is wrong (optional; tick the wrong lines below)"
+                      value={checks[activeKey]?.note || ''} onChange={(e) => patchCheck(activeBill, { note: e.target.value })} />
+                    <span className="nmw-muted">Tick the checked bills, then Update: bills without a mistake are dispatched.</span>
+                  </div>
+                )}
+                {activeBill.status === 'approved' && activeBill.notice_id && !activeBill.store_reply && (!canCheck || canApprove) && (
+                  <div className="nmw-check-bar">
+                    <strong>Stock received?</strong>
+                    <button className="primary-button" disabled={busy} onClick={() => storeReply(activeBill, 'ok')}>✓ Received OK - no mistake</button>
+                    <input className="nmw-check-note" placeholder="Shortage: item and qty short" value={replyNote}
+                      onChange={(e) => setReplyNote(e.target.value)} />
+                    <button className="secondary-button" disabled={busy || !replyNote.trim()} onClick={() => storeReply(activeBill, 'shortage')}>Report shortage</button>
+                  </div>
+                )}
 
                 {!canViewDetails ? (
                   <div className="empty-state nmw-detail-restricted">
@@ -5377,13 +5618,17 @@ function NmwSalesReport({ session, settings }) {
                   <table className="nmw-compact-table">
                     <thead>
                       <tr>
+                        {canCheck && activeBill.status !== 'approved' && <th title="Tick a line that is wrong">✗</th>}
                         <th>Product Code</th><th>Product</th><th>Batch</th><th>Expiry</th>
                         <th>Qty</th><th>Free</th><th>MRP</th><th>PTR</th><th>Dis%</th><th>Amount</th>
                       </tr>
                     </thead>
                     <tbody>
                       {activeItems.map((row, index) => (
-                        <tr key={`${row.product_code}-${row.batch_no}-${index}`}>
+                        <tr key={`${row.product_code}-${row.batch_no}-${index}`} className={checks[activeKey]?.lines?.[index] ? 'nmw-row-mistake' : ''}>
+                          {canCheck && activeBill.status !== 'approved' && (
+                            <td><input type="checkbox" checked={Boolean(checks[activeKey]?.lines?.[index])} onChange={() => toggleLineMistake(activeBill, index)} /></td>
+                          )}
                           <td>{row.product_code}</td>
                           <td>{row.product_name}</td>
                           <td>{row.batch_no}</td>

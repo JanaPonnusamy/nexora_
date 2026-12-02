@@ -1,6 +1,8 @@
 import { api } from './apiClient'
 import type {
   BillKey,
+  NmwBillNotice,
+  NmwCheckBill,
   NmwPurchaseEntry,
   NmwSalesBillItem,
   NmwSalesBillList,
@@ -32,7 +34,7 @@ export const nmwSalesReportService = {
   },
 
   billItems: (tenantId: string, billNo: string, billDate: string) =>
-    api.get<{ items: NmwSalesBillItem[]; summary: NmwSalesBillSummary | null }>(
+    api.get<{ items: NmwSalesBillItem[]; summary: NmwSalesBillSummary | null; syncing?: boolean }>(
       `${base}/bills/${encodeURIComponent(billNo)}/items?tenant_id=${encodeURIComponent(tenantId)}&bill_date=${encodeURIComponent(billDate)}`,
     ),
 
@@ -47,6 +49,26 @@ export const nmwSalesReportService = {
       bills,
       status,
     }),
+
+  // Godown Update: clean bills dispatched (+ the store's WhatsApp group told), marked ones held.
+  checkBills: (tenantId: string, bills: NmwCheckBill[]) =>
+    api.post<{ approved: number; mistakes: number; notices: NmwBillNotice[] }>(`${base}/bills/check`, {
+      tenant_id: tenantId,
+      bills,
+    }),
+
+  // Store PM's answer to a dispatch notice.
+  storeReply: (tenantId: string, noticeId: number, bills: { bill_date: string; bill_no: string; kind: 'ok' | 'shortage'; note: string }[]) =>
+    api.post<{ message_text: string }>(`${base}/bills/reply`, { tenant_id: tenantId, notice_id: noticeId, bills }),
+
+  markCorrected: (tenantId: string, billNo: string, billDate: string) =>
+    api.post<{ updated: number }>(
+      `${base}/bills/${encodeURIComponent(billNo)}/corrected?tenant_id=${encodeURIComponent(tenantId)}&bill_date=${encodeURIComponent(billDate)}`,
+      {},
+    ),
+
+  resendNotice: (noticeId: number) =>
+    api.post<{ status: string; last_error: string | null }>(`${base}/notices/${noticeId}/resend`, {}),
 
   approveBefore: (tenantId: string, cutoff: string) =>
     api.post<{ approved: number; cutoff: string }>(

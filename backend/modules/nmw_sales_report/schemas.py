@@ -20,17 +20,35 @@ class NmwSalesBill(BaseModel):
     dest_store_id: Optional[str] = None
     dest_store_code: Optional[str] = None
     dest_store_name: Optional[str] = None
-    status: str = "pending"                 # pending | approved
+    status: str = "pending"                 # pending | mistake | approved
     is_shown: int = 0                       # 1 once approved (visible to stores)
     approved_by: Optional[str] = None
     approved_at: Optional[str] = None
     purchase_status: str = "not_found"      # completed | pending | not_found | error
     purchase_entry_no: Optional[str] = None  # store's completing GRN number (only when completed)
+    # Godown check -> dispatch -> store reply (bill_check.py)
+    mistake_note: Optional[str] = None
+    mistake_lines: Optional[str] = None      # JSON [{product_code, product_name, batch_no, note}]
+    checked_by: Optional[str] = None
+    checked_at: Optional[str] = None
+    store_reply: Optional[str] = None        # ok | shortage (None = no answer yet)
+    store_reply_at: Optional[str] = None
+    store_reply_by: Optional[str] = None
+    store_reply_note: Optional[str] = None
+    corrected_at: Optional[str] = None       # short bill modified by NMW afterwards
+    can_download: int = 0
+    notice_id: Optional[int] = None
+    notice_ref: Optional[str] = None         # e.g. WB12, quoted in the store's WhatsApp reply
+    notice_status: Optional[str] = None      # PENDING | CLAIMED | SENT | FAILED | REPLIED
+    notice_sent_to: Optional[str] = None
+    notice_sent_at: Optional[str] = None
+    notice_error: Optional[str] = None
 
 
 class NmwSalesBillList(BaseModel):
     bills: List[NmwSalesBill] = []
     can_approve: bool = False
+    can_check: bool = False                 # godown (NMW login) / super admin
     scope: str = "store"                    # store | all
     purchase_status_error: Optional[str] = None  # set only if the batched purchase-status lookup itself failed
 
@@ -90,6 +108,38 @@ class NmwSalesBillSummary(BaseModel):
 class NmwSalesBillItemList(BaseModel):
     items: List[NmwSalesBillItem] = []
     summary: Optional[NmwSalesBillSummary] = None
+    syncing: bool = False                   # bill modified; its new lines are still syncing
+
+
+class CheckBill(BaseModel):
+    bill_date: str
+    bill_no: str
+    mistake: bool = False
+    note: Optional[str] = None
+    lines: List[dict] = []                  # lines marked wrong: {product_code, product_name, batch_no, note}
+
+
+class CheckRequest(BaseModel):
+    tenant_id: str
+    bills: List[CheckBill] = []
+
+
+class ReplyBill(BaseModel):
+    bill_date: str
+    bill_no: str
+    kind: str = "ok"                        # ok | shortage
+    note: Optional[str] = None
+
+
+class ReplyRequest(BaseModel):
+    tenant_id: str
+    notice_id: int
+    bills: List[ReplyBill] = []
+
+
+class WatchReply(BaseModel):
+    text: str
+    by: Optional[str] = None
 
 
 class BillKey(BaseModel):

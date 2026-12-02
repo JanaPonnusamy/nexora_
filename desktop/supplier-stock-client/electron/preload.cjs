@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('nexoraDesktop', {
     log: () => ipcRenderer.invoke('wa:log'),
     // { query?, filter?: 'all'|'groups'|'contacts', refresh? } -> { chats: [{ name, kind }], error? }
     chats: (opts) => ipcRenderer.invoke('wa:chats', opts),
+    readIncoming: (payload) => ipcRenderer.invoke('wa:readIncoming', payload),
     readFiles: (paths) => ipcRenderer.invoke('wa:readFiles', paths)
   },
   // Procurement's Web panel (electron/webPanel.cjs): per-store portal

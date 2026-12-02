@@ -15,17 +15,51 @@ export interface NmwSalesBill {
   dest_store_id: string | null
   dest_store_code: string | null
   dest_store_name: string | null
-  status: 'pending' | 'approved'
+  status: 'pending' | 'mistake' | 'approved'
   is_shown: number
   approved_by: string | null
   approved_at: string | null
   purchase_status: PurchaseStatus
   purchase_entry_no: string | null
+  // Godown check -> dispatch -> store reply (backend bill_check.py)
+  mistake_note?: string | null
+  mistake_lines?: string | null
+  checked_by?: string | null
+  checked_at?: string | null
+  store_reply?: 'ok' | 'shortage' | null
+  store_reply_at?: string | null
+  store_reply_by?: string | null
+  store_reply_note?: string | null
+  corrected_at?: string | null
+  can_download?: number
+  notice_id?: number | null
+  notice_ref?: string | null
+  notice_status?: 'PENDING' | 'CLAIMED' | 'SENT' | 'FAILED' | 'REPLIED' | null
+  notice_sent_to?: string | null
+  notice_sent_at?: string | null
+  notice_error?: string | null
+}
+
+export interface NmwCheckBill {
+  bill_date: string
+  bill_no: string
+  mistake: boolean
+  note: string
+  lines: { product_code: string | null; product_name: string | null; batch_no: string | null; qty: number }[]
+}
+
+export interface NmwBillNotice {
+  notice_id: number
+  ref_code: string
+  store_code: string
+  bills: number
+  status: string
 }
 
 export interface NmwSalesBillList {
   bills: NmwSalesBill[]
   can_approve: boolean
+  can_check?: boolean
   scope: 'store' | 'all'
   purchase_status_error: string | null
 }

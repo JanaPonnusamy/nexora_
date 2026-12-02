@@ -828,6 +828,37 @@ export const api = {
     });
   },
 
+  // Godown check -> dispatch -> store reply (backend nmw_sales_report/bill_check.py).
+  // bills: [{ bill_date, bill_no, mistake, note, lines }]
+  nmwCheckBills(tenantId, bills, session) {
+    return request('/api/nmw-sales-report/bills/check', { method: 'POST', session, body: JSON.stringify({ tenant_id: tenantId, bills }) });
+  },
+  nmwMarkCorrected(tenantId, billNo, billDate, session) {
+    return request(`/api/nmw-sales-report/bills/${encodeURIComponent(billNo)}/corrected${toQuery({ tenant_id: tenantId, bill_date: String(billDate).slice(0, 10) })}`, { method: 'POST', session });
+  },
+  // Store PM: bills: [{ bill_date, bill_no, kind: 'ok'|'shortage', note }]
+  nmwStoreReply(tenantId, noticeId, bills, session) {
+    return request('/api/nmw-sales-report/bills/reply', { method: 'POST', session, body: JSON.stringify({ tenant_id: tenantId, notice_id: noticeId, bills }) });
+  },
+  nmwNoticesPending(tenantId, session) {
+    return request(`/api/nmw-sales-report/notices/pending${toQuery({ tenant_id: tenantId })}`, { session });
+  },
+  nmwNoticeClaim(tenantId, noticeId, session) {
+    return request(`/api/nmw-sales-report/notices/${noticeId}/claim${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session });
+  },
+  nmwNoticeResult(tenantId, noticeId, payload, session) {
+    return request(`/api/nmw-sales-report/notices/${noticeId}/result${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session, body: JSON.stringify(payload) });
+  },
+  nmwNoticesWatch(tenantId, session) {
+    return request(`/api/nmw-sales-report/notices/watch${toQuery({ tenant_id: tenantId })}`, { session });
+  },
+  nmwNoticeWatchReply(tenantId, noticeId, payload, session) {
+    return request(`/api/nmw-sales-report/notices/${noticeId}/watch-reply${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session, body: JSON.stringify(payload) });
+  },
+  nmwNoticeResend(noticeId, session) {
+    return request(`/api/nmw-sales-report/notices/${noticeId}/resend`, { method: 'POST', session });
+  },
+
   // ----- Procurement Workspace (Nexora decision engine) -----
   // Same /api/procurement endpoints as the web Purchase Manager: GUID
   // tenant/store/refresh context, suggestions from decision_rules.evaluate.

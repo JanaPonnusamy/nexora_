@@ -102,7 +102,7 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
   const allNames = useMemo(() => groups.flatMap((g) => g.stores.map((st) => st.store_name)), [groups])
   const [schedule, setSchedule] = useState<EveningSchedule | null>(null)
   const [enabled, setEnabled] = useState(false)
-  const [runAt, setRunAt] = useState('18:25')
+  const [runAt, setRunAt] = useState('18:15')
   const [evening, setEvening] = useState<Set<string>>(new Set())
   const [compare, setCompare] = useState<Record<string, CompareMode>>({ ...compareToday })
   const [fixedDefaults, setFixedDefaults] = useState<Record<string, { min_days: number | null; max_days: number | null; recency_days: number | null }>>({})
@@ -120,7 +120,7 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
   const applySchedule = useCallback((sch: EveningSchedule) => {
     setSchedule(sch)
     setEnabled(Boolean(sch.enabled))
-    setRunAt(sch.run_at || '18:25')
+    setRunAt(sch.run_at || '18:15')
     const wanted = sch.stores ? new Set(sch.stores.map(codeKey)) : null
     setEvening(new Set(allNames.filter((n) => !wanted || wanted.has(codeKey(n)))))
   }, [allNames])

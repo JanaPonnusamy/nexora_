@@ -48,7 +48,12 @@ function readJson(file, fallback) {
 function writeJson(file, data) {
   try { fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8'); } catch { /* best-effort */ }
 }
-const isEnabled = () => Boolean(readJson(configPath(), {}).enabled);
+// A signed-in user's own WhatsApp is on unless they switched it off (owner
+// 2026-12-02: keep each user's profile, no switching on, scan only once).
+const isEnabled = () => {
+  const cfg = readJson(configPath(), {});
+  return userKey ? cfg.enabled !== false : Boolean(cfg.enabled);
+};
 function setEnabled(enabled) { writeJson(configPath(), { ...readJson(configPath(), {}), enabled }); }
 
 function recordSend(entry) {
@@ -531,6 +536,55 @@ function send(payload) {
   return run;
 }
 
+// --- reading answers ----------------------------------------------------------
+// Warehouse bill notices (backend nmw_sales_report/bill_check.py): the store
+// answers the notice in its group. Each incoming message bubble (quoted text
+// included, so a swipe-reply to the notice carries its reference) is read and
+// matched against the notice references.
+
+const INCOMING_JS = `(() => {
+  const main = document.getElementById('main');
+  if (!main) return [];
+  const nodes = [...main.querySelectorAll('div.message-in, [data-id^="false_"]')];
+  const top = nodes.filter((n) => !nodes.some((o) => o !== n && o.contains(n)));
+  return top.slice(-120).map((n) => {
+    const meta = n.querySelector('[data-pre-plain-text]');
+    return { text: (n.innerText || '').slice(0, 1000), meta: meta ? meta.getAttribute('data-pre-plain-text') || '' : '' };
+  });
+})()`;
+
+// payload: { chat, needles: ['WB12', ...] } -> { status, found: [{ needle, text, by }] }
+function readIncoming(payload) {
+  const run = sendChain.then(async () => {
+    const chat = String(payload.chat || '').trim();
+    const needles = (payload.needles || []).map((n) => String(n || '').trim()).filter(Boolean);
+    if (!chat || !needles.length) return { status: 'ok', found: [] };
+    try {
+      const st = await settle();
+      if (st.state !== 'ready') return { status: 'not-ready', found: [] };
+      await dismissDialogs();
+      await openChat(chat);
+      await sleep(1500);
+      const rows = (await js(INCOMING_JS).catch(() => [])) || [];
+      const found = [];
+      for (const needle of needles) {
+        const re = new RegExp(`\\b${needle.replace(/[^\w]/g, '')}\\b`, 'i');
+        // Newest answer wins: it is the store's latest word on the notice.
+        const hit = [...rows].reverse().find((r) => re.test(r.text || ''));
+        if (hit) {
+          const by = (String(hit.meta || '').match(/\]\s*([^:]+):/) || [])[1] || '';
+          found.push({ needle, text: hit.text, by: by.trim() });
+        }
+      }
+      return { status: 'ok', found };
+    } catch (err) {
+      return { status: 'failed', error: err?.message || String(err), found: [] };
+    }
+  });
+  sendChain = run.catch(() => {});
+  return run;
+}
+
 // --- chat list / search (supplier contact picker) ---------------------------
 // Same approach as the HO sender's list_chats: one JS pass per scroll over
 // #pane-side reading each row's title cell; groups are labelled from the
@@ -636,8 +690,42 @@ async function status() {
 }
 
 function shutdown() {
+  qrPromptToken += 1;
   if (waWin && !waWin.isDestroyed()) waWin.destroy();
   waWin = null;
+}
+
+// Sign-in: start this user's profile. A linked profile opens straight away and
+// stays hidden; one that is not linked (first time on this PC, or unlinked
+// from the phone) shows the QR window asking this user to scan, and hides
+// again once linked.
+let qrPromptToken = 0;
+async function startForUser(username) {
+  const token = ++qrPromptToken;
+  const win = ensureWindow();
+  const end = Date.now() + 120000;
+  let shown = false;
+  while (Date.now() < end && token === qrPromptToken && !win.isDestroyed()) {
+    const st = await pageState().catch(() => ({ state: 'loading' }));
+    if (st.state === 'ready') {
+      if (shown && !win.isDestroyed()) win.hide();
+      return;
+    }
+    if (st.state === 'qr' && !shown) {
+      win.setTitle(`WhatsApp - ${username}: scan this QR code with your phone (WhatsApp > Linked devices)`);
+      win.show();
+      win.focus();
+      shown = true;
+    }
+    await sleep(2000);
+  }
+  // Linked while shown, or still waiting: keep checking quietly so the window
+  // hides itself once the scan is done.
+  while (shown && token === qrPromptToken && !win.isDestroyed()) {
+    const st = await pageState().catch(() => ({ state: 'loading' }));
+    if (st.state === 'ready') { win.hide(); return; }
+    await sleep(3000);
+  }
 }
 
 function init() {
@@ -647,7 +735,7 @@ function init() {
     if (next !== userKey) {
       shutdown();
       userKey = next;
-      if (userKey && isEnabled()) setTimeout(() => ensureWindow(), 1500);
+      if (userKey && isEnabled()) setTimeout(() => { startForUser(username).catch(() => {}); }, 1500);
     }
     return status();
   });
@@ -664,6 +752,7 @@ function init() {
   ipcMain.handle('wa:send', (_event, payload) => send(payload || {}));
   ipcMain.handle('wa:log', () => readJson(logPath(), []));
   ipcMain.handle('wa:chats', (_event, opts) => listChats(opts || {}));
+  ipcMain.handle('wa:readIncoming', (_event, payload) => readIncoming(payload || {}));
   // Saved export files as base64, for sending through HO's WhatsApp profile.
   ipcMain.handle('wa:readFiles', (_event, paths) => (paths || []).map((p) => ({ name: path.basename(p), base64: fs.readFileSync(p).toString('base64') })));
   // The (~300 MB) WhatsApp page starts when a user signs in and has WhatsApp

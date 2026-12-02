@@ -120,7 +120,7 @@ function OrderAutomationSettings({ session, groups, compareToday, isWarehouse, m
   const allNames = useMemo(() => groups.flatMap((g) => g.stores.map((st) => st.store_name)), [groups]);
   const [schedule, setSchedule] = useState(null);
   const [enabled, setEnabled] = useState(false);
-  const [runAt, setRunAt] = useState('18:25');
+  const [runAt, setRunAt] = useState('18:15');
   const [evening, setEvening] = useState(() => new Set());
   const [compare, setCompare] = useState(() => ({ ...compareToday }));
   // Fixed per-store schedule settings: Min/Max/Recency (LegacyOrderEngine),
@@ -141,7 +141,7 @@ function OrderAutomationSettings({ session, groups, compareToday, isWarehouse, m
   const applySchedule = useCallback((sch) => {
     setSchedule(sch);
     setEnabled(Boolean(sch.enabled));
-    setRunAt(sch.run_at || '18:25');
+    setRunAt(sch.run_at || '18:15');
     const wanted = sch.stores ? new Set(sch.stores.map(codeKey)) : null;
     setEvening(new Set(allNames.filter((n) => !wanted || wanted.has(codeKey(n)))));
   }, [allNames]);
