@@ -124,7 +124,8 @@ async function request(path, options = {}) {
     if (response.status === 401 && session) {
       window.dispatchEvent(new CustomEvent('nexora:unauthorized'));
     }
-    throw new Error(message);
+    // status lets callers tell an HO refusal (4xx) from a lost connection.
+    throw Object.assign(new Error(message), { status: response.status });
   }
 
   logRequest('done', { method, path, status: response.status, elapsedMs: Date.now() - loadStart });
