@@ -485,6 +485,25 @@ def pending(store_name):
     return _outbox_row(r) if r else None
 
 
+def pending_any():
+    """Owner ruling 2026-12-03: order images go out only from the super admin's
+    WhatsApp, ONE image per store per day. The newest waiting image of any
+    store, created today, for a store that has not already had one sent today."""
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(_OUTBOX_SQL)
+        conn.commit()
+        r = cur.execute(
+            f"SELECT TOP 1 {_OUTBOX_COLS} FROM dbo.OrderNoticeOutbox o "
+            "WHERE Attempts < ? AND CreatedAt >= CAST(CAST(SYSDATETIME() AS DATE) AS DATETIME2(0)) "
+            "AND (Status = 'PENDING' OR (Status = 'CLAIMED' AND ClaimedAt < DATEADD(second, ?, SYSDATETIME()))) "
+            "AND NOT EXISTS (SELECT 1 FROM dbo.OrderNoticeOutbox s WHERE s.StoreName = o.StoreName "
+            "AND s.Status = 'SENT' AND s.SentAt >= CAST(CAST(SYSDATETIME() AS DATE) AS DATETIME2(0))) "
+            "ORDER BY OrderId DESC",
+            MAX_ATTEMPTS, -CLAIM_LEASE_SECONDS).fetchone()
+    return _outbox_row(r) if r else None
+
+
 def claim(store_name, order_id, by):
     """Take the image for this PC's WhatsApp. Returns the row, or None when
     another PC already took it (or it was sent / replaced)."""

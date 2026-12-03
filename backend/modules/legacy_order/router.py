@@ -802,6 +802,18 @@ def order_notice_preview(store_name: str, current_user: dict = Depends(require_a
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@router.get("/order-notice/pending-any")
+def order_notice_pending_any(current_user: dict = Depends(require_admin)):
+    """Newest order image of any store still waiting for a WhatsApp. Polled by
+    the super admin's Stock Client, the only sender of order images."""
+    from modules.legacy_order import order_notice
+
+    try:
+        return {"pending": order_notice.pending_any()}
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.get("/orders/{store_name}/order-notice/pending")
 def order_notice_pending(store_name: str, current_user: dict = Depends(get_current_user)):
     """The store's order image still waiting for a WhatsApp (HO could not send

@@ -527,8 +527,8 @@ function AppShell() {
   // This app's WhatsApp profile + send log go to HO; an admin can stop its automatic sends there.
   const waSendingEnabled = useWhatsAppReporter({ session, storeCodes: pmStoreCodes, userProfile: Boolean(waUser) });
   useDailySummarySender({ session, storeCodes: pmStoreCodes, productType: 'all', enabled: Boolean(waUser) && productScope === 'Pharma' && waSendingEnabled });
-  // An order image HO's WhatsApp could not send goes from a store PM's own WhatsApp (any PM of the store).
-  useOrderNoticeSender({ session, storeCodes: pmStoreCodes, enabled: Boolean(waUser) && waSendingEnabled });
+  // Order images (every store) go only from the super admin's WhatsApp.
+  useOrderNoticeSender({ session, enabled: Boolean(waUser) && waSendingEnabled && isSuperAdmin(session) });
   // Godown logins send the warehouse-bill dispatch notices from their own
   // WhatsApp and watch the store groups for the answer.
   useWarehouseBillNotices({

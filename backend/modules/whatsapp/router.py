@@ -5,6 +5,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from dependencies.store_scope import require_super_admin
+from .home_proxy import forward_to_home
 from .service import (
     check_status,
     delete_profile,
@@ -26,7 +27,7 @@ from .service import (
 )
 
 
-router = APIRouter(prefix="/api/whatsapp", tags=["WhatsApp"])
+router = APIRouter(prefix="/api/whatsapp", tags=["WhatsApp"], dependencies=[Depends(forward_to_home)])
 
 
 class WhatsAppSettingsPayload(BaseModel):

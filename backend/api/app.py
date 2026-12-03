@@ -355,6 +355,13 @@ def _with_cors(response, request: Request):
 
 _error_logger = logging.getLogger('nexora.unhandled')
 
+from modules.whatsapp.home_proxy import Forwarded as _WaForwarded
+
+@app.exception_handler(_WaForwarded)
+async def _wa_forwarded(request: Request, exc: _WaForwarded):
+    return _with_cors(exc.response, request)
+
+
 @app.exception_handler(Exception)
 async def unhandled_exception(request: Request, exc: Exception):
     # An uncaught exception is turned into a 500 by Starlette's

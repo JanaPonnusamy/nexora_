@@ -1485,6 +1485,9 @@ export const api = {
   },
 
   // Order image HO could not send itself (orderNoticeSender.js).
+  legacyOrderNoticePendingAny(session) {
+    return request('/api/legacy-order/order-notice/pending-any', { session });
+  },
   legacyOrderNoticePending(storeName, session) {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/pending`, { session });
   },
