@@ -510,3 +510,41 @@
 @media (max-width: 1000px) {
   .oe-steps { grid-template-columns: 1fr; }
 }
+
+/* ---- Compact sizing + heartbeat progress (owner request 2026-12-04) -------- */
+.pm-order-entry { padding: 0.9rem 1.1rem 1.4rem; gap: 0.8rem; font-size: 0.84rem; }
+.poe-screen-head h2 { font-size: 1.2rem; }
+.poe-screen-head p { font-size: 0.8rem; margin-top: 0.2rem; }
+.primary-button,
+.secondary-button,
+.danger-button { padding: 0.3rem 0.7rem; font-size: 0.78rem; border-radius: 0.4rem; }
+.oe-steps li { padding: 0.45rem 0.65rem; gap: 0.55rem; }
+.oe-step-no { width: 1.3rem; height: 1.3rem; font-size: 0.7rem; }
+.oe-step-text b { font-size: 0.78rem; }
+.oe-step-text span { font-size: 0.7rem; }
+.oe-steps .primary-button,
+.oe-steps .secondary-button { white-space: nowrap; padding: 0.28rem 0.6rem; font-size: 0.74rem; }
+.oes-head h3 { font-size: 0.92rem; }
+.oes-figures strong { font-size: 1.15rem; }
+.oes-figures span { font-size: 0.72rem; }
+.oes-route { font-size: 0.7rem; }
+.oes-step { font-size: 0.78rem; padding: 5px 8px; }
+.oes-log { font-size: 0.7rem; }
+
+.oes-pulse {
+  position: relative;
+  height: 52px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(20, 184, 166, 0.06);
+  border: 1px solid rgba(20, 184, 166, 0.3);
+}
+.oes-pulse--failed { border-color: rgba(239, 68, 68, 0.45); }
+.oes-pulse-trace { display: block; width: 100%; height: 100%; }
+.oes-pulse-fill {
+  position: absolute; left: 0; bottom: 0; height: 3px;
+  background: var(--bs-primary, #14b8a6);
+  box-shadow: 0 0 6px var(--bs-primary, #14b8a6);
+  transition: width 0.6s ease;
+}
+.oes--failed .oes-pulse-fill { background: var(--bs-danger, #ef4444); box-shadow: none; }

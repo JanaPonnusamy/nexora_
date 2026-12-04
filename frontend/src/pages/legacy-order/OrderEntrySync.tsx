@@ -4,6 +4,7 @@
 // ("Starting sync: X" / "Completed: X (N rows)"), not guessed. Same view as
 // desktop/supplier-stock-client/src/orderEntrySync.jsx.
 import { useEffect, useRef, useState } from 'react'
+import PulseTrace from '../../components/sync/PulseTrace'
 
 export interface SyncLogLine {
   stamp: string
@@ -91,8 +92,15 @@ export default function OrderEntrySync({
         </div>
       </header>
 
-      <div className={`oes-bar${failed ? '' : ' oes-bar--live'}`}>
-        <div className="oes-bar-fill" style={{ width: `${Math.max(3, pct)}%` }} />
+      <div
+        className={`oes-pulse${failed ? ' oes-pulse--failed' : ''}`}
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+      >
+        <PulseTrace moveKey={`${log.length}:${pct}`} failed={failed} />
+        <div className="oes-pulse-fill" style={{ width: `${Math.max(3, pct)}%` }} />
       </div>
 
       <ol className="oes-route" aria-label="Sync route">
