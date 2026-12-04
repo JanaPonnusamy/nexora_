@@ -29,7 +29,7 @@ import {
   selectionFor as selectionForStore,
   selectionStateForClick
 } from './state/productSelection.js';
-import { applyTheme, normalizeThemePreference, THEME_PREFERENCES } from './theme.js';
+import { applyTheme, normalizeThemePreference, PALETTE_LIST, THEME_PREFERENCES } from './theme.js';
 import SchemaSyncPage from './SchemaSyncPage.jsx';
 import DbMonitorPage from './DbMonitorPage.jsx';
 import OrderCacheMonitor from './OrderCacheMonitor.jsx';
@@ -1047,20 +1047,98 @@ function LastSyncBadge({ tenantId }) {
   );
 }
 
+const BASE_THEME_CHOICES = [
+  { id: 'dark', label: 'Dark', accent: '#14b8a6' },
+  { id: 'light', label: 'Light', accent: '#0f766e' },
+  { id: 'system', label: 'System (match Windows)', accent: '#94a3b8' }
+];
+
+// A themed dropdown (the native <select> list ignores the theme and renders
+// white), same menu pattern as the NexTech MediQ theme picker.
 function ThemePreferenceControl({ preference, onChange, className = 'theme-preference' }) {
+  const [open, setOpen] = useState(false);
+  const [box, setBox] = useState(null);
+  const rootRef = useRef(null);
+  const menuRef = useRef(null);
+  const groups = [
+    { label: null, items: BASE_THEME_CHOICES },
+    { label: 'Dark themes', items: PALETTE_LIST.filter((p) => p.mode === 'dark') },
+    { label: 'Light themes', items: PALETTE_LIST.filter((p) => p.mode === 'light') }
+  ];
+  const current = [...BASE_THEME_CHOICES, ...PALETTE_LIST].find((item) => item.id === preference) || BASE_THEME_CHOICES[0];
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDoc = (event) => { if (!rootRef.current?.contains(event.target)) setOpen(false); };
+    const onKey = (event) => { if (event.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open || !rootRef.current || !menuRef.current) { setBox(null); return undefined; }
+    const place = () => {
+      const rect = rootRef.current.getBoundingClientRect();
+      const menu = menuRef.current.getBoundingClientRect();
+      const width = Math.max(220, rect.width);
+      let left = rect.right - width;
+      if (left < 8) left = 8;
+      let top = rect.bottom + 6;
+      if (top + menu.height > window.innerHeight - 8) top = Math.max(8, rect.top - menu.height - 6);
+      setBox({ top, left, width });
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [open]);
+
   return (
-    <label className={className}>
+    <div className={`${className} theme-picker`} ref={rootRef}>
       <span>Theme</span>
-      <select
+      <button
+        type="button"
+        className="theme-picker__trigger"
         aria-label="Theme"
-        value={preference}
-        onChange={(event) => onChange(event.target.value)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
       >
-        <option value="dark">Dark</option>
-        <option value="light">Light</option>
-        <option value="system">System</option>
-      </select>
-    </label>
+        <span className="theme-picker__dot" style={{ background: current.accent }} />
+        {current.label}
+        <span className="theme-picker__caret" aria-hidden="true">▾</span>
+      </button>
+      {open ? (
+        <div
+          ref={menuRef}
+          className="theme-picker__menu"
+          role="menu"
+          style={box ? { top: box.top, left: box.left, width: box.width } : { visibility: 'hidden' }}
+        >
+          {groups.map((group) => (
+            <Fragment key={group.label || 'base'}>
+              {group.label ? <div className="theme-picker__group">{group.label}</div> : null}
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={preference === item.id}
+                  className={`theme-picker__item${preference === item.id ? ' is-active' : ''}`}
+                  onClick={() => { onChange(item.id); setOpen(false); }}
+                >
+                  <span className="theme-picker__dot" style={{ background: item.accent }} />
+                  {item.label}
+                </button>
+              ))}
+            </Fragment>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

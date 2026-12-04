@@ -10,6 +10,7 @@ _DDL_FILES = (
     os.path.join(_SQL_DIR, "0004_products_grid_covering_index.sql"),
     os.path.join(_SQL_DIR, "0005_batches_covering_index.sql"),
     os.path.join(_SQL_DIR, "0006_letter_lock.sql"),
+    os.path.join(_SQL_DIR, "0007_per_box.sql"),
 )
 _schema_ready = False
 
@@ -150,6 +151,7 @@ def search_products(
                 CAST(ISNULL(NULLIF(LTRIM(RTRIM(r.assigned_sublocation)), ''), '') AS NVARCHAR(50)) AS assigned_sublocation,
                 CAST(ISNULL(NULLIF(LTRIM(RTRIM(r.old_sublocation)), ''), '') AS NVARCHAR(50)) AS old_sublocation,
                 r.assignment_type,
+                CAST(ISNULL(r.per_box, 7) AS INT) AS per_box,
                 CAST(ISNULL(r.label_required, 0) AS BIT) AS label_required,
                 -- Created in the store master in the last 90 days: shown by the
                 -- default 'all' filter even with zero stock and no sale yet, so a
@@ -233,6 +235,7 @@ def search_products(
             fp.assigned_sublocation,
             fp.old_sublocation,
             fp.assignment_type,
+            fp.per_box,
             fp.label_required
         FROM FilteredProducts fp
         LEFT JOIN ProductAgg agg
@@ -346,7 +349,7 @@ def get_unit_descriptions(tenant_id, store_id, starts_with, unit_source="new"):
     )
     rows = _fetch_all(
         f"""
-        SELECT DISTINCT TOP 100
+        SELECT DISTINCT TOP 2000
             CAST(LTRIM(RTRIM({eff_unit})) AS NVARCHAR(100)) AS unit_description
         FROM sync.Products p
         LEFT JOIN dbo.label_review r
@@ -575,6 +578,43 @@ def bulk_set_include_label(tenant_id, store_id, product_codes, include_label, us
         conn.close()
 
 
+def bulk_set_per_box(tenant_id, store_id, product_codes, per_box, user_id):
+    """Set the per-box size (1 = single product box, 7 = shared box) for many
+    products: one UPDATE for codes that already have a review row, an INSERT
+    for the rest. Touches only per_box - never the Y/N review."""
+    if not product_codes:
+        return
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        placeholders = ", ".join("?" for _ in product_codes)
+        cursor.execute(
+            f"""
+            UPDATE dbo.label_review
+            SET per_box = ?, updated_at = SYSUTCDATETIME()
+            WHERE tenant_id = ? AND store_id = ? AND product_code IN ({placeholders})
+            """,
+            (per_box, tenant_id, store_id, *product_codes),
+        )
+        cursor.execute(
+            f"""
+            SELECT product_code FROM dbo.label_review
+            WHERE tenant_id = ? AND store_id = ? AND product_code IN ({placeholders})
+            """,
+            (tenant_id, store_id, *product_codes),
+        )
+        existing = {row[0] for row in cursor.fetchall()}
+        for code in (c for c in product_codes if c not in existing):
+            cursor.execute(
+                "INSERT INTO dbo.label_review (tenant_id, store_id, product_code, per_box) VALUES (?, ?, ?, ?)",
+                (tenant_id, store_id, code, per_box),
+            )
+        conn.commit()
+    finally:
+        cursor.close()
+        conn.close()
+
+
 def assign_sublocation(tenant_id, store_id, product_code, sublocation, user_id):
     """Super-admin action: set the shelf/box SubLocation directly on
     sync.Products (the platform mirror). Not pushed down to the store's own
@@ -703,7 +743,8 @@ def get_products_for_assignment(tenant_id, store_id, product_codes):
                 NULLIF(LTRIM(RTRIM(r.assigned_sublocation)), ''),
                 NULLIF(LTRIM(RTRIM(p.SubLocation)), '')
             ) AS NVARCHAR(50)) AS current_location,
-            CAST(ISNULL(p.TotalStock, 0) AS DECIMAL(18, 2)) AS stock
+            CAST(ISNULL(p.TotalStock, 0) AS DECIMAL(18, 2)) AS stock,
+            CAST(ISNULL(r.per_box, 7) AS INT) AS per_box
         FROM sync.Products p
         LEFT JOIN dbo.label_review r
             ON r.tenant_id = p.tenant_id
@@ -754,6 +795,52 @@ def get_box_occupancy(tenant_id, store_id, letter, exclude_codes=()):
         tuple(params),
     )
     return {row["box"]: int(row["cnt"] or 0) for row in rows if row.get("box")}
+
+
+def get_box_occupancy_multi(tenant_id, store_id, letters, exclude_codes=()):
+    """Same result as merging get_box_occupancy for every letter, but ONE scan
+    of the store instead of one per letter (26 letters x a 655-code NOT IN list
+    timed the preview out). Excluded codes are filtered here, so the SQL
+    parameter count stays constant no matter how many products are picked."""
+    letter_values = sorted({str(l).strip().upper()[:1] for l in letters if str(l or "").strip().isalpha()})
+    if not letter_values:
+        return {}
+    like_clause = " OR ".join("t.eff LIKE ? + '%'" for _ in letter_values)
+    rows = _fetch_all(
+        f"""
+        SELECT t.code AS code, t.eff AS box, t.is_single AS is_single
+        FROM (
+            SELECT CAST(p.ProductCode AS NVARCHAR(50)) AS code,
+                   COALESCE(
+                       NULLIF(LTRIM(RTRIM(r.assigned_sublocation)), ''),
+                       NULLIF(LTRIM(RTRIM(p.SubLocation)), '')
+                   ) AS eff,
+                   CASE WHEN r.assigned_sublocation IS NOT NULL AND r.assignment_type = 'single_product_box' THEN 1 ELSE 0 END AS is_single
+            FROM sync.Products p
+            LEFT JOIN dbo.label_review r
+                ON r.tenant_id = p.tenant_id
+               AND r.store_id = p.store_id
+               AND r.product_code = CAST(p.ProductCode AS NVARCHAR(50))
+            WHERE p.tenant_id = ?
+              AND p.store_id = ?
+              AND ISNULL(p.isactive, 1) = 1
+        ) t
+        WHERE t.eff IS NOT NULL AND ({like_clause})
+        """,
+        (tenant_id, store_id, *letter_values),
+    )
+    skip = {str(c) for c in exclude_codes}
+    occ: dict = {}
+    full: set = set()
+    for row in rows:
+        if row.get("box") and row["code"] not in skip:
+            occ[row["box"]] = occ.get(row["box"], 0) + 1
+            if row.get("is_single"):
+                full.add(row["box"])
+    # A single-product box is closed: Continue must never top it up to 7.
+    for box in full:
+        occ[box] = max(occ[box], 7)
+    return occ
 
 
 def assign_locations(tenant_id, store_id, assignments, mode, assignment_type, user_id):

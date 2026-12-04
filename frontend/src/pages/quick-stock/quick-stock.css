@@ -337,20 +337,31 @@
 .qs-cell--purchase table { font-size: 0.68rem; }
 .qs-cell--purchase th, .qs-cell--purchase td { padding: 0 0.2rem; text-overflow: clip; }
 .qs-cell--purchase th:nth-child(1),
-.qs-cell--purchase td:nth-child(1) { width: 60px; }
+.qs-cell--purchase td:nth-child(1) { width: 52px; }
 .qs-cell--purchase th:nth-child(2),
-.qs-cell--purchase td:nth-child(2) { width: 30px; }
+.qs-cell--purchase td:nth-child(2) { width: 34px; }
 .qs-cell--purchase th:nth-child(3),
-.qs-cell--purchase td:nth-child(3) { width: 34px; }
+.qs-cell--purchase td:nth-child(3) { width: 32px; }
+.qs-cell--purchase th:nth-child(4),
+.qs-cell--purchase td:nth-child(4),
+.qs-cell--purchase th:nth-child(5),
+.qs-cell--purchase td:nth-child(5),
+.qs-cell--purchase th:nth-child(6),
+.qs-cell--purchase td:nth-child(6) { width: 38px; }
 .qs-cell--purchase th:last-child,
 .qs-cell--purchase td:last-child { padding-right: 0.3rem; }
+/* Supplier takes whatever width is left; ellipsis (full name in the tooltip). */
+.qs-cell--purchase .qs-pc--sup { text-align: left; min-width: 30px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--qs-text); opacity: 0.8; }
 /* Colour-coded money columns. Text = hue blended with the theme's own text
    colour, so it lightens on dark themes and darkens on light ones. */
 .qs-pc-free { color: color-mix(in srgb, #10b981 60%, var(--qs-text)); font-size: 0.62rem; margin-left: 1px; }
-.qs-cell--purchase .qs-pc--dis  { color: color-mix(in srgb, #ef4444 55%, var(--qs-text)); background: rgba(239, 68, 68, 0.10); }
-.qs-cell--purchase .qs-pc--cost { color: color-mix(in srgb, #10b981 55%, var(--qs-text)); background: rgba(16, 185, 129, 0.12); font-weight: 600; }
-.qs-cell--purchase .qs-pc--ptr  { color: color-mix(in srgb, #3b82f6 55%, var(--qs-text)); background: rgba(59, 130, 246, 0.12); font-weight: 600; }
-.qs-cell--purchase .qs-pc--mrp  { color: color-mix(in srgb, #f59e0b 55%, var(--qs-text)); background: rgba(245, 158, 11, 0.12); font-weight: 600; }
+.qs { --qs-pc-dis: #b91c1c; --qs-pc-cost: #047857; --qs-pc-ptr: #1d4ed8; --qs-pc-mrp: #b45309; --qs-pc-free: #047857; --qs-barval: var(--qs-text); --qs-barval-halo: rgba(255, 255, 255, 0.9); }
+:root[data-bs-theme="dark"] .qs { --qs-pc-dis: #fca5a5; --qs-pc-cost: #6ee7b7; --qs-pc-ptr: #93c5fd; --qs-pc-mrp: #fcd34d; --qs-pc-free: #6ee7b7; --qs-barval: #f8fafc; --qs-barval-halo: rgba(0, 0, 0, 0.75); }
+.qs-pc-free { color: var(--qs-pc-free); }
+.qs-cell--purchase .qs-pc--dis  { color: var(--qs-pc-dis);  background: rgba(239, 68, 68, 0.14); font-weight: 600; }
+.qs-cell--purchase .qs-pc--cost { color: var(--qs-pc-cost); background: rgba(16, 185, 129, 0.16); font-weight: 700; }
+.qs-cell--purchase .qs-pc--ptr  { color: var(--qs-pc-ptr);  background: rgba(59, 130, 246, 0.15); font-weight: 700; }
+.qs-cell--purchase .qs-pc--mrp  { color: var(--qs-pc-mrp);  background: rgba(245, 158, 11, 0.18); font-weight: 700; }
 .qs-cell--purchase th.qs-pc--dis,
 .qs-cell--purchase th.qs-pc--cost,
 .qs-cell--purchase th.qs-pc--ptr,
@@ -381,10 +392,10 @@
 .qs-trend2__barval {
   font-size: 9.5px;
   font-weight: 700;
-  fill: #fff;
-  /* dark outline keeps the white digits readable over bars and on light themes */
-  stroke: rgba(0, 0, 0, 0.8);
-  stroke-width: 2.6px;
+  fill: var(--qs-barval);
+  /* thin halo in the opposite tone keeps digits readable on bars in any theme */
+  stroke: var(--qs-barval-halo);
+  stroke-width: 2px;
   paint-order: stroke;
   stroke-linejoin: round;
 }

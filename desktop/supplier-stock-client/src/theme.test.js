@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeThemePreference, resolveTheme, THEME_PREFERENCES } from './theme.js';
 
-test('theme preferences are dark, light, and system', () => {
-  assert.deepEqual(THEME_PREFERENCES, ['dark', 'light', 'system']);
+test('theme preferences are dark, light, system, then the named palettes', () => {
+  assert.deepEqual(THEME_PREFERENCES.slice(0, 3), ['dark', 'light', 'system']);
+  assert.equal(THEME_PREFERENCES.length, 23);
+  assert.equal(resolveTheme('rose-light', true), 'light');
+  assert.equal(resolveTheme('crimson-night', false), 'dark');
 });
 
 test('a missing preference defaults to dark and a saved choice is kept', () => {

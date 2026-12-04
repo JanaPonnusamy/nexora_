@@ -15,7 +15,7 @@
 }
 .qs-sales__row {
   display: grid;
-  grid-template-columns: 90px 42px minmax(0, 1fr);
+  grid-template-columns: 64px 30px minmax(0, 1fr);
   width: 100%;
   min-width: 0;
   max-width: 100%;
@@ -61,6 +61,6 @@ button.qs-sales__row:hover { background: var(--qs-line-soft); }
   text-overflow: ellipsis;
   vertical-align: middle;
 }
-.qs-sales__date { width: 90px; }
-.qs-sales__qty { width: 42px; text-align: right; font-variant-numeric: tabular-nums; }
-.qs-sales__customer { width: auto; }
+.qs-sales__date { width: 64px; }
+.qs-sales__qty { width: 30px; text-align: right; font-variant-numeric: tabular-nums; }
+.qs-sales__customer { width: auto; padding-left: 0.5rem; }

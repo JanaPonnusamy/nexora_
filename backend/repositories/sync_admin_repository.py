@@ -119,6 +119,20 @@ class SyncAdminRepository:
                    OR e.started_at < DATEADD(MINUTE, -60, GETDATE()))
         """)
         running_reaped = cur.rowcount
+        # No-data-transfer watchdog (owner rule 2026-12-04): any execution whose
+        # last chunk activity (or start, if none) is older than 600s is failed so
+        # the scheduler's next tick re-dispatches the slot as a fresh retry.
+        cur.execute("""
+            UPDATE e
+            SET e.execution_status = 'FAILED', e.completed_at = GETDATE()
+            FROM dbo.sync_execution e
+            WHERE e.execution_status IN ('PENDING', 'RUNNING')
+              AND COALESCE((SELECT MAX(COALESCE(c.completed_at, c.started_at))
+                            FROM dbo.sync_chunk_execution c
+                            WHERE c.execution_id = e.execution_id),
+                           e.started_at) < DATEADD(SECOND, -600, GETDATE())
+        """)
+        running_reaped += cur.rowcount
         cur.execute("""
             UPDATE e
             SET e.execution_status = 'FAILED', e.completed_at = GETDATE()

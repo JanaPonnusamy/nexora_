@@ -134,6 +134,15 @@ async def dispatch(request: Request, call_next):
         _log.warning("gateway: %s %s -> %s failed: %s", request.method, path, node["label"], ex)
         return _json(502, f"HO '{node['label']}' is unreachable from the platform HO")
 
+    if claims is not None and upstream.status_code == 401:
+        # The peer rejected the platform's federation assertion (secret missing
+        # or different there). Passing the 401 through would make the client
+        # treat its OWN session as invalid and sign the user out.
+        upstream.close()
+        _log.warning("gateway: %s rejected the federation assertion for %s %s", node["label"], request.method, path)
+        return _json(424, f"HO '{node['label']}' rejected the platform's credentials. "
+                          "It needs the same NEXORA_HO_PEER_SECRET and an updated backend.")
+
     if claims is not None and request.method not in ("GET", "HEAD"):
         await run_in_threadpool(_audit, request, claims, node, upstream.status_code)
 

@@ -577,7 +577,7 @@ BEGIN
             ON psi.tenant_id  = bm.tenant_id
            AND psi.store_id   = bm.store_id
            AND psi.BillNumber = bm.BillNumber
-           AND psi.SeriesName = LEFT(bm.BNumber, 1)
+           AND ((LEFT(RTRIM(bm.BNumber), LEN(RTRIM(psi.SeriesName))) = RTRIM(psi.SeriesName) AND SUBSTRING(RTRIM(bm.BNumber), LEN(RTRIM(psi.SeriesName)) + 1, 1) NOT LIKE '[A-Za-z]') OR (RIGHT(LEFT(RTRIM(bm.BNumber), LEN(RTRIM(bm.BNumber)) - LEN(CAST(bm.BillNumber AS NVARCHAR(20)))), LEN(RTRIM(psi.SeriesName))) = RTRIM(psi.SeriesName) AND (LEN(LEFT(RTRIM(bm.BNumber), LEN(RTRIM(bm.BNumber)) - LEN(CAST(bm.BillNumber AS NVARCHAR(20))))) = LEN(RTRIM(psi.SeriesName)) OR SUBSTRING(LEFT(RTRIM(bm.BNumber), LEN(RTRIM(bm.BNumber)) - LEN(CAST(bm.BillNumber AS NVARCHAR(20)))), LEN(LEFT(RTRIM(bm.BNumber), LEN(RTRIM(bm.BNumber)) - LEN(CAST(bm.BillNumber AS NVARCHAR(20))))) - LEN(RTRIM(psi.SeriesName)), 1) NOT LIKE '[A-Za-z]')))
            AND CAST(psi.TransactionDate AS DATE) = bm.BillDate
     INNER JOIN sync.Products p
             ON p.tenant_id   = psi.tenant_id

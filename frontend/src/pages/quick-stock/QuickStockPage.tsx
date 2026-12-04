@@ -46,7 +46,7 @@ export default function QuickStockPage() {
   const [activeTargets, setActiveTargets] = useState<QuickStockColumnTarget[]>([])
   // Replaces the old "hide purchase" checkbox: the third band shows either
   // Sales or Purchase, never both at once, sharing one row of grid space.
-  const [detailMode, setDetailMode] = useState<'sales' | 'purchase'>('sales')
+  const [detailMode, setDetailMode] = useState<'sales' | 'purchase'>(superAdmin ? 'purchase' : 'sales')
   const [showLinks, setShowLinks] = useState(false)
   const [batchDrawer, setBatchDrawer] = useState<BatchDrawerState | null>(null)
   const debQuery = useDebouncedValue(query, 250)

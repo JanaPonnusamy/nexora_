@@ -137,6 +137,8 @@ def product_monthly_summary(tenant_id, store_id, from_month, to_month, source="N
                 SUM(OpeningStockValue) AS OpeningStock,
                 SUM(TransferInQuantity) AS TransferIn,
                 SUM(TransferOutQuantity) AS TransferOut,
+                SUM(TransferOutValue) AS TransferOutValue,
+                SUM(TransferInValue) AS TransferInValue,
                 SUM(AdjustmentValue) AS Adjustment,
                 SUM(StockValueAtCostPrice) AS ClosingStock,
                 SUM(CostOfSales) AS CostOfSales
@@ -157,6 +159,8 @@ def product_monthly_summary(tenant_id, store_id, from_month, to_month, source="N
             SUM(OpeningStockValue) AS OpeningStock,
             SUM(TransferInQuantity) AS TransferIn,
             SUM(TransferOutQuantity) AS TransferOut,
+            SUM(TransferOutValue) AS TransferOutValue,
+                SUM(TransferInValue) AS TransferInValue,
             SUM(AdjustmentValue) AS Adjustment,
             SUM(StockValueAtCostPrice) AS ClosingStock,
             SUM(CostOfSales) AS CostOfSales
@@ -171,34 +175,69 @@ def product_monthly_summary(tenant_id, store_id, from_month, to_month, source="N
     return _run(sql, (tenant_id, store_id, f"{from_month}-01", f"{to_month}-01"))
 
 
+def warehouse_bill_totals(tenant_id, store_id, from_month, to_month):
+    """Bill totals (tax included, TO bills too) per month from synced SaleInformation.
+
+    This is the "Total (a-b+c)" of the Wondersoft sales summary. Returns
+    {(year, month): amount}; months without synced bills are absent.
+    """
+    sql = """
+        SELECT YEAR(BillDate) AS Y, MONTH(BillDate) AS M, SUM(BillAmount) AS Amount
+        FROM sync.SaleInformation
+        WHERE tenant_id = ?
+          AND store_id = ?
+          AND Cancelleddate IS NULL
+          AND BillDate >= CAST(? AS DATETIME)
+          AND BillDate < DATEADD(MONTH, 1, CAST(? AS DATETIME))
+        GROUP BY YEAR(BillDate), MONTH(BillDate)
+    """
+    rows = _run(sql, (tenant_id, store_id, f"{from_month}-01", f"{to_month}-01"))
+    return {(int(r["Y"]), int(r["M"])): float(r["Amount"] or 0) for r in rows}
+
+
+# The NMW warehouse is a supplier of every store (same GST as NMC, plus a
+# non-GST "(NG)" account). What a store owes it is an internal payable.
+_NMW_PAYEE = (
+    "(s.GSTNumber = '33AAMFN9491J1ZM' "
+    "OR UPPER(LTRIM(RTRIM(s.suppliername))) IN ('NATHAN MEDICALS C', 'NATHAN MEDICALS C (NG)'))"
+)
+
+
 def supplier_monthly_summary(tenant_id, store_id, from_month, to_month, source="NEXORA"):
     source = _normalize_source(source)
     if source == "STORE_DB":
-        sql = """
+        sql = f"""
             SELECT
-                MonthOfStatistics,
-                SUM(ClosingBalance) AS PendingAmount,
-                SUM(NoOfPendingInvoices) AS PendingInvoices
-            FROM Suppliertrans
-            WHERE MonthOfStatistics BETWEEN CAST(? AS DATETIME)
+                t.MonthOfStatistics,
+                SUM(t.ClosingBalance) AS PendingAmount,
+                SUM(t.NoOfPendingInvoices) AS PendingInvoices,
+                SUM(CASE WHEN s.suppliercode IS NOT NULL AND {_NMW_PAYEE} THEN t.ClosingBalance ELSE 0 END) AS PendingNMW,
+                SUM(CASE WHEN s.suppliercode IS NOT NULL AND {_NMW_PAYEE} THEN t.NoOfPendingInvoices ELSE 0 END) AS PendingNMWInvoices
+            FROM Suppliertrans t
+            LEFT JOIN Suppliers s ON s.suppliercode = t.Suppliercode
+            WHERE t.MonthOfStatistics BETWEEN CAST(? AS DATETIME)
                 AND EOMONTH(CAST(? AS DATETIME))
-            GROUP BY MonthOfStatistics
-            ORDER BY MonthOfStatistics
+            GROUP BY t.MonthOfStatistics
+            ORDER BY t.MonthOfStatistics
         """
         return _run_store_db(store_id, sql, (f"{from_month}-01", f"{to_month}-01"))
 
-    sql = """
+    sql = f"""
         SELECT
-            MonthOfStatistics,
-            SUM(ClosingBalance) AS PendingAmount,
-            SUM(NoOfPendingInvoices) AS PendingInvoices
-        FROM sync.SupplierTrans
-        WHERE tenant_id = ?
-          AND store_id = ?
-          AND MonthOfStatistics BETWEEN CAST(? AS DATETIME)
+            t.MonthOfStatistics,
+            SUM(t.ClosingBalance) AS PendingAmount,
+            SUM(t.NoOfPendingInvoices) AS PendingInvoices,
+            SUM(CASE WHEN s.suppliercode IS NOT NULL AND {_NMW_PAYEE} THEN t.ClosingBalance ELSE 0 END) AS PendingNMW,
+            SUM(CASE WHEN s.suppliercode IS NOT NULL AND {_NMW_PAYEE} THEN t.NoOfPendingInvoices ELSE 0 END) AS PendingNMWInvoices
+        FROM sync.SupplierTrans t
+        LEFT JOIN sync.Suppliers s
+               ON s.tenant_id = t.tenant_id AND s.store_id = t.store_id AND s.suppliercode = t.Suppliercode
+        WHERE t.tenant_id = ?
+          AND t.store_id = ?
+          AND t.MonthOfStatistics BETWEEN CAST(? AS DATETIME)
               AND EOMONTH(CAST(? AS DATETIME))
-        GROUP BY MonthOfStatistics
-        ORDER BY MonthOfStatistics
+        GROUP BY t.MonthOfStatistics
+        ORDER BY t.MonthOfStatistics
     """
     return _run(sql, (tenant_id, store_id, f"{from_month}-01", f"{to_month}-01"))
 

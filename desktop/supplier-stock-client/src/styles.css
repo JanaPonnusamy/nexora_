@@ -401,6 +401,92 @@ button:disabled {
   min-width: 160px;
 }
 
+.theme-picker {
+  position: relative;
+}
+
+.theme-picker__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  min-width: 150px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--nx-rule-strong);
+  background: var(--nx-surface);
+  color: var(--nx-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.theme-picker__caret {
+  margin-left: auto;
+  color: var(--nx-text-muted);
+}
+
+.theme-picker__dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--nx-rule-strong);
+}
+
+.theme-picker__menu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--nx-rule-strong);
+  background: var(--nx-surface-raised);
+  color: var(--nx-text);
+  box-shadow: var(--nx-shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.35));
+}
+
+.theme-picker__group {
+  padding: 8px 8px 4px;
+  color: var(--nx-text-muted);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.theme-picker__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nx-text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.theme-picker__item:hover,
+.theme-picker__item.is-active {
+  background: var(--nx-surface-hover);
+}
+
+.theme-picker__item.is-active {
+  box-shadow: inset 3px 0 0 var(--nx-accent);
+  font-weight: 700;
+}
+
 .menubar-nav button,
 .ghost-button {
   min-height: 32px;
@@ -11795,7 +11881,7 @@ button.pw-site-chip:disabled { cursor: default; }
 .ogr-foot { font-size: 0.78rem; }
 
 /* Premium pass: status colours (extra = blue, low = yellow, not received = red). */
-.ogr-screen { --ogr-extra: #4c9bff; --ogr-low: #f5b83d; --ogr-none: #ff5a62; --ogr-same: #3ecf8e; }
+.ogr-screen { --ogr-extra: #4c9bff; --ogr-low: #f5b83d; --ogr-none: #ff5a62; --ogr-same: #3ecf8e; --pw-active: var(--nx-accent); --pw-abn: #b91c1c; }
 .ogr-toolbar { padding: 8px 10px; border: 1px solid var(--nx-rule); border-radius: 12px; background: linear-gradient(180deg, var(--nx-surface), var(--nx-surface-sunk)); box-shadow: 0 1px 0 rgba(255,255,255,0.04) inset, 0 6px 18px rgba(0,0,0,0.18); }
 .ogr-toolbar .pw-seg { border-radius: 10px; }
 .ogr-toolbar .pw-seg button { border-radius: 8px; transition: background .15s, color .15s, box-shadow .15s; }
@@ -12333,3 +12419,22 @@ button.pw-site-chip:disabled { cursor: default; }
   .pw-whyd-formula { display: none; }
 }
 .ogr-st--review.active { box-shadow: inset 0 0 0 1px var(--nx-accent), 0 0 14px rgba(56,132,255,0.25); font-weight: 700; }
+
+/* Pending Supply Review: compact rows, always-visible active tabs, kept = green. */
+.ogr-table tbody td { padding: 3px 10px; line-height: 1.25; }
+.ogr-table tbody td.ogr-check input[type="checkbox"] { width: 16px; height: 16px; }
+.ogr-toolbar .pw-seg button.active { background: var(--nx-accent); color: var(--nx-accent-on, #fff); }
+.ogr-toolbar .pw-seg button.active .pw-seg-count { background: rgba(0, 0, 0, 0.32); color: #fff; }
+.ogr-table tbody tr.ogr-row--kept { background: rgba(16, 185, 129, 0.16); box-shadow: inset 3px 0 0 #10b981; }
+.ogr-table tbody tr.ogr-row--kept td { background: transparent; }
+
+/* Pending Supply Review: inline Pending qty editor + calmer, professional chrome. */
+.ogr-qcol { width: 92px; text-align: right; }
+.ogr-qty { width: 74px; height: 24px; padding: 0 8px; text-align: right; font: inherit; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--nx-text); background: var(--nx-surface); border: 1px solid var(--nx-rule); border-radius: 6px; transition: border-color .12s, box-shadow .12s; }
+.ogr-qty:hover { border-color: var(--nx-text-soft); }
+.ogr-qty:focus { outline: none; border-color: var(--nx-accent); box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.25); }
+.ogr-table tbody tr.is-sel td { background: rgba(20, 184, 166, 0.10); }
+.ogr-table thead th { position: sticky; top: 0; z-index: 2; background: var(--nx-surface-sunk); font-weight: 700; color: var(--nx-text-soft); }
+.ogr-table tbody tr { transition: background .12s; }
+.ogr-table tbody tr:hover td { background: rgba(128, 140, 170, 0.08); }
+.ogr-table tbody tr.ogr-row--kept:hover td, .ogr-table tbody tr.ogr-row--kept.is-sel td { background: transparent; }

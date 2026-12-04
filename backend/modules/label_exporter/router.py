@@ -22,6 +22,7 @@ from modules.label_exporter.schemas import (
     BoxSearchResult,
     LabelAssignRequest,
     LabelAssignResult,
+    LabelBulkPerBoxRequest,
     LabelBulkReviewRequest,
     LabelBulkUnitRequest,
     LabelClearRequest,
@@ -121,6 +122,18 @@ def bulk_set_include_label(
     service.bulk_set_include_label(
         tenant_id, store_id, body.product_codes, body.include_label, current_user.get("sub")
     )
+    return {"ok": True, "count": len(body.product_codes)}
+
+
+@router.put("/products/bulk-per-box")
+def bulk_set_per_box(
+    tenant_id: str,
+    store_id: str,
+    body: LabelBulkPerBoxRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    assert_label_exporter_store_access(current_user, tenant_id, store_id)
+    service.bulk_set_per_box(tenant_id, store_id, body.product_codes, body.per_box, current_user.get("sub"))
     return {"ok": True, "count": len(body.product_codes)}
 
 
@@ -304,15 +317,17 @@ def export_label_queue_pdf(
     tenant_id: str,
     store_id: str,
     letter: str = "",
+    box_type: str = "all",
     current_user: dict = Depends(get_current_user),
 ):
     """Box-wise A3 label sheet. An optional `letter` restricts it to one or
     more shelf letters (e.g. ?letter=C -> only the C###/SYPC### boxes;
     ?letter=A,C -> the A and C boxes); omit it for the whole queue."""
     assert_label_exporter_store_access(current_user, tenant_id, store_id)
-    pdf_bytes = service.build_label_queue_pdf(tenant_id, store_id, letter)
+    pdf_bytes = service.build_label_queue_pdf(tenant_id, store_id, letter, box_type)
     letters = "".join(pdf_export.parse_letters(letter))
-    filename = f"label-queue-{letters}.pdf" if letters else "label-queue.pdf"
+    suffix = {"single": "-single", "box": "-box"}.get((box_type or "").lower(), "")
+    filename = f"label-queue-{letters}{suffix}.pdf" if letters else f"label-queue{suffix}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

@@ -773,7 +773,14 @@ export default function OrderGapReviewPage() {
                 <tr>
                   <td colSpan={cols} className="poe-muted ogr-empty">
                     {loading
-                      ? 'Loading…'
+                      ? (
+                        <div className="ogr-loader" role="status">
+                          <span className="ogr-loader__bars" aria-hidden="true">
+                            <i /><i /><i /><i /><i />
+                          </span>
+                          <span>Loading…</span>
+                        </div>
+                      )
                       : view === 'pending'
                         ? 'The pending list is empty. Tick products under “Ordered, not received” and Mark pending.'
                         : !data?.order_id

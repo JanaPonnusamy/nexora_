@@ -6,6 +6,7 @@ Follows the module conventions in modules/agent_ops/repository.py: one idempoten
 ``dbo.stock_client_events`` audit row (who/what/when/result).
 """
 from datetime import datetime
+import json
 from pathlib import Path
 from threading import Lock
 from uuid import uuid4
@@ -702,12 +703,64 @@ def list_installations():
             FROM dbo.stores st
             LEFT JOIN dbo.stock_client_installations i ON i.store_id = st.store_id
             WHERE st.is_active = 1
+               OR st.store_id IN (SELECT store_id FROM dbo.device_store_assignments WHERE is_active = 1)
             ORDER BY st.store_code
             """
         )
-        return _rows_to_dicts(cur)
+        rows = _rows_to_dicts(cur)
+        _overlay_device_controller(cur, rows)
+        return rows
     finally:
         conn.close()
+
+
+def _overlay_device_controller(cur, rows):
+    """Device Controller replaced the watchdog heartbeat, so a store whose client
+    is managed by it never wrote stock_client_installations. Fill the row from
+    the freshest controller device assigned to the store (never overrides a
+    newer watchdog heartbeat). Best-effort: a missing dc_* table leaves rows as-is."""
+    try:
+        cur.execute(
+            """
+            SELECT CAST(a.store_id AS VARCHAR(36)) AS store_id, d.apps_json,
+                   d.controller_version, d.local_ip, d.observed_ip, d.os_version,
+                   d.last_heartbeat_at, CAST(d.device_id AS VARCHAR(36)) AS device_id
+            FROM dbo.device_store_assignments a
+            JOIN dbo.dc_devices d ON d.device_id = a.device_id
+            WHERE a.is_active = 1
+            """
+        )
+        devices = _rows_to_dicts(cur)
+    except Exception:
+        return
+    best = {}
+    for d in devices:
+        key = (d["store_id"] or "").lower()
+        if d["last_heartbeat_at"] and (key not in best or d["last_heartbeat_at"] > best[key]["last_heartbeat_at"]):
+            best[key] = d
+    for row in rows:
+        d = best.get((row["store_id"] or "").lower())
+        if not d:
+            continue
+        beat = row.get("last_heartbeat_at")
+        if beat and beat >= d["last_heartbeat_at"]:
+            continue
+        try:
+            apps = json.loads(d["apps_json"] or "[]")
+        except ValueError:
+            continue
+        app = next((a for a in apps if a.get("app_key") == "stock_client" and a.get("installed")), None)
+        if not app:
+            continue
+        row.update(
+            installation_id=row.get("installation_id") or d["device_id"],
+            client_version=app.get("version"),
+            watchdog_version=d["controller_version"],
+            client_status=str(app.get("status") or "").upper() or None,
+            watchdog_status="RUNNING",
+            local_ip=d["local_ip"], observed_ip=d["observed_ip"], os_version=d["os_version"],
+            last_heartbeat_at=d["last_heartbeat_at"], installation_status="ACTIVE",
+        )
 
 
 def get_installation(installation_id):

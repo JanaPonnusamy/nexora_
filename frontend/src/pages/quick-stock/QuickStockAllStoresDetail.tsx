@@ -627,6 +627,7 @@ function StoreCoreCellsWithColumn(props: {
                   <th className="qs-num qs-pc--cost">Cost</th>
                   <th className="qs-num qs-pc--ptr">PTR</th>
                   <th className="qs-num qs-pc--mrp">MRP</th>
+                  <th className="qs-pc--sup">Supplier</th>
                 </tr>
               </thead>
               <tbody>
@@ -644,6 +645,7 @@ function StoreCoreCellsWithColumn(props: {
                     <td className="qs-num qs-pc--cost" title={money(p.cost)}>{money(p.cost)}</td>
                     <td className="qs-num qs-pc--ptr" title={money(p.ptr)}>{money(p.ptr)}</td>
                     <td className="qs-num qs-pc--mrp" title={money(p.mrp)}>{money(p.mrp)}</td>
+                    <td className="qs-pc--sup" title={p.supplier?.trim() || undefined}>{p.supplier?.trim() || '—'}</td>
                   </tr>
                 ))}
               </tbody>
