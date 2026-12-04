@@ -548,3 +548,9 @@
   transition: width 0.6s ease;
 }
 .oes--failed .oes-pulse-fill { background: var(--bs-danger, #ef4444); box-shadow: none; }
+
+.oes-pulse-fill--sweep { width: 30%; animation: oes-sweep 1.6s ease-in-out infinite; }
+@keyframes oes-sweep { 0% { left: -30%; } 100% { left: 100%; } }
+.oes-pulse-read { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 6px; }
+.oes-pulse-read strong { font-size: 0.85rem; color: var(--bs-primary, #14b8a6); }
+.oes-pulse-read span { font-size: 0.74rem; }

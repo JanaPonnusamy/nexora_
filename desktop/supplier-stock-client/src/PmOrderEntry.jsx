@@ -29,6 +29,7 @@ export default function PmOrderEntry({ session }) {
   const [warning, setWarning] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [fetching, setFetching] = useState(false);
   // 'sync' while the background sync runs, then 'order' once it is submitted.
   const [phase, setPhase] = useState('');
   const [queue, setQueue] = useState(null);
@@ -114,6 +115,28 @@ export default function PmOrderEntry({ session }) {
     } catch { /* the order still goes through on the last synced data */ }
   }, [session]);
 
+  // Fetch Data: the same quiet sync, then re-read the last GRN, the last-sync
+  // label and the current order. Runs on open / store change and on the button.
+  const fetchData = useCallback(async () => {
+    if (!store) return;
+    const fetchStore = store;
+    setFetching(true);
+    setPhase('sync');
+    setError('');
+    try {
+      await syncQuietly(fetchStore);
+      if (fetchStore !== storeRef.current) return;
+      await Promise.all([loadLastGrn(), loadStores(), refresh()]);
+    } finally {
+      if (fetchStore === storeRef.current) { setFetching(false); setPhase(''); }
+    }
+  }, [store, syncQuietly, loadLastGrn, loadStores, refresh]);
+
+  useEffect(() => {
+    if (store) fetchData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store]);
+
   const submit = async (confirmed = false) => {
     if (!store) return;
     setBusy(true);
@@ -144,9 +167,10 @@ export default function PmOrderEntry({ session }) {
   };
 
   const order = state?.latest_order;
-  const canSubmit = store && lastGrn && !state?.blocked && !running && !busy;
+  const canSubmit = store && lastGrn && !state?.blocked && !running && !busy && !fetching;
   const submitHint = state?.blocked ? 'The current order must be finalized in Procurement first.' : undefined;
   const submitted = running || busy;
+  const working = submitted || fetching;
   // The monitor beats steadily while the work keeps moving (a poll or job step
   // changing) and drops to the slow amber rhythm when it stalls.
   const moveKey = `${beat}:${phase}:${queue?.status || ''}:${state?.job?.step ?? ''}:${state?.job?.status || ''}`;
@@ -162,12 +186,15 @@ export default function PmOrderEntry({ session }) {
         </div>
         <div className="poe-tools">
           {stores.length > 1 && (
-            <select aria-label="Store" value={store} disabled={submitted}
+            <select aria-label="Store" value={store} disabled={working}
               onChange={(e) => setStore(e.target.value)}>
               {stores.map((s) => <option key={s} value={s}>{storeLabels[s] || s}</option>)}
             </select>
           )}
           <span className="poe-muted poe-last-sync">Last sync: {fmtStamp(lastSync[store])}</span>
+          <button type="button" className="primary-button" disabled={working || !store} onClick={fetchData}>
+            {fetching ? 'Fetching…' : 'Fetch Data'}
+          </button>
         </div>
       </header>
 
@@ -204,10 +231,10 @@ export default function PmOrderEntry({ session }) {
         </section>
       </div>
 
-      {submitted && (
+      {working && (
         <section className="poe-card poe-monitor-card" aria-live="polite">
           <PulseMonitor pct={jobPct} moveKey={moveKey}
-            label={phase === 'sync' ? 'Syncing…' : 'Processing order…'}
+            label={fetching ? 'Fetching latest data…' : phase === 'sync' ? 'Syncing…' : 'Processing order…'}
             sub={`${storeLabels[store] || store} · you can leave this screen open`} />
         </section>
       )}
