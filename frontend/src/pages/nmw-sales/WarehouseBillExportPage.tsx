@@ -128,6 +128,10 @@ export default function WarehouseBillExportPage() {
   const [syncing, setSyncing] = useState<Record<string, boolean>>({})
 
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  // Bulk "Received OK": bills the store has been told about but not yet answered.
+  const [recvSel, setRecvSel] = useState<Set<string>>(new Set())
+  const [recvConfirm, setRecvConfirm] = useState(false)
+  const [recvTyped, setRecvTyped] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
   const [items, setItems] = useState<Record<string, NmwSalesBillItem[]>>({})
   const [summaries, setSummaries] = useState<Record<string, NmwSalesBillSummary | null>>({})
@@ -160,6 +164,9 @@ export default function WarehouseBillExportPage() {
     setPurchaseStatusError(null)
     setNotice(null)
     setSelected(new Set())
+    setRecvSel(new Set())
+    setRecvConfirm(false)
+    setRecvTyped('')
     setExpanded(null)
     try {
       const result = await nmwSalesReportService.listBills(tenantId, {
@@ -233,6 +240,60 @@ export default function WarehouseBillExportPage() {
       setSelected(new Set())
     } else {
       setSelected(new Set(pendingBills.map(billKey)))
+    }
+  }
+
+  const awaitingBills = useMemo(
+    () => bills.filter((b) => b.status === 'approved' && !b.is_cancelled && b.notice_id && !b.store_reply && b.bill_no && b.bill_date),
+    [bills],
+  )
+  const recvBills = useMemo(() => awaitingBills.filter((b) => recvSel.has(billKey(b))), [awaitingBills, recvSel])
+  const recvTotal = recvBills.reduce((sum, b) => sum + (Number(b.bill_amount) || 0), 0)
+  const allAwaitingSelected = awaitingBills.length > 0 && recvBills.length === awaitingBills.length
+
+  function toggleRecv(bill: NmwSalesBill) {
+    const key = billKey(bill)
+    setRecvConfirm(false)
+    setRecvTyped('')
+    setRecvSel((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  function toggleRecvAll() {
+    setRecvConfirm(false)
+    setRecvTyped('')
+    setRecvSel(allAwaitingSelected ? new Set() : new Set(awaitingBills.map(billKey)))
+  }
+
+  // One reply per dispatch notice; the typed total must match so a wrong
+  // selection cannot be confirmed by habit.
+  async function receiveSelected() {
+    if (recvBills.length === 0 || Number(recvTyped) !== Number(recvTotal.toFixed(2))) return
+    setLoading(true)
+    setError(null)
+    try {
+      const byNotice = new Map<number, NmwSalesBill[]>()
+      for (const b of recvBills) byNotice.set(b.notice_id as number, [...(byNotice.get(b.notice_id as number) ?? []), b])
+      for (const [noticeId, group] of byNotice) {
+        await nmwSalesReportService.storeReply(
+          tenantId,
+          noticeId,
+          group.map((b) => ({ bill_date: b.bill_date as string, bill_no: b.bill_no as string, kind: 'ok' as const, note: '' })),
+        )
+      }
+      const count = recvBills.length
+      const total = recvTotal
+      await load()
+      setNotice(`${count} bill(s) received OK, total ${money(total)}.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk receive failed')
+      await load()
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -419,6 +480,17 @@ export default function WarehouseBillExportPage() {
           {loading ? 'Loading…' : 'Load'}
         </button>
 
+        {awaitingBills.length > 0 && (
+          <button
+            className="btn btn-outline-success btn-sm"
+            disabled={loading || recvBills.length === 0}
+            title="Tick bills in the Received column, then confirm their bill numbers and amounts"
+            onClick={() => { setRecvConfirm(true); setRecvTyped('') }}
+          >
+            <i className="bi bi-check2-all me-1" />
+            Received OK ({recvBills.length})
+          </button>
+        )}
         {canCheck && (
           <button
             className="btn btn-success btn-sm"
@@ -469,6 +541,43 @@ export default function WarehouseBillExportPage() {
       ) : bills.length === 0 ? (
         <EmptyState icon="bi-inbox" title="No bills to show" description="Adjust the filters above and press Load." />
       ) : (
+        <>
+        {recvConfirm && recvBills.length > 0 && (
+          <div className="border rounded p-2 mb-2">
+            <strong className="small">Confirm stock received — check every bill number and amount</strong>
+            <table className="rpt-table mt-2">
+              <thead><tr><th className="rpt-left">Bill No</th><th className="rpt-left">Store</th><th className="rpt-right">Amount</th></tr></thead>
+              <tbody>
+                {recvBills.map((b) => (
+                  <tr key={billKey(b)}>
+                    <td className="rpt-left">{b.bill_no}</td>
+                    <td className="rpt-left">{b.dest_store_code} — {b.dest_store_name}</td>
+                    <td className="rpt-right">{money(b.bill_amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr><th className="rpt-left" colSpan={2}>Total ({recvBills.length} bills)</th><th className="rpt-right">{money(recvTotal)}</th></tr></tfoot>
+            </table>
+            <div className="d-flex align-items-center gap-2 mt-2">
+              <input
+                className="form-control form-control-sm"
+                style={{ width: '12rem' }}
+                inputMode="decimal"
+                placeholder="Type the total to confirm"
+                value={recvTyped}
+                onChange={(e) => setRecvTyped(e.target.value)}
+              />
+              <button
+                className="btn btn-success btn-sm"
+                disabled={loading || Number(recvTyped) !== Number(recvTotal.toFixed(2)) || recvTyped.trim() === ''}
+                onClick={() => void receiveSelected()}
+              >
+                ✓ Received OK — no mistake
+              </button>
+              <button className="btn btn-outline-secondary btn-sm" onClick={() => setRecvConfirm(false)}>Cancel</button>
+            </div>
+          </div>
+        )}
         <div className="rpt-tablewrap">
           <table className="rpt-table">
             <thead>
@@ -491,7 +600,18 @@ export default function WarehouseBillExportPage() {
                 <th className="rpt-right">Amount</th>
                 <th className="rpt-left" title="NMW bill date">Billed</th>
                 <th className="rpt-left" title="Godown checked and dispatched">Dispatched</th>
-                <th className="rpt-left" title="Store's reply to the dispatch notice">Received</th>
+                <th className="rpt-left" title="Store's reply to the dispatch notice">
+                  {awaitingBills.length > 0 && (
+                    <input
+                      type="checkbox"
+                      className="form-check-input me-1"
+                      checked={allAwaitingSelected}
+                      onChange={toggleRecvAll}
+                      aria-label="Select all bills awaiting store reply"
+                    />
+                  )}
+                  Received
+                </th>
                 <th className="rpt-left">Purchase Entry</th>
                 <th className="rpt-left" />
               </tr>
@@ -533,7 +653,18 @@ export default function WarehouseBillExportPage() {
                       <td className="rpt-right">{money(bill.bill_amount)}</td>
                       <td className="rpt-left">{bill.bill_date}</td>
                       <td className="rpt-left"><DispatchCell bill={bill} /></td>
-                      <td className="rpt-left"><ReceivedCell bill={bill} /></td>
+                      <td className="rpt-left">
+                        {awaitingBills.includes(bill) && (
+                          <input
+                            type="checkbox"
+                            className="form-check-input me-1"
+                            checked={recvSel.has(key)}
+                            onChange={() => toggleRecv(bill)}
+                            aria-label={`Mark bill ${bill.bill_no} received`}
+                          />
+                        )}
+                        <ReceivedCell bill={bill} />
+                      </td>
                       <td className="rpt-left">
                         {purchaseBadge(bill.purchase_status)}
                         {bill.purchase_status === 'completed' && bill.purchase_entry_no && (
@@ -579,6 +710,7 @@ export default function WarehouseBillExportPage() {
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   )
