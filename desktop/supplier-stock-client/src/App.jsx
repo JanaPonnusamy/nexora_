@@ -843,6 +843,8 @@ function AppShell() {
 
   return (
     <div className={`app-shell${showErpSidebar ? ' app-shell-with-sidebar' : ''}`} data-resolved-theme={resolvedTheme}>
+      <div className="nx-backdrop" aria-hidden="true" />
+      <div className="nx-watermark" aria-hidden="true" />
       <header className="menubar">
         <div className="brand-block" title={`NexTech Supplier Stock v${__APP_VERSION__}`}>
           <img src={nexoraMediqMark} alt="NexTech Supplier Stock" className="brand-logo" />

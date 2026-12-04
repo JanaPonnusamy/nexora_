@@ -1,0 +1,61 @@
+/* NexTech MediQ look for the Stock Client: the matte 3D window backdrop and the
+   pharmacy watermark, tinted with the active theme. Same artwork as
+   desktop/nextech-mediq (themes/appearance.css). Electron 22 has no color-mix(),
+   so the tints use the --nx-*-rgb triplets set by theme.js. */
+:root {
+  --nx-accent-rgb: 20, 184, 166;
+  --nx-surface-rgb: 30, 41, 59;
+  --nx-bd-image: url('./assets/ai/backdrops/backdrop-matte-dark.webp');
+}
+:root[data-theme='light'] {
+  --nx-accent-rgb: 15, 118, 110;
+  --nx-surface-rgb: 255, 255, 255;
+  --nx-bd-image: url('./assets/ai/backdrops/backdrop-matte-light.webp');
+}
+
+.app-shell { position: relative; isolation: isolate; }
+.nx-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  background-color: var(--nx-canvas);
+}
+.nx-backdrop::before,
+.nx-backdrop::after { content: ''; position: absolute; inset: 0; }
+.nx-backdrop::before {
+  background: var(--nx-bd-image) center / cover no-repeat;
+  opacity: 1;
+  mix-blend-mode: soft-light;
+}
+.nx-backdrop::after {
+  background:
+    radial-gradient(70% 85% at 92% 6%, rgba(var(--nx-accent-rgb), 0.24), transparent 62%),
+    radial-gradient(60% 75% at 4% 100%, rgba(var(--nx-accent-rgb), 0.14), transparent 62%);
+  mix-blend-mode: overlay;
+  opacity: 0.55;
+}
+:root[data-theme='light'] .nx-backdrop::before { mix-blend-mode: multiply; }
+:root[data-theme='light'] .nx-backdrop::after { opacity: 0.3; mix-blend-mode: multiply; }
+:root[data-backdrop='none'] .nx-backdrop { display: none; }
+
+.nx-watermark {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  background: linear-gradient(135deg, rgb(var(--nx-accent-rgb)) 0%, rgba(var(--nx-accent-rgb), 0.6) 50%, rgb(var(--nx-accent-rgb)) 100%);
+  -webkit-mask-image: url('./assets/ai/watermarks/watermark-pharmacy.webp');
+  -webkit-mask-size: 440px;
+  -webkit-mask-repeat: repeat;
+  -webkit-mask-position: center;
+  opacity: 0.06;
+}
+:root[data-watermark='none'] .nx-watermark { display: none; }
+
+/* The shell shows the backdrop through its chrome; grids keep a near-solid ground. */
+body { background: transparent; }
+:root:not([data-backdrop='none']) .app-shell { background: transparent; }
+:root:not([data-backdrop='none']) :is(.erp-sidebar) { background-color: rgba(var(--nx-surface-rgb), 0.82); }
+:root:not([data-backdrop='none']) :is(.table-wrap, .ow-panel, .pw-detail) { background-color: rgba(var(--nx-surface-rgb), 0.92); }

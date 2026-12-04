@@ -61,6 +61,8 @@ export function paletteVars(p) {
     '--nx-text-soft': mix(p.text, p.bg, 0.25),
     '--nx-text-muted': mix(p.text, p.bg, 0.45),
     '--nx-accent': p.accent,
+    '--nx-accent-rgb': rgb(p.accent).join(', '),
+    '--nx-surface-rgb': rgb(p.surface).join(', '),
     '--nx-accent-hover': accentHover,
     '--nx-accent-on': dark ? p.bg : '#FFFFFF',
     '--nx-accent-sunk': mix(p.accent, p.surface, dark ? 0.78 : 0.86),
@@ -97,6 +99,8 @@ export function applyTheme(preference) {
   root.dataset.theme = theme;
   root.dataset.themePreference = normalizeThemePreference(preference);
   root.style.colorScheme = theme;
+  root.dataset.backdrop = 'matte';
+  root.dataset.watermark = 'pharmacy';
   const palette = PALETTE_BY_ID[normalizeThemePreference(preference)];
   for (const key of PALETTE_KEYS) root.style.removeProperty(key);
   if (palette) {
