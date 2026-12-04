@@ -1,4 +1,4 @@
-﻿import { loadSettings } from '../state/session.js';
+import { loadSettings } from '../state/session.js';
 
 function joinUrl(baseUrl, path) {
   const base = String(baseUrl || '').replace(/\/+$/, '');
@@ -839,6 +839,9 @@ export const api = {
   // Store PM: bills: [{ bill_date, bill_no, kind: 'ok'|'shortage', note }]
   nmwStoreReply(tenantId, noticeId, bills, session) {
     return request('/api/nmw-sales-report/bills/reply', { method: 'POST', session, body: JSON.stringify({ tenant_id: tenantId, notice_id: noticeId, bills }) });
+  },
+  nmwRemind(tenantId, noticeIds, session) {
+    return request('/api/nmw-sales-report/bills/remind', { method: 'POST', session, body: JSON.stringify({ tenant_id: tenantId, notice_ids: noticeIds }) });
   },
   nmwNoticesPending(tenantId, session) {
     return request(`/api/nmw-sales-report/notices/pending${toQuery({ tenant_id: tenantId })}`, { session });

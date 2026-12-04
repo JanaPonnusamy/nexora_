@@ -274,12 +274,13 @@ ipcMain.handle('window:refocus', (event) => {
   win.webContents.focus();
 });
 
-ipcMain.handle('theme:setPreference', (event, { preference, resolvedTheme }) => {
-  const nextPreference = ['light', 'dark', 'system'].includes(preference) ? preference : 'dark';
+ipcMain.handle('theme:setPreference', (event, { preference, resolvedTheme, background }) => {
+  // Named palettes are a light or dark mode with their own colours.
+  const nextPreference = ['light', 'dark', 'system'].includes(preference) ? preference : (resolvedTheme === 'light' ? 'light' : 'dark');
   nativeTheme.themeSource = nextPreference;
 
   const win = BrowserWindow.fromWebContents(event.sender);
-  if (win) win.setBackgroundColor(resolvedTheme === 'dark' ? '#0B1220' : '#F4F7FB');
+  if (win) win.setBackgroundColor(/^#[0-9a-f]{6}$/i.test(background || '') ? background : (resolvedTheme === 'dark' ? '#0B1220' : '#F4F7FB'));
 });
 
 async function createWindow() {

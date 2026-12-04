@@ -106,11 +106,15 @@ function gapRows(data) {
 function AddToPendingControl({ row, storeName, orderId, session, onAdded, flagged }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
+  const defaultQty = row.remaining ?? row.qty;
+  const [qty, setQty] = useState(String(defaultQty ?? ''));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { setOpen(false); setNote(''); setError(''); }, [row.key]);
+  useEffect(() => { setOpen(false); setNote(''); setError(''); setQty(String(defaultQty ?? '')); }, [row.key, defaultQty]);
 
   const submit = async () => {
+    const pendingQty = Number(qty);
+    if (!(pendingQty > 0)) { setError('Enter the pending quantity.'); return; }
     setBusy(true);
     setError('');
     try {
@@ -118,7 +122,7 @@ function AddToPendingControl({ row, storeName, orderId, session, onAdded, flagge
         product_code: row.code,
         product_name: row.name,
         order_id: orderId,
-        qty: row.remaining ?? row.qty,
+        qty: pendingQty,
         note: note.trim() || undefined,
       }, session);
       onAdded([added]);
@@ -137,6 +141,9 @@ function AddToPendingControl({ row, storeName, orderId, session, onAdded, flagge
   }
   return (
     <span className="ogr-add-row">
+      <input className="ogr-order-input" type="number" min="0" step="any" aria-label="Pending qty" title="Pending qty"
+             value={qty} onChange={(e) => setQty(e.target.value)} disabled={busy}
+             onKeyDown={(e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') setOpen(false); }} />
       <input className="ogr-add-note" placeholder="Note (optional)" value={note} autoFocus
              onChange={(e) => setNote(e.target.value)} disabled={busy}
              onKeyDown={(e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') setOpen(false); }} />
@@ -368,6 +375,15 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
   });
   const toggleAll = () => setChecked(allChecked ? new Set() : new Set(checkableRows.map((r) => r.key)));
 
+  // Editable "Pending qty" (default: ordered - received). Enter / arrows keep
+  // the row with this qty and focus the same column on the next row.
+  const [edits, setEdits] = useState(() => ({}));
+  useEffect(() => { setEdits({}); }, [store, data?.order_id]);
+  const qtyFor = (r) => {
+    const v = Number(edits[r.key]);
+    return edits[r.key] !== undefined && v > 0 ? v : (r.remaining ?? r.qty);
+  };
+
   const markPending = async () => {
     if (!checkedRows.length) return;
     setBusy(true);
@@ -376,7 +392,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
     try {
       const res = await api.legacyAddPendingItems(store, {
         order_id: data?.order_id,
-        items: checkedRows.map((r) => ({ product_code: r.code, product_name: r.name, qty: r.remaining ?? r.qty })),
+        items: checkedRows.map((r) => ({ product_code: r.code, product_name: r.name, qty: qtyFor(r) })),
       }, session);
       setPending(res.pending_items || []);
       setNotice(`${res.added} product${res.added === 1 ? '' : 's'} added to the pending list${res.updated ? `, ${res.updated} refreshed` : ''}.`);
@@ -426,11 +442,11 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
   // row in the pending list (and move on); Esc removes it from the pending
   // list. A row Esc'd stays removed until Enter is pressed on it again.
   const keepPending = async (r) => {
-    if (!r || !needsReview(r) || pendingCodes.has(Number(r.code))) return;
+    if (!r || !needsReview(r) || (pendingCodes.has(Number(r.code)) && edits[r.key] === undefined)) return;
     try {
       const res = await api.legacyAddPendingItems(store, {
         order_id: data?.order_id,
-        items: [{ product_code: r.code, product_name: r.name, qty: r.remaining ?? r.qty }],
+        items: [{ product_code: r.code, product_name: r.name, qty: qtyFor(r) }],
       }, session);
       const fresh = res.pending_items || [];
       setData((prev) => {
@@ -484,13 +500,21 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
     if (next) setSelectedKey(next.key);
   };
   useEffect(() => {
-    gridRef.current?.querySelector('tr.is-sel')?.scrollIntoView({ block: 'nearest' });
-  }, [selectedKey]);
+    const grid = gridRef.current;
+    const tr = grid?.querySelector('tr.is-sel');
+    tr?.scrollIntoView({ block: 'nearest' });
+    // Keep the cursor in the same (Pending qty) column as the row changes,
+    // but never steal focus from the search box / toolbar.
+    if (view === 'not_received' && grid && grid.contains(document.activeElement)) {
+      const input = tr?.querySelector('input.ogr-qty');
+      if (input) { input.focus({ preventScroll: true }); input.select(); }
+    }
+  }, [selectedKey, view]);
 
   const platformStore = platformStores.find((s) => String(s.store_code || '').toUpperCase() === String(store).toUpperCase()) || null;
   const tenantId = platformStore?.tenant_id || session?.user?.tenant_id || '';
   const hasChecks = view !== 'received';
-  const cols = view === 'received' ? 9 : view === 'pending' ? 8 : 12;
+  const cols = view === 'received' ? 9 : view === 'pending' ? 8 : 13;
 
   return (
     <section className="screen-panel poe-screen ogr-screen">
@@ -600,7 +624,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
                 )}
                 <th className="trp-left">Product</th><th className="trp-left">Type</th>
                 {view === 'received' && (<><th>Qty</th><th>Free</th><th>GRN#</th><th>GRN date</th><th className="trp-left">Supplier</th><th>PTR</th><th>MRP</th></>)}
-                {view === 'not_received' && (<><th>Ordered</th><th>Order date</th><th>Stock</th><th>90d sales</th><th className="trp-left">Order supplier</th><th>MRP</th><th className="ogr-rcol">Received</th><th className="ogr-rcol">GRN #</th><th className="ogr-rcol">GRN time</th></>)}
+                {view === 'not_received' && (<><th>Ordered</th><th>Order date</th><th>Stock</th><th>90d sales</th><th className="trp-left">Order supplier</th><th>MRP</th><th className="ogr-qcol">Pending qty</th><th className="ogr-rcol">Received</th><th className="ogr-rcol">GRN #</th><th className="ogr-rcol">GRN time</th></>)}
                 {view === 'pending' && (<><th>Pending qty</th><th>Order</th><th>Flagged</th><th className="trp-left">By</th><th className="trp-left">Note</th></>)}
               </tr>
             </thead>
@@ -608,7 +632,7 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
               {rows.map((r) => {
                 const onList = needsReview(r) && pendingCodes.has(Number(r.code));
                 return (
-                  <tr key={r.key} className={[r.key === selectedKey ? 'is-sel' : '', removed.has(r.key) ? 'is-removed' : '', r.kind === 'not_received' ? `ogr-row--${r.status}` : ''].filter(Boolean).join(' ') || undefined} onClick={() => setSelectedKey(r.key)}>
+                  <tr key={r.key} className={[r.key === selectedKey ? 'is-sel' : '', removed.has(r.key) ? 'is-removed' : '', r.kind === 'not_received' ? `ogr-row--${r.status}` : '', onList ? 'ogr-row--kept' : ''].filter(Boolean).join(' ') || undefined} onClick={() => setSelectedKey(r.key)}>
                     {hasChecks && (
                       <td className="ogr-check" onClick={(e) => e.stopPropagation()}>
                         {removed.has(r.key) && !onList
@@ -639,6 +663,14 @@ export default function OrderGapReview({ session, ui, onOrderEntry }) {
                         <td>{fmtQty(r.sales)}</td>
                         <td className="trp-left ogr-ellipsis" title={r.supplier || ''}>{r.supplier || '—'}</td>
                         <td>{fmtMoney(r.mrp)}</td>
+                        <td className="ogr-qcol" onClick={(e) => e.stopPropagation()}>
+                          {needsReview(r)
+                            ? <input className="ogr-qty" type="number" min="0" step="any" aria-label="Pending qty"
+                                     value={edits[r.key] ?? String(r.remaining ?? r.qty ?? '')}
+                                     onFocus={(e) => { setSelectedKey(r.key); e.target.select(); }}
+                                     onChange={(e) => setEdits((cur) => ({ ...cur, [r.key]: e.target.value }))} />
+                            : <span className="poe-muted">—</span>}
+                        </td>
                         <td className={`ogr-rcol ogr-recv ogr-recv--${r.status}`} title={STATUS_LABEL[r.status]}>{fmtQty(r.recv)}</td>
                         <td className="ogr-rcol">{r.grnNo ?? '—'}{r.grnCount > 1 ? <small className="ogr-more"> +{r.grnCount - 1}</small> : null}</td>
                         <td className="ogr-rcol">{fmtGrnTime(r.grnTime)}</td>

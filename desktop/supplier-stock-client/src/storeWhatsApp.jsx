@@ -578,3 +578,31 @@ export function useStoreWhatsAppOutbox({ session, tenantId, storeId }) {
 
   return info;
 }
+
+// Compact "link WhatsApp" strip for screens that post to a store group: shows
+// the link state and, while unlinked, a click-to-link button and the QR to scan.
+export function WhatsAppLinkBar() {
+  const [status, refresh] = useStoreWhatsAppStatus(3000, 'local');
+  const [open, setOpen] = useState(false);
+  if (!wa()) return null;
+  const ready = status.state === 'ready';
+  async function link() {
+    setOpen(true);
+    try { if (status.state === 'off') await wa().enable(); } catch { /* shown via status */ }
+    refresh();
+  }
+  return (
+    <div className="swa-linkbar">
+      <span className={`status-line ${ready ? 'ok' : 'error'}`}>
+        WhatsApp: {ready ? 'linked' : STATE_TEXT[status.state] || status.state}
+      </span>
+      {!ready && <button type="button" className="secondary-button" onClick={link}>Link WhatsApp</button>}
+      {!ready && open && status.state === 'qr' && status.qr && (
+        <div className="swa-qr">
+          <img src={status.qr} alt="WhatsApp login QR code" />
+          <p className="swa-muted">On the store phone: WhatsApp → Settings → Linked devices → Link a device, then scan this code.</p>
+        </div>
+      )}
+    </div>
+  );
+}

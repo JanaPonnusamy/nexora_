@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('nexoraDesktop', {
   isDev: () => ipcRenderer.invoke('dev:isDev'),
   setViewport: (width, height) => ipcRenderer.invoke('dev:setViewport', { width, height }),
   maximizeViewport: () => ipcRenderer.invoke('dev:maximizeViewport'),
-  setTheme: (preference, resolvedTheme) => ipcRenderer.invoke('theme:setPreference', { preference, resolvedTheme }),
+  setTheme: (preference, resolvedTheme, background) => ipcRenderer.invoke('theme:setPreference', { preference, resolvedTheme, background }),
   requestAttention: () => ipcRenderer.invoke('window:attention'),
   refocus: () => ipcRenderer.invoke('window:refocus'),
   // UI session persistence (one JSON file per name, in userData). UI state only.
