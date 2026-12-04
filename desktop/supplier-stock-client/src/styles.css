@@ -12438,3 +12438,18 @@ button.pw-site-chip:disabled { cursor: default; }
 .ogr-table tbody tr { transition: background .12s; }
 .ogr-table tbody tr:hover td { background: rgba(128, 140, 170, 0.08); }
 .ogr-table tbody tr.ogr-row--kept:hover td, .ogr-table tbody tr.ogr-row--kept.is-sel td { background: transparent; }
+
+/* The global `input { width: 100%; min-height: 42px }` rule made the NMW bill
+   checkboxes (approve / Received / select all) huge; keep them checkbox-sized. */
+.nmw-compact-table input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 0;
+  padding: 0;
+  margin: 0 4px 0 0;
+  vertical-align: middle;
+  flex: none;
+  accent-color: var(--nx-accent);
+  cursor: pointer;
+}
