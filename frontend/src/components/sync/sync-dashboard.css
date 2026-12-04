@@ -545,3 +545,43 @@
   .sd-card--perf .sd-metric__icon { display: none; }
   .sd-card--perf .sd-metric__label { white-space: nowrap; }
 }
+
+/* No-scroll fit: rows are counted to the space, so clip instead of scrolling. */
+@media (min-width: 1201px) and (min-height: 700px) {
+  .sd-card--table > .sd-tablewrap { overflow: hidden; }
+  .sd-activity { overflow: hidden; }
+  .sd-side { overflow: hidden; }
+  .sd-table td.sd-storecell, .sd-table td { line-height: 1.2; }
+}
+
+.sd-focusbtn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 1px solid var(--sd-border); border-radius: 10px; background: var(--sd-card); color: var(--sd-text); font-size: 0.8rem; font-weight: 600; }
+.sd-focusbtn:hover, .sd-focusbtn.is-on { border-color: var(--c-blue); color: var(--c-blue); }
+
+/* Dense one-line rows + "Stores only" view: the grid gets the whole window. */
+@media (min-width: 1201px) and (min-height: 700px) {
+  .sd-table td { padding: 3px 10px; }
+  .sd-table .sd-storecell { white-space: nowrap; }
+  .sd-storecell > .sd-code, .sd-storecell > .sd-storecell__sub { display: inline-flex; vertical-align: baseline; }
+  .sd-storecell__sub { margin: 0 0 0 8px; max-width: 260px; }
+  .sd-table .sd-ref { flex-direction: row; gap: 6px; align-items: baseline; }
+  .sd-progress__table { display: none; }
+  .sd-monitor__screen { height: 22px; }
+  .sd-monitor__read { flex-direction: row; gap: 6px; align-items: baseline; }
+  .sd-table .sd-col-progress { width: 260px; }
+  .sd--focus .sd-kpis, .sd--focus .sd-row--overview { display: none; }
+  .sd--focus .sd-row--main { min-height: 0; }
+}
+
+/* Flow layout: the whole store grid is shown (no paging, no inner scroll);
+   summary cards sit below it and the page scrolls as one. */
+.sd.sd--flow { height: auto !important; overflow: visible; flex: none; }
+.sd--flow .sd-row--main { flex: none; min-height: 0; grid-template-rows: none; align-items: start; }
+.sd--flow .sd-scroll-anchor { display: block; }
+.sd--flow .sd-card--table { display: block; }
+.sd--flow .sd-card--table > .sd-tablewrap { overflow-x: auto; overflow-y: visible; }
+.sd--flow .sd-side { overflow: visible; }
+.sd--flow .sd-row--overview { height: auto; }
+.sd--flow .sd-row--overview > .sd-card { overflow: visible; }
+.sd--flow .sd-activity { max-height: none; overflow: visible; }
+.sd--flow .sd-today { grid-auto-rows: auto; }
+.sd--flow .sd-donut { height: 150px; }

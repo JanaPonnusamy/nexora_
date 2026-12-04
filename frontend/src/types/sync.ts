@@ -431,6 +431,8 @@ export interface SyncOverviewStore {
   last_bill_no: string | null
   last_grn_no: number | null
   last_grn_at: string | null
+  /** Set when the store lives on another HO than the one serving this page. */
+  ho_id?: string
 }
 
 export interface SyncOverviewActivity {

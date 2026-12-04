@@ -130,10 +130,10 @@ export const api = {
   // earlier render/keystroke overwriting fresher state. Optional and additive;
   // every existing call site is unaffected. Passing an options object instead
   // (new, opt-in) additionally allows a timeout and/or retry count.
-  get: <T>(path: string, signalOrOptions?: AbortSignal | Pick<RequestOptions, 'signal' | 'timeoutMs' | 'retries'>) =>
+  get: <T>(path: string, signalOrOptions?: AbortSignal | Pick<RequestOptions, 'signal' | 'timeoutMs' | 'retries' | 'headers'>) =>
     request<T>(path, signalOrOptions instanceof AbortSignal ? { signal: signalOrOptions } : signalOrOptions),
-  post: <T>(path: string, body: unknown) =>
-    request<T>(path, { method: 'POST', body: JSON.stringify(body) }),
+  post: <T>(path: string, body: unknown, options?: Pick<RequestOptions, 'headers'>) =>
+    request<T>(path, { method: 'POST', body: JSON.stringify(body), ...options }),
   upload: <T>(path: string, form: FormData) =>
     request<T>(path, { method: 'POST', body: form }),
   put: <T>(path: string, body: unknown) =>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { LiveStore, SyncOverview, SyncOverviewActivity, SyncOverviewStore } from '../../types/sync'
 import { syncService } from '../../services/syncService'
@@ -19,8 +19,11 @@ import './sync-dashboard.css'
 
 const FAST_POLL_MS = 3000
 const SLOW_POLL_MS = 12000
-const PAGE_SIZE = 10
+const PAGE_SIZE = 10 // fallback when the viewport does not drive the fit layout
+const FIT_MIN_WIDTH = 1201
+const FIT_MIN_HEIGHT = 700
 const TENANT_KEY = 'nexora.syncLive.tenant'
+const FOCUS_KEY = 'nexora.syncLive.stores'
 
 type StoreState = 'syncing' | 'queued' | 'success' | 'failed' | 'offline' | 'idle' | 'inactive'
 type StoreFilter = 'all' | 'online' | 'syncing' | 'offline' | 'failed' | 'inactive'
@@ -41,6 +44,10 @@ const STATE_META: Record<StoreState, { label: string; tone: string }> = {
 function readTenant(): string {
   try { return localStorage.getItem(TENANT_KEY) ?? '' } catch { return '' }
 }
+function readFocus(): boolean {
+  try { return localStorage.getItem(FOCUS_KEY) === '1' } catch { return false }
+}
+
 function writeTenant(value: string) {
   try { localStorage.setItem(TENANT_KEY, value) } catch { /* storage unavailable */ }
 }
@@ -285,11 +292,11 @@ function useSyncOverview(tenantId: string) {
       setFetching(true)
       ctrl = new AbortController()
       try {
-        const next = await syncService.overview(tenantId || undefined, ctrl.signal)
+        const next = await syncService.overviewAll(tenantId || undefined, ctrl.signal)
         if (cancelled) return
         busy = next.today.running + next.today.pending + next.today.paused > 0
         setData(next)
-        setError(null)
+        setError(next.unreachable.length ? `${next.unreachable.join(', ')} did not answer, so its tenants are missing.` : null)
         setUpdatedAt(Date.now())
       } catch (err) {
         if (cancelled) return
@@ -322,12 +329,53 @@ function useSyncOverview(tenantId: string) {
   return { data, error, updatedAt, fetching, refresh }
 }
 
+/* ---- viewport fit: size the page to the window, then fit rows to the space ---- */
+
+// Pins `root` to the bottom of the viewport and reports how many rows of
+// `rowSel` fit inside `listSel` (table body / activity list), so nothing scrolls.
+function useViewportFit(rootRef: React.RefObject<HTMLDivElement | null>, deps: unknown[]) {
+  const [fit, setFit] = useState<{ on: boolean; tableRows: number; activityRows: number }>({ on: false, tableRows: PAGE_SIZE, activityRows: 4 })
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const measure = () => {
+      const on = window.innerWidth >= FIT_MIN_WIDTH && window.innerHeight >= FIT_MIN_HEIGHT
+      if (!on) {
+        root.style.height = ''
+        setFit((f) => (f.on ? { on: false, tableRows: PAGE_SIZE, activityRows: 4 } : f))
+        return
+      }
+      root.style.height = `${Math.max(480, window.innerHeight - root.getBoundingClientRect().top - 14)}px`
+      const wrap = root.querySelector<HTMLElement>('.sd-card--table > .sd-tablewrap')
+      const head = wrap?.querySelector('thead')
+      const rowH = wrap?.querySelector<HTMLElement>('tbody tr')?.getBoundingClientRect().height || 46
+      const tableRows = wrap ? Math.max(3, Math.floor((wrap.clientHeight - (head?.getBoundingClientRect().height ?? 34)) / rowH)) : PAGE_SIZE
+      const list = root.querySelector<HTMLElement>('.sd-activity')
+      const li = list?.querySelector<HTMLElement>('li')?.getBoundingClientRect().height || 52
+      const activityRows = list ? Math.max(2, Math.floor(list.clientHeight / li)) : 4
+      setFit((f) => (f.on && f.tableRows === tableRows && f.activityRows === activityRows ? f : { on: true, tableRows, activityRows }))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(document.documentElement)
+    window.addEventListener('resize', measure)
+    return () => { ro.disconnect(); window.removeEventListener('resize', measure) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps)
+  return fit
+}
+
 /* ---- page --------------------------------------------------------------- */
 
 export function SyncDashboard() {
   const navigate = useNavigate()
   const [tenantId, setTenantId] = useState(readTenant)
+  const [focus, setFocus] = useState(readFocus)
+  const toggleFocus = () => setFocus((v) => { try { localStorage.setItem(FOCUS_KEY, v ? '0' : '1') } catch { /* storage unavailable */ } return !v })
   const { data, error, updatedAt, fetching, refresh } = useSyncOverview(tenantId)
+  const rootRef = useRef<HTMLDivElement>(null)
+  useViewportFit(rootRef, [Boolean(data), data?.stores.length, data?.recent.length, focus])
+  const pageSize = Number.MAX_SAFE_INTEGER // every store on one view, no paging
 
   const [filter, setFilter] = useState<StoreFilter>('all')
   const [search, setSearch] = useState('')
@@ -380,9 +428,9 @@ export function SyncDashboard() {
   }
 
   const { summary, today, yesterday, recent } = data
-  const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
   const safePage = Math.min(page, pages - 1)
-  const pageRows = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE)
+  const pageRows = filtered.slice(safePage * pageSize, safePage * pageSize + pageSize)
   const actionable = data.stores.filter((s) => s.is_active && s.tenant_id)
   const finishedToday = today.completed + today.failed
   // Mutually exclusive buckets so the donut adds up to Total Stores.
@@ -419,7 +467,7 @@ export function SyncDashboard() {
   }
 
   const syncStore = (s: SyncOverviewStore) => run(`sync-${s.store_id}`, async () => {
-    await syncService.createTask({ tenant_id: s.tenant_id as string, store_id: s.store_id, execution_type: 'FULL', sync_mode: 'FULL' })
+    await syncService.createTask({ tenant_id: s.tenant_id as string, store_id: s.store_id, execution_type: 'FULL', sync_mode: 'FULL' }, s.ho_id)
     return { tone: 'success', text: `Queued full sync for ${s.store_code} — ${s.store_name}.` }
   })
 
@@ -429,7 +477,7 @@ export function SyncDashboard() {
     void run('sync-all', async () => {
       const results = await Promise.allSettled(actionable.map((s) => syncService.createTask({
         tenant_id: s.tenant_id as string, store_id: s.store_id, execution_type: 'FULL', sync_mode: 'FULL',
-      })))
+      }, s.ho_id)))
       const failed = results.filter((r) => r.status === 'rejected').length
       const ok = results.length - failed
       return failed
@@ -454,7 +502,7 @@ export function SyncDashboard() {
   ]
 
   return (
-    <div className={`sd${fetching ? ' is-fetching' : ''}`}>
+    <div ref={rootRef} className={`sd sd--flow${fetching ? ' is-fetching' : ''}${focus ? ' sd--focus' : ''}`}>
       {/* ---- toolbar ---- */}
       <div className="sd-toolbar">
         <label className="sd-tenant">
@@ -467,6 +515,9 @@ export function SyncDashboard() {
           </select>
         </label>
         <div className="sd-toolbar__right">
+          <button type="button" className={`sd-focusbtn${focus ? ' is-on' : ''}`} onClick={toggleFocus} title="Hide the summary cards so the store grid gets the whole window">
+            <i className={`bi ${focus ? 'bi-fullscreen-exit' : 'bi-arrows-fullscreen'}`} aria-hidden="true" /> {focus ? 'Show summary' : 'Stores only'}
+          </button>
           <span className={`sd-live${error ? ' sd-live--err' : ''}`} title={error ?? (today.running ? 'Polling every 3s while syncs run' : 'Polling every 12s')}>
             <span className="sd-live__dot" />{error ? 'Connection issue' : 'Live'}
           </span>
@@ -493,73 +544,6 @@ export function SyncDashboard() {
         <Kpi icon="bi-arrow-repeat" tone="sky" label="Stores Syncing" value={summary.stores_syncing} subLabel="Syncing Now" subValue={`${pct(summary.stores_syncing, summary.stores_active)}%`} spin={summary.stores_syncing > 0} />
         <Kpi icon="bi-check2-circle" tone="teal" label="Sync Completed Today" value={today.completed} subLabel="Success Rate" subValue={today.success_rate == null ? '—' : `${today.success_rate}%`} />
         <Kpi icon="bi-x-circle" tone="red" label="Failed Today" value={today.failed} subLabel="Failure Rate" subValue={finishedToday ? `${pct(today.failed, finishedToday)}%` : '—'} />
-      </div>
-
-      {/* ---- overview row ---- */}
-      <div className="sd-row sd-row--overview">
-        <Card title="Platform Overview" icon="bi-pie-chart-fill">
-          <div className="sd-platform">
-            <Donut segments={donut} total={summary.stores_total} />
-            <ul className="sd-legend">
-              {donut.map((s) => (
-                <li key={s.label}>
-                  <span className={`sd-legend__dot sd-bg-${s.tone}`} />
-                  <span className="sd-legend__label">{s.label}</span>
-                  <span className="sd-legend__val">{s.value}</span>
-                  <span className="sd-legend__pct">({pct(s.value, summary.stores_total)}%)</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </Card>
-
-        <Card title="Sync Overview (Today)" icon="bi-activity">
-          <div className="sd-today">
-            {[
-              { icon: 'bi-check-lg', tone: 'green', value: today.completed, label: 'Completed' },
-              { icon: 'bi-x-lg', tone: 'red', value: today.failed, label: 'Failed' },
-              { icon: 'bi-arrow-repeat', tone: 'blue', value: today.running, label: 'In Progress', spin: today.running > 0 },
-              { icon: 'bi-hourglass-split', tone: 'amber', value: today.pending, label: 'Pending / Queued' },
-              ...(today.skipped ? [{ icon: 'bi-skip-forward-fill', tone: 'slate', value: today.skipped, label: 'Skipped' }] : []),
-            ].map((t) => (
-              <div key={t.label} className={`sd-today__item sd-tone-${t.tone}`}>
-                <span className="sd-today__icon"><i className={`bi ${t.icon}${'spin' in t && t.spin ? ' sd-spin' : ''}`} aria-hidden="true" /></span>
-                <div>
-                  <div className="sd-today__value">{t.value}</div>
-                  <div className="sd-today__label">{t.label}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
-
-        <Card title="Recent Sync Activity" icon="bi-clock-history" className="sd-card--recent">
-          <ul className="sd-activity">
-            {recent.length === 0 && <li className="sd-empty">No sync activity yet.</li>}
-            {recent.map((row) => {
-              const meta = activityMeta(row)
-              return (
-                <li key={row.execution_id} className="sd-activity__row">
-                  <span className={`sd-activity__icon sd-tone-${meta.tone}`}>
-                    <i className={`bi ${meta.icon}${meta.tone === 'blue' ? ' sd-spin' : ''}`} aria-hidden="true" />
-                  </span>
-                  <div className="sd-activity__body">
-                    <div className="sd-activity__text">
-                      <strong>{row.store_code ?? 'Store'}</strong>
-                      {row.store_name ? ` - ${row.store_name}` : ''} {meta.text}
-                    </div>
-                    <div className="sd-activity__meta">
-                      {fmtDateTime(row.started_at)}
-                      {row.tenant_name && !tenantId && <> · {row.tenant_name}</>}
-                      {row.duration_seconds != null && (row.status ?? '').toUpperCase() === 'COMPLETED' && <> · {fmtDuration(row.duration_seconds)}</>}
-                    </div>
-                  </div>
-                  <span className={`sd-pill sd-pill--${meta.tone}`}>{modeLabel(row.sync_mode)}</span>
-                </li>
-              )
-            })}
-          </ul>
-        </Card>
       </div>
 
       {/* ---- stores + quick actions ---- */}
@@ -679,7 +663,7 @@ export function SyncDashboard() {
 
             <footer className="sd-tablefoot">
               <span>
-                Showing {filtered.length ? safePage * PAGE_SIZE + 1 : 0} to {Math.min(filtered.length, (safePage + 1) * PAGE_SIZE)} of {filtered.length} stores
+                Showing {filtered.length ? safePage * pageSize + 1 : 0} to {Math.min(filtered.length, (safePage + 1) * pageSize)} of {filtered.length} stores
               </span>
               {pages > 1 && <Pages page={safePage} pages={pages} onPage={setPage} />}
             </footer>
@@ -712,6 +696,73 @@ export function SyncDashboard() {
             </div>
           </Card>
         </div>
+      </div>
+
+      {/* ---- overview row ---- */}
+      <div className="sd-row sd-row--overview">
+        <Card title="Platform Overview" icon="bi-pie-chart-fill">
+          <div className="sd-platform">
+            <Donut segments={donut} total={summary.stores_total} />
+            <ul className="sd-legend">
+              {donut.map((s) => (
+                <li key={s.label}>
+                  <span className={`sd-legend__dot sd-bg-${s.tone}`} />
+                  <span className="sd-legend__label">{s.label}</span>
+                  <span className="sd-legend__val">{s.value}</span>
+                  <span className="sd-legend__pct">({pct(s.value, summary.stores_total)}%)</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </Card>
+
+        <Card title="Sync Overview (Today)" icon="bi-activity">
+          <div className="sd-today">
+            {[
+              { icon: 'bi-check-lg', tone: 'green', value: today.completed, label: 'Completed' },
+              { icon: 'bi-x-lg', tone: 'red', value: today.failed, label: 'Failed' },
+              { icon: 'bi-arrow-repeat', tone: 'blue', value: today.running, label: 'In Progress', spin: today.running > 0 },
+              { icon: 'bi-hourglass-split', tone: 'amber', value: today.pending, label: 'Pending / Queued' },
+              ...(today.skipped ? [{ icon: 'bi-skip-forward-fill', tone: 'slate', value: today.skipped, label: 'Skipped' }] : []),
+            ].map((t) => (
+              <div key={t.label} className={`sd-today__item sd-tone-${t.tone}`}>
+                <span className="sd-today__icon"><i className={`bi ${t.icon}${'spin' in t && t.spin ? ' sd-spin' : ''}`} aria-hidden="true" /></span>
+                <div>
+                  <div className="sd-today__value">{t.value}</div>
+                  <div className="sd-today__label">{t.label}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        <Card title="Recent Sync Activity" icon="bi-clock-history" className="sd-card--recent">
+          <ul className="sd-activity">
+            {recent.length === 0 && <li className="sd-empty">No sync activity yet.</li>}
+            {recent.slice(0, 8).map((row) => {
+              const meta = activityMeta(row)
+              return (
+                <li key={row.execution_id} className="sd-activity__row">
+                  <span className={`sd-activity__icon sd-tone-${meta.tone}`}>
+                    <i className={`bi ${meta.icon}${meta.tone === 'blue' ? ' sd-spin' : ''}`} aria-hidden="true" />
+                  </span>
+                  <div className="sd-activity__body">
+                    <div className="sd-activity__text">
+                      <strong>{row.store_code ?? 'Store'}</strong>
+                      {row.store_name ? ` - ${row.store_name}` : ''} {meta.text}
+                    </div>
+                    <div className="sd-activity__meta">
+                      {fmtDateTime(row.started_at)}
+                      {row.tenant_name && !tenantId && <> · {row.tenant_name}</>}
+                      {row.duration_seconds != null && (row.status ?? '').toUpperCase() === 'COMPLETED' && <> · {fmtDuration(row.duration_seconds)}</>}
+                    </div>
+                  </div>
+                  <span className={`sd-pill sd-pill--${meta.tone}`}>{modeLabel(row.sync_mode)}</span>
+                </li>
+              )
+            })}
+          </ul>
+        </Card>
       </div>
     </div>
   )
