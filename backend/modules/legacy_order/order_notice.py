@@ -181,11 +181,14 @@ def collect(store_name, job=None):
         from modules.legacy_order import supplier_whatsapp
 
         org = supplier_whatsapp.organization_name(store_name)
+        full = supplier_whatsapp.store_full_name(store_name)
     except Exception:
         org = None
+        full = None
     return {
         "store_name": store_name,
         "organization": org,
+        "store_full_name": full or None,
         "order_no": header.get("order_no"),
         "order_id": header.get("order_id") or (str(counts[11]) if counts[11] else None),
         "generated_at": job.get("finished_at") or datetime.datetime.now(),
@@ -262,7 +265,8 @@ def render(info):
     d.text((x0 + 16, y + 6), "ORDER GENERATED", font=f_tag, fill=BRAND)
     when = _fmt_at(info["generated_at"])
     d.text((x1 - d.textlength(when, font=f_sub), y + 4), when, font=f_sub, fill=MUTED)
-    title = info["store_name"] + (f"  ·  {info['organization']}" if info.get("organization") else "")
+    # Headline = the STORE's own name ("Nathan Medicals C"), not the tenant name.
+    title = info.get("store_full_name") or info["store_name"]
     d.text((x0, y + 44), title[:40], font=f_store, fill=INK)
     if info.get("order_no"):
         d.text((x0, y + 92), f"Order #{info['order_no']}", font=f_sub, fill=MUTED)

@@ -86,10 +86,12 @@ def collect(store_name, product_type="all", day=None):
         from modules.legacy_order import supplier_whatsapp
 
         org = supplier_whatsapp.organization_name(store_name)
+        full = supplier_whatsapp.store_full_name(store_name)
     except Exception:
         org = None
+        full = None
     return {
-        "store_name": store_name, "organization": org, "day": day, "product_type": key,
+        "store_name": store_name, "organization": org, "store_full_name": full or None, "day": day, "product_type": key,
         "orders": n[0], "lines": n[1], "pharma": n[2], "non_pharma": n[3],
         "suppliers": n[4], "assigned": n[5], "skipped": n[6], "open": n[7],
         "top_suppliers": [(str(s or "").strip()[:28], int(c)) for s, c in top],
@@ -117,7 +119,8 @@ def render(info):
     img = Image.new("RGB", (W, height), "white")
     d = ImageDraw.Draw(img)
     d.rectangle((0, 0, W, head_h), fill=order_notice.BRAND)
-    title = info["store_name"] + (f"  ·  {info['organization']}" if info.get("organization") else "")
+    # Headline = the STORE's own name ("Nathan Medicals C"), not the tenant name.
+    title = info.get("store_full_name") or info["store_name"]
     d.text((PAD, 24), title[:48], font=f_title, fill="white")
     scope = "" if info["product_type"] == "All" else f"   ·   {info['product_type']}"
     d.text((PAD, 80), f"Day summary   ·   {info['day']:%d %b %Y}{scope}", font=f_sub, fill=(220, 245, 242))

@@ -258,6 +258,20 @@ def recent_bills(store_name, supplier_code, days):
     return out
 
 
+def store_full_name(store_name):
+    """The store's own name from the platform stores table (e.g. "Nathan Medicals C"),
+    '' if unknown. The order image headline uses this, not the tenant name."""
+    try:
+        store_id = database.platform_store_id(store_name)
+        if not store_id:
+            return ""
+        with pyodbc.connect(database.platform_connection_string(), timeout=15) as conn:
+            row = conn.cursor().execute("SELECT s.store_name FROM dbo.stores s WHERE s.store_id = ?", store_id).fetchone()
+        return (row[0] or "").strip() if row else ""
+    except Exception:
+        return ""
+
+
 def organization_name(store_name):
     """Tenant name for the export header (platform dbo.tenants), '' if unknown."""
     try:
