@@ -5269,15 +5269,18 @@ th {
 
 .nmw-split {
   display: grid;
-  grid-template-columns: minmax(360px, 0.85fr) minmax(480px, 1.15fr);
-  gap: 18px;
+  /* The bill list carries 8 columns (dispatch, store reply, purchase entry), so it
+     gets the wider share; the item detail is the narrower pane. */
+  grid-template-columns: minmax(0, 1.75fr) minmax(340px, 1fr);
+  gap: 12px;
   align-items: start;
 }
 
 .nmw-bill-list-pane,
 .nmw-bill-detail-pane {
-  max-height: 76vh;
-  overflow-y: auto;
+  max-height: calc(100vh - 300px);
+  min-height: 320px;
+  overflow: auto;
   position: relative;
   /* Own stacking context so the sticky header's z-index is never contested by
      a row's background/hover paint underneath (see the thead th fix below). */
@@ -12453,3 +12456,12 @@ button.pw-site-chip:disabled { cursor: default; }
   accent-color: var(--nx-accent);
   cursor: pointer;
 }
+
+/* Warehouse Bill Export: compact 8-column bill list. */
+.nmw-bill-list-pane .nmw-compact-table { width: 100%; }
+.nmw-bill-list-pane .nmw-compact-table th,
+.nmw-bill-list-pane .nmw-compact-table td { padding: 4px 6px; font-size: 12px; white-space: nowrap; }
+.nmw-bill-list-pane .nmw-compact-table th:first-child,
+.nmw-bill-list-pane .nmw-compact-table td:first-child { width: 28px; }
+.nmw-bill-list-pane .nmw-flow { font-size: 11.5px; }
+.nmw-bill-list-pane input[type="checkbox"] { width: 14px; min-height: 0; margin: 0 4px 0 0; vertical-align: middle; }
