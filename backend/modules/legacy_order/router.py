@@ -1987,7 +1987,7 @@ def pm_order_entry_recent(store_name: str, limit: int = 50):
 def pm_start_order(store_name: str, payload: PmOrderRequest,
                    current_user: dict = Depends(require_admin_or_store_pm), request: Request = None):
     try:
-        service.require_gap_review(store_name)
+        # Owner ruling 2026-12-04: no Pending Supply Review gate; the PM submits the last GRN only.
         automation = auto_order_entry.get_automation(store_name)
         if automation["automated_order_enabled"]:
             queued = auto_order_entry.queue_auto_order(

@@ -198,8 +198,8 @@ def start_pm_order(store_name, last_bill, last_grn, order_type="REGULAR", confir
     """A purchase manager's Order Process for their own store (owner rulings
     2026-11-05): last bill + last GRN are required, the previous day's order
     must be finalized first, and a WH order is never compared."""
-    if not str(last_bill or "").strip() or not str(last_grn or "").strip():
-        raise ValueError("Enter the store's last bill and last GRN.")
+    if not str(last_grn or "").strip():
+        raise ValueError("Enter the store's last GRN.")
     order_type = str(order_type or "REGULAR").upper()
     if order_type not in ("REGULAR", "WH"):
         raise ValueError("Order type must be REGULAR or WH.")

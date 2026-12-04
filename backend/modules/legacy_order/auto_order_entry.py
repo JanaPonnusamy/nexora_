@@ -310,8 +310,8 @@ def queue_auto_order(store_name, last_bill, last_grn, order_type, confirmed, act
     latest_queue_row/get_queue_row instead of service.get_job until Status
     leaves PENDING/RUNNING)."""
     _ensure_schema()
-    if not str(last_bill or "").strip() or not str(last_grn or "").strip():
-        raise ValueError("Enter the store's last bill and last GRN.")
+    if not str(last_grn or "").strip():
+        raise ValueError("Enter the store's last GRN.")
     validate_pm_order_upfront(store_name, order_type, confirmed)
     automation = get_automation(store_name)
     low = max(SILENT_MIN_DELAY_SECONDS, automation["min_delay_seconds"])

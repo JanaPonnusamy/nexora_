@@ -59,3 +59,36 @@ body { background: transparent; }
 :root:not([data-backdrop='none']) .app-shell { background: transparent; }
 :root:not([data-backdrop='none']) :is(.erp-sidebar) { background-color: rgba(var(--nx-surface-rgb), 0.82); }
 :root:not([data-backdrop='none']) :is(.table-wrap, .ow-panel, .pw-detail) { background-color: rgba(var(--nx-surface-rgb), 0.92); }
+
+/* ---- Purchase Entry Complete: compact + heartbeat monitor (2026-12-04) ---- */
+.poe-screen { font-size: 0.84rem; gap: 10px; }
+.poe-screen .screen-header h2 { font-size: 1.2rem; }
+.poe-screen .screen-header p { font-size: 0.8rem; }
+.poe-screen .primary-button,
+.poe-screen .secondary-button { padding: 0.3rem 0.75rem; min-height: 0; font-size: 0.78rem; }
+.poe-screen select { min-height: 0; padding: 0.3rem 0.5rem; font-size: 0.8rem; width: auto; }
+.poe-monitor-card { padding: 10px 12px; }
+.nx-monitor { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.nx-monitor__screen {
+  position: relative;
+  width: 100%;
+  height: 64px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(var(--nx-accent-rgb, 20, 184, 166), 0.06);
+  border: 1px solid rgba(var(--nx-accent-rgb, 20, 184, 166), 0.3);
+  box-shadow: inset 0 0 10px -4px rgba(var(--nx-accent-rgb, 20, 184, 166), 0.45);
+}
+.nx-pulse-trace { display: block; width: 100%; height: 100%; }
+.nx-monitor__fill {
+  position: absolute; left: 0; bottom: 0; height: 3px;
+  background: var(--nx-accent);
+  box-shadow: 0 0 6px var(--nx-accent);
+  transition: width 0.6s ease;
+}
+.nx-monitor__fill--sweep { width: 30%; animation: nx-monitor-sweep 1.6s ease-in-out infinite; }
+@keyframes nx-monitor-sweep { 0% { left: -30%; } 100% { left: 100%; } }
+.nx-monitor__read { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.nx-monitor__read strong { font-size: 0.85rem; color: var(--nx-accent); }
+.nx-monitor__read span { font-size: 0.74rem; color: var(--nx-text-muted); }
+@media (prefers-reduced-motion: reduce) { .nx-monitor__fill--sweep { animation: none; left: 0; width: 100%; opacity: 0.5; } }

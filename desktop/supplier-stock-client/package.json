@@ -1,6 +1,6 @@
 {
   "name": "nexora-supplier-stock-client",
-  "version": "0.1.91",
+  "version": "0.1.92",
   "private": true,
   "description": "NexTech Supplier Stock — Intelligent Pharmaceutical Workspace desktop client",
   "main": "electron/main.cjs",

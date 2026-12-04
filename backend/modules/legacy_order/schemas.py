@@ -357,7 +357,7 @@ class EmergencyRepairRequest(BaseModel):
 
 class PmOrderRequest(BaseModel):
     # The store's last sale bill / last GRN off its POS (both required).
-    last_bill: str
+    last_bill: str = ""  # optional since 2026-12-04: the PM submits the last GRN only
     last_grn: Union[int, str]
     order_type: str = "REGULAR"  # REGULAR (compares) or WH (warehouse order, no compare)
     confirmed: bool = False  # acknowledge a same-day pending-assignment warning
