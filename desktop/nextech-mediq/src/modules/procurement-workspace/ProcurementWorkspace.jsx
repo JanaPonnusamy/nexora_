@@ -33,12 +33,13 @@ import {
 } from '../../services/legacyOrderService.js';
 import { AbnormalMark, AbnormalSalesStrip, useAbnormalSales } from './abnormalSales.jsx';
 import { PW_DOCKS, PW_PANEL_DEFS, pwAssignRefusal, pwCollapseRows, pwColumnOrder, pwCompareSuppliers, pwColumnWidth, pwExportGuard, pwFinalizePlan, pwGrnForSelection, pwKey, pwNormalizePanels, pwOfferRemark, pwOfferText, pwQtyKeyAction, pwSupplierLine, pwWholeQty } from './procurementWorkspaceView.js';
-import { SuggestionPanel, invalidateProductSuggestions, useNetworkStock, useProductSuggestions } from './suggestionPanel.jsx';
+import { SuggestionPanel, invalidateProductSuggestions, prefetchProductPanels, useNetworkStock, useProductSuggestions } from './suggestionPanel.jsx';
 import {
   CoverCell, FastMoversCard, TransferCell, TransfersCard, setCoverRule, useOpenTransfers, useOrderCover,
 } from './coverTransfers.jsx';
 import { legacyCreateTransfer } from '../../services/legacyOrderService.js';
-import { StoreTrendsPanel } from './storeTrends.jsx';
+import { StoreTrendsPanel, prefetchStoreTrends } from './storeTrends.jsx';
+import { DETAIL_GET, detailFetch, dropPrefetch } from './detailQueue.js';
 import { SupplierCompareBadge, SupplierCompareCard, useSupplierCompare } from './supplierCompare.jsx';
 import WebPanel from './webPanel.jsx';
 import { SiteCheckBar, SiteMark, useSiteCheck } from './siteCheckBar.jsx';
@@ -54,7 +55,7 @@ import { orderCache } from './orderCacheSync.js';
 import { clearStoreGridCache, gridCacheKey, readGridCacheEntry, writeGridCache } from './gridRowsCache.js';
 import { GridCacheChip } from './GridCacheChip.jsx';
 import OrderMailSentCard from './OrderMailSentCard.jsx';
-import { OrderWhyCard, OrderWhyDialog, invalidateOrderWhy, useOrderWhy } from './OrderWhy.jsx';
+import { OrderWhyCard, OrderWhyDialog, invalidateOrderWhy, prefetchOrderWhy, useOrderWhy } from './OrderWhy.jsx';
 import { PageTitleIcon } from '../../ui/PageTitleIcon.jsx';
 import { PriceMark, PriceSummaryChip, PriceWhyDialog } from './priceCheck.jsx';
 import { OwExportCard, OwSupplierPicker, OW_EXPORT_COLUMN_DEFS } from './OwSharedControls.jsx';
@@ -1921,7 +1922,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
 
   // ---- detail header facts ----
   // Why this product is in the order (Product Summary) + its 90-day popup.
-  const whyLoader = useCallback((st, code) => legacyProductWhy(st, code), []);
+  const whyLoader = useCallback((st, code, priority = 'now') => detailFetch(`why|${st}|${code}`, () => legacyProductWhy(st, code, DETAIL_GET), priority), []);
   const why = useOrderWhy(store, selected?.code ?? null, whyLoader);
   const [whyOpen, setWhyOpen] = useState(false);
   // Price-check "Why" popup: the product key whose two bills are compared.
@@ -1936,6 +1937,25 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const latestPurchase = pwGrnForSelection(latestGrn, selected?.key);
   const visibleCodes = useMemo(() => visible.map((r) => r.code), [visible]);
   const cardsAvailable = Boolean(platformStore && tenantId);
+
+  // The next row's side panels load behind the selected row's (detailQueue.js),
+  // so arrow-down lands on filled cards. Whatever has not started is dropped
+  // as soon as the cursor moves.
+  const nextRow = selectedIndex >= 0 ? visible[selectedIndex + 1] || null : null;
+  const panelsBusy = suggestions.loading || network.loading || why.loading;
+  const suggestShown = shownPanels.some((p) => p.key === 'suggest');
+  const storesShown = shownPanels.some((p) => p.key === 'stores');
+  useEffect(() => { dropPrefetch(); }, [selectedKey, store]);
+  useEffect(() => {
+    if (!nextRow || panelsBusy) return undefined;
+    const t = setTimeout(() => {
+      const ids = { tenantId, storeId: platformStore?.store_id || '', productCode: nextRow.key };
+      if (cardsAvailable && suggestShown) prefetchProductPanels(ids);
+      if (cardsAvailable && storesShown) prefetchStoreTrends(ids);
+      prefetchOrderWhy(store, nextRow.code, whyLoader);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [nextRow?.key, panelsBusy, store, suggestShown, storesShown]); // eslint-disable-line react-hooks/exhaustive-deps
   const assignQty = selected ? valueOf(selected) : 0;
 
   let orderContext = 'Loading order…';

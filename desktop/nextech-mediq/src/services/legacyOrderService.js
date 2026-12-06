@@ -160,8 +160,8 @@ export function legacyOrderHistory(storeName, productCode) {
   return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/order-history`);
 }
 
-export function legacyPurchaseDetails(storeName, productCode, mode) {
-  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/purchase-details${qs({ mode })}`);
+export function legacyPurchaseDetails(storeName, productCode, mode, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/purchase-details${qs({ mode })}`, options);
 }
 
 export function legacyPurchaseInvoice(storeName, params) {
@@ -172,12 +172,12 @@ export function legacySaleBill(storeName, params) {
   return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/sale-bill${qs(params)}`);
 }
 
-export function legacySalesDetails(storeName, productCode, mode) {
-  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/sales-details${qs({ mode })}`);
+export function legacySalesDetails(storeName, productCode, mode, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/sales-details${qs({ mode })}`, options);
 }
 
-export function legacyMonthlyStats(storeName, productCode, mode, months) {
-  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/monthly-stats${qs({ mode, months })}`);
+export function legacyMonthlyStats(storeName, productCode, mode, months, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/monthly-stats${qs({ mode, months })}`, options);
 }
 
 export function legacySuppliers(storeName, search) {
@@ -185,8 +185,8 @@ export function legacySuppliers(storeName, search) {
 }
 
 // Why this product is in the order: engine steps + 90-day sales (order_reason.py).
-export function legacyProductWhy(storeName, productCode) {
-  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${encodeURIComponent(productCode)}/why`);
+export function legacyProductWhy(storeName, productCode, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${encodeURIComponent(productCode)}/why`, options);
 }
 
 // Can this supplier's order be mailed? { ready, to: [...], reason }.
@@ -393,8 +393,8 @@ export async function legacyExportPendingOrder(storeName, splitSize, options = {
 
 // ----- Procurement (the newer platform-native engine) -----
 
-export function procurementStoreTrends(tenantId, storeId, productCode) {
-  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/store-trends${qs({ tenant_id: tenantId })}`);
+export function procurementStoreTrends(tenantId, storeId, productCode, options) {
+  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/store-trends${qs({ tenant_id: tenantId })}`, options);
 }
 
 // By Supplier price check: for every listed product, the picked supplier's
@@ -408,8 +408,8 @@ export function procurementPriceCheck(tenantId, storeId, supplierCodes, productC
   });
 }
 
-export function procurementProductSuggestions(tenantId, storeId, productCode) {
-  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/suggestions${qs({ tenant_id: tenantId })}`);
+export function procurementProductSuggestions(tenantId, storeId, productCode, options) {
+  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/suggestions${qs({ tenant_id: tenantId })}`, options);
 }
 
 export function procurementOrderItem(tenantId, orderItemId) {
@@ -732,8 +732,8 @@ export function exportSettingsDelete(storeName, supplierCode) {
 // ---- Fast-mover cover rule + store transfers (2026-11-29) -------------------
 // Deep non-moving check of a product at every other store of the tenant
 // (procurement/nonmoving_network.py): class, expiry, value, free qty.
-export function procurementNetworkStock(tenantId, storeId, productCode, coverDays = 18) {
-  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/network-stock${qs({ tenant_id: tenantId, cover_days: coverDays })}`);
+export function procurementNetworkStock(tenantId, storeId, productCode, coverDays = 18, options) {
+  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/network-stock${qs({ tenant_id: tenantId, cover_days: coverDays })}`, options);
 }
 
 // The current order's fast-mover lines (normal 13/18 vs fast 8/10 qty).

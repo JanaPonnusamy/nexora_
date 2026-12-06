@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { procurementNetworkStock, procurementProductSuggestions } from '../../services/legacyOrderService.js';
 import { pwIsWarehouseCard } from './procurementWorkspaceView.js';
+import { DETAIL_GET, detailFetch } from './detailQueue.js';
 
 const TAG_LABEL = { best: 'Best', frequent: 'Frequent', latest: 'Latest', live: 'Live', warehouse: 'Warehouse' };
 const TAG_TITLE = {
@@ -28,8 +29,8 @@ export function useProductSuggestions({ tenantId, storeId, productCode }) {
     let cancelled = false;
     setState({ loading: true, error: '', data: null });
     const t = setTimeout(() => {
-      procurementProductSuggestions(tenantId, storeId, productCode)
-        .then((data) => { cache.set(key, { at: Date.now(), data }); if (!cancelled) setState({ loading: false, error: '', data }); })
+      loadSuggestions(tenantId, storeId, productCode, 'now')
+        .then((data) => { if (!cancelled) setState({ loading: false, error: '', data }); })
         .catch((e) => { if (!cancelled) setState({ loading: false, error: e.message || 'Could not load suggestions.', data: null }); });
     }, 120);
     return () => { cancelled = true; clearTimeout(t); };
@@ -38,6 +39,27 @@ export function useProductSuggestions({ tenantId, storeId, productCode }) {
 }
 
 export function invalidateProductSuggestions() { cache.clear(); netCache.clear(); }
+
+// Through detailQueue.js: the selected row first, prefetch ('later') after it.
+function loadSuggestions(tenantId, storeId, productCode, priority) {
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  return detailFetch(`sg|${key}`, () => procurementProductSuggestions(tenantId, storeId, productCode, DETAIL_GET), priority)
+    .then((data) => { cache.set(key, { at: Date.now(), data }); return data; });
+}
+function loadNetwork(tenantId, storeId, productCode, priority) {
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  return detailFetch(`net|${key}`, () => procurementNetworkStock(tenantId, storeId, productCode, undefined, DETAIL_GET), priority)
+    .then((data) => { netCache.set(key, { at: Date.now(), data }); return data; });
+}
+
+/** Warm the next row's Supplier Recommendation + other-stores cards. */
+export function prefetchProductPanels({ tenantId, storeId, productCode }) {
+  if (!tenantId || !storeId || productCode == null) return;
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  const fresh = (m) => { const hit = m.get(key); return hit && Date.now() - hit.at < CACHE_MS; };
+  if (!fresh(cache)) loadSuggestions(tenantId, storeId, productCode, 'later').catch(() => {});
+  if (!fresh(netCache)) loadNetwork(tenantId, storeId, productCode, 'later').catch(() => {});
+}
 
 // Deep non-moving check of the product at every other store of the tenant
 // (procurement/nonmoving_network.py): class, expiry, value, free qty.
@@ -53,8 +75,8 @@ export function useNetworkStock({ tenantId, storeId, productCode }) {
     let cancelled = false;
     setState({ loading: true, error: '', data: null });
     const t = setTimeout(() => {
-      procurementNetworkStock(tenantId, storeId, productCode)
-        .then((data) => { netCache.set(key, { at: Date.now(), data }); if (!cancelled) setState({ loading: false, error: '', data }); })
+      loadNetwork(tenantId, storeId, productCode, 'now')
+        .then((data) => { if (!cancelled) setState({ loading: false, error: '', data }); })
         .catch((e) => { if (!cancelled) setState({ loading: false, error: e.message || 'Could not check the other stores.', data: null }); });
     }, 150);
     return () => { cancelled = true; clearTimeout(t); };

@@ -28,7 +28,9 @@ export function useOrderWhy(store, code, load) {
     let cancelled = false;
     const timer = setTimeout(() => {
       let p = whyCache.get(key);
-      if (!p) {
+      // A prefetch still on its way: ask again 'now' (detailQueue.js moves a
+      // queued one to the front, or re-asks if it was dropped).
+      if (!p || p.prefetch) {
         p = load(store, code);
         whyCache.set(key, p);
         if (whyCache.size > 300) whyCache.delete(whyCache.keys().next().value);
@@ -44,6 +46,16 @@ export function useOrderWhy(store, code, load) {
 
 // Clear cached answers (after a reload / new order run).
 export function invalidateOrderWhy() { whyCache.clear(); }
+
+/** Warm the next row's card. `load(store, code, 'later')` queues it behind the selected row. */
+export function prefetchOrderWhy(store, code, load) {
+  const key = store && code != null ? `${store}|${code}` : null;
+  if (!key || whyCache.has(key)) return;
+  const p = load(store, code, 'later');
+  p.prefetch = true;
+  whyCache.set(key, p);
+  p.then(() => { p.prefetch = false; }, () => { if (whyCache.get(key) === p) whyCache.delete(key); });
+}
 
 function oneLine(w) {
   if (w.engine === 'RULEBOOK') {

@@ -4,11 +4,26 @@
 // import with session dropped.
 import { useEffect, useState } from 'react';
 import { procurementStoreTrends } from '../../services/legacyOrderService.js';
+import { DETAIL_GET, detailFetch } from './detailQueue.js';
 import { TrendBars, TrendTip, fmtMonthLabel, trendMax } from './trendChart.jsx';
 
 const cache = new Map();
 const CACHE_MS = 3 * 60 * 1000;
 const SERIES = [{ key: 'in', label: 'In', cls: 'in' }, { key: 'out', label: 'Out', cls: 'out' }, { key: 'stock', label: 'Stock', cls: 'stock' }];
+
+function loadTrends(tenantId, storeId, productCode, priority) {
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  return detailFetch(`trend|${key}`, () => procurementStoreTrends(tenantId, storeId, productCode, DETAIL_GET), priority)
+    .then((data) => { cache.set(key, { at: Date.now(), data }); return data; });
+}
+
+/** Warm the next row's All Stores chart (detailQueue.js prefetch). */
+export function prefetchStoreTrends({ tenantId, storeId, productCode }) {
+  if (!tenantId || !storeId || productCode == null) return;
+  const hit = cache.get(`${tenantId}|${storeId}|${productCode}`);
+  if (hit && Date.now() - hit.at < CACHE_MS) return;
+  loadTrends(tenantId, storeId, productCode, 'later').catch(() => {});
+}
 
 function useStoreTrends({ tenantId, storeId, productCode }) {
   const [state, setState] = useState({ loading: false, error: '', data: null });
@@ -20,8 +35,8 @@ function useStoreTrends({ tenantId, storeId, productCode }) {
     let cancelled = false;
     setState({ loading: true, error: '', data: null });
     const t = setTimeout(() => {
-      procurementStoreTrends(tenantId, storeId, productCode)
-        .then((data) => { cache.set(key, { at: Date.now(), data }); if (!cancelled) setState({ loading: false, error: '', data }); })
+      loadTrends(tenantId, storeId, productCode, 'now')
+        .then((data) => { if (!cancelled) setState({ loading: false, error: '', data }); })
         .catch((e) => { if (!cancelled) setState({ loading: false, error: e.message || 'Could not load store trends.', data: null }); });
     }, 150);
     return () => { cancelled = true; clearTimeout(t); };

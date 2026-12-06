@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { legacyPurchaseDetails, legacySalesDetails, legacyMonthlyStats } from '../../services/legacyOrderService.js';
 import { TrendBars, TrendTip, fmtMonthLabel as fmtOwMonthLabel, trendMax } from './trendChart.jsx';
 import { asArray, fmtOwDate, fmtOwMoney, fmtOwPct, fmtOwQty, fmtOwSigned, owLandingPct } from './OwFormatters.js';
+import { DETAIL_GET, detailFetch, dropPrefetch, isSkipped, promote } from './detailQueue.js';
 
 // Ported verbatim from desktop/supplier-stock-client/src/OwIntelligencePanel.jsx
 // (owner instruction: copy logic/components unchanged, only adapt the API
@@ -53,22 +54,33 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
     return () => clearTimeout(t);
   }, [productCode, settledCode]);
 
-  const fetchDetails = useCallback((code) => {
+  // priority 'now' = the selected row; 'later' = neighbour prefetch, which
+  // waits behind it and is dropped when the cursor moves on (detailQueue.js).
+  const fetchDetails = useCallback((code, priority = 'now') => {
     if (!store || code == null) return Promise.resolve({ purchase: [], sales: [], monthly: [] });
     const key = intelKey(code);
     const hit = owIntelCacheGet(key);
-    if (hit) return hit;
+    if (hit) {
+      if (priority === 'now') ['p', 's', 'm'].forEach((part) => promote(`${key}|${part}`));
+      return hit;
+    }
+    const one = (part, call) => detailFetch(`${key}|${part}`, () => call(DETAIL_GET), priority)
+      .catch((e) => { if (isSkipped(e)) throw e; return exactRow ? null : []; });
     const p = Promise.all([
-      legacyPurchaseDetails(store, code, mode).catch(() => (exactRow ? null : [])),
-      legacySalesDetails(store, code, mode).catch(() => (exactRow ? null : [])),
-      legacyMonthlyStats(store, code, mode, trendMonths).catch(() => (exactRow ? null : []))
+      one('p', (o) => legacyPurchaseDetails(store, code, mode, o)),
+      one('s', (o) => legacySalesDetails(store, code, mode, o)),
+      one('m', (o) => legacyMonthlyStats(store, code, mode, trendMonths, o)),
     ]).then(([pp, ss, mm]) => {
       // Procurement (exactRow): a call that failed (HO unreachable) is not
       // cached as "no history" -- the next visit to the row asks again.
       if (pp === null || ss === null || mm === null) owIntelCache.delete(key);
       return { purchase: asArray(pp), sales: asArray(ss), monthly: asArray(mm), failed: pp === null && ss === null && mm === null };
     })
-      .catch(() => { owIntelCache.delete(key); return { purchase: [], sales: [], monthly: [] }; });
+      .catch((e) => {
+        owIntelCache.delete(key);
+        if (isSkipped(e)) throw e;
+        return { purchase: [], sales: [], monthly: [] };
+      });
     owIntelCacheSet(key, p);
     return p;
   }, [store, mode, exactRow]);
@@ -84,7 +96,10 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
     setPricedCode(null);
     const cached = Boolean(owIntelCacheGet(intelKey(settledCode)));
     if (!cached) setLoading(true);
+    dropPrefetch();
     fetchDetails(settledCode)
+      // A prefetch of this row dropped a moment ago: ask for it now instead.
+      .catch((e) => (isSkipped(e) ? fetchDetails(settledCode) : Promise.reject(e)))
       .then((data) => {
         if (cancelled) return;
         setPurchase(data.purchase);
@@ -98,14 +113,17 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
     return () => { cancelled = true; };
   }, [store, settledCode, mode, fetchDetails]);
 
+  // Neighbours are prefetched only once this row is on screen, one call at a
+  // time, so they never hold up the row the operator is looking at.
   useEffect(() => {
     if (!store || settledCode == null || !visibleCodes?.length) return;
+    if (pricedCode == null || String(pricedCode) !== String(settledCode)) return;
     const idx = visibleCodes.indexOf(settledCode);
     if (idx < 0) return;
     const ahead = visibleCodes.slice(idx + 1, idx + 1 + 4);
     const behind = idx > 0 ? [visibleCodes[idx - 1]] : [];
-    [...ahead, ...behind].forEach((code) => { if (code != null) fetchDetails(code); });
-  }, [store, settledCode, mode, visibleCodes, fetchDetails]);
+    [...ahead, ...behind].forEach((code) => { if (code != null) fetchDetails(code, 'later').catch(() => {}); });
+  }, [store, settledCode, pricedCode, mode, visibleCodes, fetchDetails]);
 
   useEffect(() => {
     const publish = onLatestRef.current;
