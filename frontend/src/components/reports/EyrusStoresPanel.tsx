@@ -58,7 +58,7 @@ export function EyrusStoresPanel({ tenantId, onClose }: { tenantId: string; onCl
       mark(s.store_id, { state: 'error', text: 'No WhatsApp group linked' })
       return
     }
-    mark(s.store_id, { state: 'busy', text: `Sending to ${s.group_name}…` })
+    mark(s.store_id, { state: 'busy', text: `Sending to ${s.group_name}… (about 40 s)` })
     try {
       const blob = await reportsService.eyrusImage(tenantId, s.store_id)
       const file = new File([blob], eyrusFileName(s.store_code), { type: 'image/png' })
@@ -92,12 +92,17 @@ export function EyrusStoresPanel({ tenantId, onClose }: { tenantId: string; onCl
     }
   }
 
+  // One send at a time: a send takes ~40 s, and buttons left enabled meanwhile
+  // sent NMC/NMA their sheet twice (2026-12-06).
   const sendOne = async (s: EyrusStore) => {
+    setRunning(true)
     setError('')
     try {
       await send(s, await defaultProfile())
     } catch (err) {
       setError(message(err, 'WhatsApp is not available.'))
+    } finally {
+      setRunning(false)
     }
   }
 

@@ -43,15 +43,29 @@ def _stores(tenant_id):
 
 
 def store_group(store_code):
-    """The store's WhatsApp group (or first contact) from Order Automation."""
+    """The store's WhatsApp group (or first contact) from Order Automation;
+    failing that, a saved WhatsApp group named for the store ("NMV GROUP" --
+    NMV has its group saved in WhatsApp Profiles but no ORDER_GENERATED link)."""
     try:
         from modules.legacy_order import auto_order_entry
 
         targets = auto_order_entry.get_message_setting(store_code, GROUP_MESSAGE_TYPE)["targets"]
-        return targets[0]["name"] if targets else None
+        if targets:
+            return targets[0]["name"]
     except Exception:
         logger.exception("[RG_SALES] group lookup failed for %s", store_code)
-        return None
+    try:
+        from modules.whatsapp import service as wa
+
+        code = str(store_code or "").strip().upper()
+        for t in wa._load_targets():
+            name = " ".join(str(t.get("target_name") or "").split())
+            if (t.get("target_kind") == "group" and t.get("is_active") and t.get("can_send")
+                    and name.upper().split(" ")[0] == code):
+                return name
+    except Exception:
+        logger.exception("[RG_SALES] saved-group lookup failed for %s", store_code)
+    return None
 
 
 def stores(tenant_id):
