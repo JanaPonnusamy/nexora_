@@ -222,7 +222,7 @@ def _money(v):
 def _message(ref, source_code, store_code, rows, actor):
     now = datetime.now()
     lines = [f"{ref} · {source_code} → {store_code} bills checked & approved",
-             f"{now:%d/%m/%Y} {now.strftime('%I:%M %p').lstrip('0')} · checked by {actor}", ""]
+             f"{now:%d/%m/%Y} {now.strftime('%I:%M %p').lstrip('0')} · Sent by {actor}", ""]
     total = 0.0
     for i, r in enumerate(rows, 1):
         total += float(r["amount"] or 0)
