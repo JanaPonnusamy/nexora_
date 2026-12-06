@@ -33,13 +33,14 @@ import {
 } from '../../services/legacyOrderService.js';
 import { AbnormalMark, AbnormalSalesStrip, useAbnormalSales } from './abnormalSales.jsx';
 import { PW_DOCKS, PW_PANEL_DEFS, pwAssignRefusal, pwCollapseRows, pwColumnOrder, pwCompareSuppliers, pwColumnWidth, pwExportGuard, pwFinalizePlan, pwGrnForSelection, pwKey, pwNormalizePanels, pwOfferRemark, pwOfferText, pwQtyKeyAction, pwSupplierLine, pwWholeQty } from './procurementWorkspaceView.js';
-import { SuggestionPanel, invalidateProductSuggestions, prefetchProductPanels, useNetworkStock, useProductSuggestions } from './suggestionPanel.jsx';
+import { SuggestionPanel, invalidateProductSuggestions, useNetworkStock, useProductSuggestions } from './suggestionPanel.jsx';
 import {
   CoverCell, FastMoversCard, TransferCell, TransfersCard, setCoverRule, useOpenTransfers, useOrderCover,
 } from './coverTransfers.jsx';
 import { legacyCreateTransfer } from '../../services/legacyOrderService.js';
-import { StoreTrendsPanel, prefetchStoreTrends } from './storeTrends.jsx';
+import { StoreTrendsPanel } from './storeTrends.jsx';
 import { DETAIL_GET, detailFetch, dropPrefetch } from './detailQueue.js';
+import { forgetPreloaded, useDetailPreload } from './detailPreload.js';
 import { SupplierCompareBadge, SupplierCompareCard, useSupplierCompare } from './supplierCompare.jsx';
 import WebPanel from './webPanel.jsx';
 import { SiteCheckBar, SiteMark, useSiteCheck } from './siteCheckBar.jsx';
@@ -55,7 +56,7 @@ import { orderCache } from './orderCacheSync.js';
 import { clearStoreGridCache, gridCacheKey, readGridCacheEntry, writeGridCache } from './gridRowsCache.js';
 import { GridCacheChip } from './GridCacheChip.jsx';
 import OrderMailSentCard from './OrderMailSentCard.jsx';
-import { OrderWhyCard, OrderWhyDialog, invalidateOrderWhy, prefetchOrderWhy, useOrderWhy } from './OrderWhy.jsx';
+import { OrderWhyCard, OrderWhyDialog, invalidateOrderWhy, useOrderWhy } from './OrderWhy.jsx';
 import { PageTitleIcon } from '../../ui/PageTitleIcon.jsx';
 import { PriceMark, PriceSummaryChip, PriceWhyDialog } from './priceCheck.jsx';
 import { OwExportCard, OwSupplierPicker, OW_EXPORT_COLUMN_DEFS } from './OwSharedControls.jsx';
@@ -1935,26 +1936,23 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const holding = otherStores.filter((s) => Number(s.stock) > 0).length + (Number(selected?.stock) > 0 ? 1 : 0);
   const latestCard = suggestions.suppliers.find((s) => s.tags?.includes('latest'));
   const latestPurchase = pwGrnForSelection(latestGrn, selected?.key);
-  const visibleCodes = useMemo(() => visible.map((r) => r.code), [visible]);
   const cardsAvailable = Boolean(platformStore && tenantId);
 
-  // The next row's side panels load behind the selected row's (detailQueue.js),
-  // so arrow-down lands on filled cards. Whatever has not started is dropped
-  // as soon as the cursor moves.
-  const nextRow = selectedIndex >= 0 ? visible[selectedIndex + 1] || null : null;
-  const suggestShown = shownPanels.some((p) => p.key === 'suggest');
-  const storesShown = shownPanels.some((p) => p.key === 'stores');
+  // Every panel of the rows ahead of the cursor is preloaded in batches
+  // (detailPreload.js), behind the selected row's own calls (detailQueue.js),
+  // so arrow-down lands on filled cards. Batches not started yet are dropped
+  // when the cursor moves and re-planned from the new row.
   useEffect(() => { dropPrefetch(); }, [selectedKey, store]);
-  useEffect(() => {
-    if (!nextRow) return undefined;
-    const t = setTimeout(() => {
-      const ids = { tenantId, storeId: platformStore?.store_id || '', productCode: nextRow.key };
-      if (cardsAvailable && suggestShown) prefetchProductPanels(ids);
-      if (cardsAvailable && storesShown) prefetchStoreTrends(ids);
-      prefetchOrderWhy(store, nextRow.code, whyLoader);
-    }, 200);
-    return () => clearTimeout(t);
-  }, [nextRow?.key, store, suggestShown, storesShown]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { forgetPreloaded(store); }, [store, reloadTick]);
+  useDetailPreload({
+    enabled: Boolean(store) && !hidden,
+    store,
+    tenantId: cardsAvailable ? tenantId : '',
+    storeId: cardsAvailable ? platformStore?.store_id || '' : '',
+    months: PW_TREND_FIT.fetch,
+    rows: visible,
+    index: selectedIndex,
+  });
   const assignQty = selected ? valueOf(selected) : 0;
 
   let orderContext = 'Loading order…';
@@ -2105,7 +2103,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
           trendFit={PW_TREND_FIT}
           store={detailStore}
           productCode={detailCode}
-          visibleCodes={peek ? [] : visibleCodes}
+          visibleCodes={[]}
           mode="local"
           onError={setError}
           onPurchaseSelect={(row) => setRecord({ kind: 'purchase', row, productCode: detailCode, store: detailStore })}
@@ -2646,7 +2644,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
           // Publishes the latest GRN to Product Summary even when the
           // Purchase panel is hidden (no section of its own; shared cache).
           <IntelPanel key="latest-grn" sections={[]} trendFit={PW_TREND_FIT} store={store} productCode={selected?.code ?? null}
-            visibleCodes={visibleCodes} mode="local" onError={setError} onLatest={onLatestPurchase} />
+            visibleCodes={[]} mode="local" onError={setError} onLatest={onLatestPurchase} />
         )}
       </div>
 

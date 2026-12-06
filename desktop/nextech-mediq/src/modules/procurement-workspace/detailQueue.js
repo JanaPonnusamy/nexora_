@@ -32,6 +32,14 @@ function start(task) {
   task.started = true;
   let p;
   try { p = Promise.resolve(task.fn()); } catch (err) { p = Promise.reject(err); }
+  // One retry, 1 s later, when HO dropped the call or failed (status 0 / 5xx):
+  // a backend restart or a busy moment must not leave the panel on an error.
+  p = p.catch((err) => {
+    const status = Number(err?.status);
+    if (task.retried || !(status === 0 || status >= 500)) throw err;
+    task.retried = true;
+    return new Promise((r) => setTimeout(r, 1000)).then(() => task.fn());
+  });
   p.then(task.resolve, task.reject).finally(() => {
     active -= 1;
     if (task.later) activeLater -= 1;

@@ -393,6 +393,11 @@ export async function legacyExportPendingOrder(storeName, splitSize, options = {
 
 // ----- Procurement (the newer platform-native engine) -----
 
+// Several products' Procurement row details in one call (legacy_order/detail_bundle.py).
+export function legacyDetailsBundle(storeName, codes, { tenantId, storeId, months } = {}, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/details-bundle${qs({ codes: codes.join(','), tenant_id: tenantId, store_id: storeId, months })}`, options);
+}
+
 export function procurementStoreTrends(tenantId, storeId, productCode, options) {
   return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/store-trends${qs({ tenant_id: tenantId })}`, options);
 }

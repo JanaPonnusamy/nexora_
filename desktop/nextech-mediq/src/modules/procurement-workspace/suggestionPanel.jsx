@@ -17,25 +17,36 @@ const TAG_TITLE = {
 };
 
 const cache = new Map();
-const CACHE_MS = 3 * 60 * 1000;
+const CACHE_MS = 10 * 60 * 1000;
+
+// What a hook shows for `key` right now: its own state once it belongs to this
+// key, else a fresh cached answer (preloaded rows render on the first frame,
+// never the previous row's cards), else loading.
+function current(state, key, map) {
+  if (state.key === key) return state;
+  const hit = key ? map.get(key) : null;
+  if (hit && Date.now() - hit.at < CACHE_MS) return { key, loading: false, error: '', data: hit.data };
+  return { key, loading: Boolean(key), error: '', data: null };
+}
 
 export function useProductSuggestions({ tenantId, storeId, productCode }) {
   const [state, setState] = useState({ loading: false, error: '', data: null });
   const key = tenantId && storeId && productCode != null ? `${tenantId}|${storeId}|${productCode}` : '';
   useEffect(() => {
-    if (!key) { setState({ loading: false, error: '', data: null }); return undefined; }
+    if (!key) { setState({ key, loading: false, error: '', data: null }); return undefined; }
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ loading: false, error: '', data: hit.data }); return undefined; }
+    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ key, loading: false, error: '', data: hit.data }); return undefined; }
     let cancelled = false;
-    setState({ loading: true, error: '', data: null });
+    setState({ key, loading: true, error: '', data: null });
     const t = setTimeout(() => {
       loadSuggestions(tenantId, storeId, productCode, 'now')
-        .then((data) => { if (!cancelled) setState({ loading: false, error: '', data }); })
-        .catch((e) => { if (!cancelled) setState({ loading: false, error: e.message || 'Could not load suggestions.', data: null }); });
+        .then((data) => { if (!cancelled) setState({ key, loading: false, error: '', data }); })
+        .catch((e) => { if (!cancelled) setState({ key, loading: false, error: e.message || 'Could not load suggestions.', data: null }); });
     }, 120);
     return () => { cancelled = true; clearTimeout(t); };
   }, [key, tenantId, storeId, productCode]);
-  return { ...state, suppliers: state.data?.suppliers || [], otherStores: state.data?.other_stores || [] };
+  const shown = current(state, key, cache);
+  return { ...shown, suppliers: shown.data?.suppliers || [], otherStores: shown.data?.other_stores || [] };
 }
 
 export function invalidateProductSuggestions() { cache.clear(); netCache.clear(); }
@@ -50,6 +61,13 @@ function loadNetwork(tenantId, storeId, productCode, priority) {
   const key = `${tenantId}|${storeId}|${productCode}`;
   return detailFetch(`net|${key}`, () => procurementNetworkStock(tenantId, storeId, productCode, undefined, DETAIL_GET), priority)
     .then((data) => { netCache.set(key, { at: Date.now(), data }); return data; });
+}
+
+/** Preloaded cards for a row (detailPreload.js). */
+export function seedProductPanels({ tenantId, storeId, productCode }, { suggestions, network }) {
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  if (suggestions) cache.set(key, { at: Date.now(), data: suggestions });
+  if (network) netCache.set(key, { at: Date.now(), data: network });
 }
 
 /** Warm the next row's Supplier Recommendation + other-stores cards. */
@@ -69,20 +87,21 @@ export function useNetworkStock({ tenantId, storeId, productCode }) {
   const [tick, setTick] = useState(0);
   const key = tenantId && storeId && productCode != null ? `${tenantId}|${storeId}|${productCode}` : '';
   useEffect(() => {
-    if (!key) { setState({ loading: false, error: '', data: null }); return undefined; }
+    if (!key) { setState({ key, loading: false, error: '', data: null }); return undefined; }
     const hit = netCache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ loading: false, error: '', data: hit.data }); return undefined; }
+    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ key, loading: false, error: '', data: hit.data }); return undefined; }
     let cancelled = false;
-    setState({ loading: true, error: '', data: null });
+    setState({ key, loading: true, error: '', data: null });
     const t = setTimeout(() => {
       loadNetwork(tenantId, storeId, productCode, 'now')
-        .then((data) => { if (!cancelled) setState({ loading: false, error: '', data }); })
-        .catch((e) => { if (!cancelled) setState({ loading: false, error: e.message || 'Could not check the other stores.', data: null }); });
+        .then((data) => { if (!cancelled) setState({ key, loading: false, error: '', data }); })
+        .catch((e) => { if (!cancelled) setState({ key, loading: false, error: e.message || 'Could not check the other stores.', data: null }); });
     }, 150);
     return () => { cancelled = true; clearTimeout(t); };
   }, [key, tenantId, storeId, productCode, tick]);
   const refresh = () => { netCache.delete(key); setTick((n) => n + 1); };
-  return { ...state, stores: state.data?.stores || [], refresh };
+  const shown = current(state, key, netCache);
+  return { ...shown, stores: shown.data?.stores || [], refresh };
 }
 
 const NET_CLASS_TONE = {

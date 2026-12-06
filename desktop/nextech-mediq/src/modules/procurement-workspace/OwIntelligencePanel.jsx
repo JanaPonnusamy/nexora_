@@ -10,7 +10,7 @@ import { DETAIL_GET, detailFetch, dropPrefetch, isSkipped, promote } from './det
 // session)` calls became direct service imports with `session` dropped.
 
 const owIntelCache = new Map();
-const OW_INTEL_TTL_MS = 5 * 60 * 1000;
+const OW_INTEL_TTL_MS = 10 * 60 * 1000;
 function owIntelCacheGet(key) {
   const hit = owIntelCache.get(key);
   if (!hit) return null;
@@ -20,6 +20,21 @@ function owIntelCacheGet(key) {
 function owIntelCacheSet(key, promise) {
   owIntelCache.set(key, { promise, at: Date.now() });
   if (owIntelCache.size > 400) owIntelCache.delete(owIntelCache.keys().next().value);
+  promise.then((data) => {
+    if (data && !data.failed && owIntelCache.get(key)?.promise === promise) owIntelReady.set(key, data);
+  }, () => {});
+}
+// Answers already in hand, read synchronously: a preloaded row renders its
+// figures on the first frame instead of flashing "Loading…" (detailPreload.js).
+const owIntelReady = new Map();
+function owIntelReadyGet(key) {
+  return owIntelCacheGet(key) ? owIntelReady.get(key) || null : (owIntelReady.delete(key), null);
+}
+
+/** Preloaded Purchase / Sales / Trend for a row (detailPreload.js). Same key as OrderIntelligence. */
+export function seedOrderIntelligence(store, mode, months, code, { purchase, sales, monthly }) {
+  owIntelCacheSet(`${store}|${mode}|${code}${months ? `|m${months}` : ''}`,
+    Promise.resolve({ purchase: asArray(purchase), sales: asArray(sales), monthly: asArray(monthly), failed: false }));
 }
 
 function owLatestByDate(rows, field) {
@@ -147,12 +162,13 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
   // Procurement (exactRow): show Purchase / Sales / Trend only once they
   // belong to the highlighted row. Until then the panels say Loading, never
   // the previous row's figures (a slow HO link used to hold them for rows).
-  const stale = exactRow && !empty && (pricedCode == null || String(pricedCode) !== String(productCode));
-  const loadFailed = exactRow && !stale && failed;
-  const purchaseRows = stale ? [] : purchase;
-  const salesRows = stale ? [] : sales;
-  const monthlyRows = stale ? [] : monthly;
-  const busy = loading || stale;
+  const ready = exactRow && !empty && String(pricedCode) !== String(productCode) ? owIntelReadyGet(intelKey(productCode)) : null;
+  const stale = exactRow && !empty && !ready && (pricedCode == null || String(pricedCode) !== String(productCode));
+  const loadFailed = exactRow && !stale && !ready && failed;
+  const purchaseRows = ready ? ready.purchase : stale ? [] : purchase;
+  const salesRows = ready ? ready.sales : stale ? [] : sales;
+  const monthlyRows = ready ? ready.monthly : stale ? [] : monthly;
+  const busy = (loading && !ready) || stale;
   const emptyText = (none) => (empty ? 'Select a product.' : busy ? 'Loading…' : loadFailed ? 'Could not load — HO not reachable. Move away and back to retry.' : none);
 
   const sectionMap = {

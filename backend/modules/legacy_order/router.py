@@ -1891,6 +1891,33 @@ def sale_bill_lines(store_name: str, bnumber: str, bill_date: str = ""):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@router.get("/qty-check/{store_name}/details-bundle")
+def qty_check_details_bundle(
+    store_name: str,
+    codes: str = Query(..., description="Comma-separated product codes (max 20)"),
+    tenant_id: Optional[str] = Query(None),
+    store_id: Optional[str] = Query(None),
+    months: Optional[int] = Query(None, ge=1, le=24),
+    parts: Optional[str] = Query(None, description="Comma-separated subset of the parts; default all"),
+    current_user: dict = Depends(get_current_user),
+):
+    """Purchase / Sales / Trend / Why + Supplier Recommendation / other stores /
+    All Stores trend for several products at once (detail_bundle.py) -- the
+    Procurement workspace preloads the rows ahead of the cursor with it."""
+    from dependencies.store_scope import assert_tenant_access
+    from modules.legacy_order import detail_bundle
+    if tenant_id:
+        assert_tenant_access(current_user, tenant_id)
+    wanted = [p.strip() for p in parts.split(",")] if parts else detail_bundle.PARTS
+    try:
+        result = detail_bundle.bundle(store_name, codes.split(","), tenant_id, store_id, months, wanted)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="Store not found")
+    return result
+
+
 @router.get("/qty-check/{store_name}/{product_code}/purchase-details")
 def qty_check_purchase_details(store_name: str, product_code: int, mode: str = "local"):
     try:
