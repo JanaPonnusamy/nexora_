@@ -25,22 +25,28 @@ function cell(value: unknown, col: ReportColumn): string {
 
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/
 
-// EYRUS 7-day sheet colours -- the legacy DataGridView rules, the same ones
-// the server PNG uses (backend/modules/reports/rg_sales.py cell_style).
+// EYRUS 7-day sheet: column group (own header colour, body tint, thick rule
+// between groups) and the cell colour -- the same rules the server PNG uses
+// (backend/modules/reports/rg_sales.py cell_style).
+function eyrusColClass(key: string): string {
+  if (key === 'ProductCode' || key === 'ProductName') return 'eyr-c-name'
+  if (DAY_KEY.test(key)) return 'eyr-c-day'
+  if (key === 'SaleQty') return 'eyr-c-total'
+  return key === 'Stock' ? 'eyr-c-stock' : 'eyr-c-remarks'
+}
+
 function eyrusCellClass(row: Record<string, unknown>, key: string): string {
   const dead = row.Dead === true
-  if (key === 'Remarks') return row.Expiry ? 'eyr-expiry' : dead ? 'eyr-dead-soft' : ''
-  if (dead && key !== 'ProductCode') return 'eyr-dead'
+  const col = eyrusColClass(key)
+  if (col === 'eyr-c-remarks') return row.Expiry ? 'eyr-expiry' : dead ? 'eyr-dead-soft' : ''
+  if (dead) return col === 'eyr-c-total' || col === 'eyr-c-stock' ? 'eyr-dead' : 'eyr-dead-soft'
   const q = Number(row[key] ?? 0)
-  if (key === 'Stock') {
+  if (col === 'eyr-c-stock') {
     if (q <= 0) return 'eyr-nil'
     return q < Number(row.SaleQty ?? 0) ? 'eyr-low' : ''
   }
-  if (key === 'SaleQty' || DAY_KEY.test(key)) {
-    if (q < 0) return 'eyr-return'
-    if (q > 0) return key === 'SaleQty' ? 'eyr-total' : 'eyr-sold'
-  }
-  return ''
+  if (q < 0) return 'eyr-return'
+  return col === 'eyr-c-day' && q > 0 ? 'eyr-sold' : ''
 }
 
 function toCsv(result: ReportResult): string {
@@ -288,7 +294,7 @@ export default function ReportsPage() {
           {Number(meta.skipped ?? 0) > 0 && <span>{String(meta.skipped)} left out (nil stock / not carried)</span>}
           <span>Group: <b>{meta.group_name ? String(meta.group_name) : 'not linked'}</b></span>
           <span className="eyr-legend">
-            <i className="eyr-sold" /> Sold <i className="eyr-total" /> 7-day sale <i className="eyr-dead" /> No sale, stock on hand
+            <i className="eyr-sold" /> Sold <i className="eyr-dead-soft" /> No sale, stock on hand
             <i className="eyr-nil" /> Nil stock <i className="eyr-low" /> Stock &lt; 7-day sale <i className="eyr-return" /> Return
             <i className="eyr-expiry" /> Short expiry / expired
           </span>
@@ -305,13 +311,13 @@ export default function ReportsPage() {
         <div className="rpt-tablewrap">
           <table className={`rpt-table${isEyrus ? ' rpt-eyrus' : ''}`}>
             <thead>
-              <tr>{result.columns.map((c) => <th key={c.key} className={`rpt-${c.align}`}>{c.label}</th>)}</tr>
+              <tr>{result.columns.map((c) => <th key={c.key} className={`rpt-${c.align}${isEyrus ? ` ${eyrusColClass(c.key)}` : ''}`}>{c.label}</th>)}</tr>
             </thead>
             <tbody>
               {result.rows.map((row, i) => (
                 <tr key={i} className={isEyrus ? 'eyr-row' : undefined}>
                   {result.columns.map((c) => (
-                    <td key={c.key} className={`rpt-${c.align}${isEyrus ? ` ${eyrusCellClass(row, c.key)}` : ''}`}>
+                    <td key={c.key} className={`rpt-${c.align}${isEyrus ? ` ${eyrusColClass(c.key)} ${eyrusCellClass(row, c.key)}` : ''}`}>
                       {cell(row[c.key], c)}
                     </td>
                   ))}
@@ -319,7 +325,7 @@ export default function ReportsPage() {
               ))}
               {result.summary && (
                 <tr className="rpt-total">
-                  {result.columns.map((c) => <td key={c.key} className={`rpt-${c.align}`}>{cell(result.summary![c.key], c)}</td>)}
+                  {result.columns.map((c) => <td key={c.key} className={`rpt-${c.align}${isEyrus ? ` ${eyrusColClass(c.key)}` : ''}`}>{cell(result.summary![c.key], c)}</td>)}
                 </tr>
               )}
             </tbody>
