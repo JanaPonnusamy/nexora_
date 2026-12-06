@@ -105,6 +105,13 @@ function defaultDateRange() {
   return { dateFrom: fmt(2), dateTo: fmt(1) }
 }
 
+// Local calendar date (toISOString is UTC: before 05:30 IST it is still yesterday).
+function tomorrowLocal() {
+  const d = new Date()
+  d.setDate(d.getDate() + 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 export default function WarehouseBillExportPage() {
   const [tenants, setTenants] = useState<Tenant[]>([])
   const [tenantId, setTenantId] = useState('')
@@ -297,7 +304,8 @@ export default function WarehouseBillExportPage() {
     }
   }
 
-  const [bulkCutoff, setBulkCutoff] = useState('2026-08-01')
+  // Opens on tomorrow, so "Approve all before" covers every bill up to today.
+  const [bulkCutoff, setBulkCutoff] = useState(tomorrowLocal)
 
   async function approveBefore() {
     if (!bulkCutoff) return
