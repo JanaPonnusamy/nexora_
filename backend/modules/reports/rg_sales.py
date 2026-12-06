@@ -148,7 +148,7 @@ def build(tenant_id, store_id):
                 {"key": "ProductName", "label": "ProductName", "align": "left", "format": None}]
                + [{"key": k, "label": d.strftime("%b %d"), "align": "right", "format": "int"}
                   for d, k in zip(days, day_keys)]
-               + [{"key": "SaleQty", "label": "SaleQty", "align": "right", "format": "int"},
+               + [{"key": "SaleQty", "label": "7-Day Sale", "align": "right", "format": "int"},
                   {"key": "Stock", "label": "Stock", "align": "right", "format": "int"},
                   {"key": "Remarks", "label": "Remarks", "align": "left", "format": None}])
     summary = {"ProductName": "Total", **totals, "SaleQty": sum(totals.values()),
@@ -171,53 +171,67 @@ def build(tenant_id, store_id):
 
 
 # ---- image -------------------------------------------------------------------
-# Legacy DataGridView colours (System.Drawing.Color names).
-LIGHT_STEEL_BLUE = (176, 196, 222)   # header
-LIGHT_CYAN = (224, 255, 255)         # alternate rows
-LIGHT_GREEN = (144, 238, 144)        # sold that day
-LIGHT_YELLOW = (255, 255, 224)       # 7-day total
-RED = (255, 0, 0)                    # no sale in 7 days with stock on hand
-MISTY_ROSE = (255, 210, 210)         # remarks of a no-sale row
-DARK_ORANGE = (255, 140, 0)          # nil stock
-GOLD = (255, 215, 0)                 # stock below the week's sale
-LIGHT_PINK = (255, 182, 193)         # net return (negative qty)
-PLUM = (221, 160, 221)               # remarks with short expiry / expired stock
-BEIGE = (245, 245, 220)              # total row
-DARK_BLUE = (0, 0, 139)
-WHITE = (255, 255, 255)
-GRID = (192, 192, 192)
-INK, MUTED = (20, 24, 31), (90, 98, 110)
+# Muted conditional colours (Excel-style tint + dark text) so a mostly unsold
+# sheet doesn't turn into a wall of red; column groups carry their own header
+# colour and body tint, split by thick rules, inside a thick outer border.
+INK, MUTED, WHITE = (20, 24, 31), (110, 118, 130), (255, 255, 255)
+GRID, RULE = (205, 210, 218), (45, 55, 72)
+ROW_A, ROW_B = (255, 255, 255), (246, 248, 250)
+NAME_A, NAME_B = (250, 251, 253), (240, 243, 247)   # product column
+TOTAL_A, TOTAL_B = (255, 250, 230), (252, 244, 214)  # 7-day sale column
+STOCK_A, STOCK_B = (236, 244, 253), (224, 236, 250)  # stock column
+HEAD = {"name": ((70, 90, 120), WHITE), "day": ((176, 196, 222), INK),
+        "total": ((233, 211, 120), INK), "stock": ((140, 180, 225), INK), "remarks": ((210, 214, 222), INK)}
+
+GREEN = ((198, 239, 206), (0, 97, 0))          # sold that day
+ROSE = ((255, 236, 238), (156, 0, 6))          # no-sale row, quiet
+SOFT_RED = ((255, 199, 206), (156, 0, 6))      # no-sale total / stock
+PEACH = ((252, 213, 180), (151, 71, 6))        # nil stock
+AMBER = ((255, 235, 156), (130, 85, 0))        # stock below the week's sale
+RETURN = ((214, 230, 250), (0, 64, 133))       # net return (negative qty)
+EXPIRY = ((236, 218, 245), (100, 30, 110))     # short expiry / expired remark
+TOTAL_ROW = ((232, 236, 242), (20, 40, 90))
 
 
 def _is_day(key):
     return len(key) == 10 and key[4] == "-"
 
 
+def _kind(key):
+    if key in ("ProductCode", "ProductName"):
+        return "name"
+    if _is_day(key):
+        return "day"
+    return {"SaleQty": "total", "Stock": "stock"}.get(key, "remarks")
+
+
 def cell_style(row, key):
-    """(background, text colour, bold) for one cell -- the web grid follows the
-    same rules (ReportsPage eyrusCellClass)."""
+    """(background or None, text colour, bold) for one cell -- the web grid
+    follows the same rules (ReportsPage eyrusCellClass)."""
     dead = row.get("Dead")
-    if key == "Remarks":
+    kind = _kind(key)
+    if kind == "remarks":
         if row.get("Expiry"):
-            return PLUM, INK, True
-        return (MISTY_ROSE if dead else None), INK, False
-    if dead and key != "ProductCode":   # the whole week, total and stock in red
-        return RED, WHITE, True
-    if key == "Stock":
-        stock, sold = row.get("Stock") or 0, row.get("SaleQty") or 0
-        if stock <= 0:
-            return DARK_ORANGE, WHITE, True
-        if stock < sold:
-            return GOLD, INK, True
-        return None, INK, False
-    if key == "SaleQty" or _is_day(key):
-        q = row.get(key) or 0
-        if q < 0:
-            return LIGHT_PINK, INK, True
-        if q > 0:
-            return (LIGHT_YELLOW if key == "SaleQty" else LIGHT_GREEN), INK, True
-        return None, MUTED, False
-    return None, INK, False
+            return EXPIRY[0], EXPIRY[1], True
+        return (ROSE[0] if dead else None), (ROSE[1] if dead else INK), False
+    if kind == "name":
+        if dead:
+            return ROSE[0], ROSE[1], key == "ProductName"
+        return None, INK, key == "ProductName"
+    if dead:
+        return (SOFT_RED[0], SOFT_RED[1], True) if kind in ("total", "stock") else (ROSE[0], ROSE[1], False)
+    q = row.get(key) or 0
+    if kind == "stock":
+        if q <= 0:
+            return PEACH[0], PEACH[1], True
+        if q < (row.get("SaleQty") or 0):
+            return AMBER[0], AMBER[1], True
+        return None, INK, True
+    if q < 0:
+        return RETURN[0], RETURN[1], True
+    if kind == "total":
+        return None, INK, q > 0
+    return (GREEN[0], GREEN[1], True) if q > 0 else (None, MUTED, False)
 
 
 def _font(size, bold=False):
@@ -247,6 +261,16 @@ def _wrap(d, text, font, width):
     return lines or [""]
 
 
+def _base(kind, odd):
+    if kind == "name":
+        return NAME_B if odd else NAME_A
+    if kind == "total":
+        return TOTAL_B if odd else TOTAL_A
+    if kind == "stock":
+        return STOCK_B if odd else STOCK_A
+    return ROW_B if odd else ROW_A
+
+
 def render(result):
     """PNG bytes of one store's sheet."""
     from PIL import Image, ImageDraw
@@ -256,21 +280,20 @@ def render(result):
     f_title, f_sub, f_head, f_head_s = _font(30, True), _font(17), _font(16, True), _font(12)
     f_cell, f_cell_b, f_legend = _font(16), _font(16, True), _font(15)
 
-    widths = [120, 440] + [88] * len(days) + [100, 92, 560]
+    widths = [120, 440] + [88] * len(days) + [110, 96, 560]
     keys = ["ProductCode", "ProductName"] + meta["days"] + ["SaleQty", "Stock", "Remarks"]
     M, title_h, legend_h, head_h, line_h, pad = 28, 96, 40, 52, 20, 9
     W = M * 2 + sum(widths)
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     rem_w = widths[-1] - 16
-    # Remarks wrap: one point per line where the line is full.
     heights = [max(1, len(_wrap(probe, r.get("Remarks"), f_cell_b if r.get("Expiry") else f_cell, rem_w))) * line_h
                + pad * 2 for r in rows]
     sum_h = line_h + pad * 2
-    H = M + title_h + legend_h + head_h + sum(heights) + (sum_h if summary else 0) + 44 + M
-    img = Image.new("RGB", (W, H), (245, 245, 245))
+    H = M + title_h + legend_h + head_h + sum(heights) + (sum_h if summary else 0) + 48 + M
+    img = Image.new("RGB", (W, H), (245, 246, 248))
     d = ImageDraw.Draw(img)
 
-    d.text((M, M), f"{meta['store_name']} ({meta['store_code']})  ·  {meta['supplier']}", font=f_title, fill=DARK_BLUE)
+    d.text((M, M), f"{meta['store_name']} ({meta['store_code']})  ·  {meta['supplier']}", font=f_title, fill=(20, 40, 90))
     span = f"{days[0]:%d %b %Y} – {days[-1]:%d %b %Y}"
     d.text((M, M + 44), f"Last {len(days)} days sales  ·  {span}  ·  {meta['listed']} products  ·  "
                         f"{meta['no_sale']} with stock but no sale  ·  {meta['skipped']} left out "
@@ -278,32 +301,35 @@ def render(result):
 
     y = M + title_h
     x = M
-    for color, label in ((LIGHT_GREEN, "Sold that day"), (LIGHT_YELLOW, "7-day sale"),
-                         (RED, "No sale in 7 days, stock on hand"), (DARK_ORANGE, "Nil stock"),
-                         (GOLD, "Stock < 7-day sale"), (LIGHT_PINK, "Return"),
-                         (PLUM, f"Short expiry (≤{meta['short_expiry_days']} days) / expired")):
-        d.rectangle((x, y + 5, x + 20, y + 23), fill=color, outline=GRID)
+    for (bg, fg), label in ((GREEN, "Sold that day"), (ROSE, "No sale in 7 days, stock on hand"),
+                            (PEACH, "Nil stock"), (AMBER, "Stock < 7-day sale"), (RETURN, "Return"),
+                            (EXPIRY, f"Short expiry (≤{meta['short_expiry_days']} days) / expired")):
+        d.rectangle((x, y + 5, x + 20, y + 23), fill=bg, outline=fg)
         d.text((x + 27, y + 5), label, font=f_legend, fill=INK)
         x += 27 + int(d.textlength(label, font=f_legend)) + 24
 
-    y = M + title_h + legend_h
+    top = y = M + title_h + legend_h
     x = M
     for key, w in zip(keys, widths):
-        d.rectangle((x, y, x + w, y + head_h), fill=LIGHT_STEEL_BLUE, outline=GRID)
+        bg, fg = HEAD[_kind(key)]
+        d.rectangle((x, y, x + w, y + head_h), fill=bg, outline=GRID)
         if _is_day(key):
             day = datetime.date.fromisoformat(key)
             for text, font, dy in ((f"{day:%b %d}".upper(), f_head, 8), (f"{day:%a}", f_head_s, 30)):
-                d.text((x + (w - d.textlength(text, font=font)) / 2, y + dy), text, font=font, fill=INK)
+                d.text((x + (w - d.textlength(text, font=font)) / 2, y + dy), text, font=font, fill=fg)
+        elif key in ("SaleQty", "Stock"):
+            label = "7-Day Sale" if key == "SaleQty" else "Stock"
+            d.text((x + (w - d.textlength(label, font=f_head)) / 2, y + 17), label, font=f_head, fill=fg)
         else:
-            d.text((x + 8, y + 17), key, font=f_head, fill=INK)
+            d.text((x + 8, y + 17), key, font=f_head, fill=fg)
         x += w
     y += head_h
 
-    def draw_row(row, y, h, base, total=False):
+    def draw_row(row, y, h, odd, total=False):
         x = M
         for key, w in zip(keys, widths):
-            bg, fg, bold = (None, DARK_BLUE, True) if total else cell_style(row, key)
-            d.rectangle((x, y, x + w, y + h), fill=bg or base, outline=GRID)
+            bg, fg, bold = (TOTAL_ROW[0], TOTAL_ROW[1], True) if total else cell_style(row, key)
+            d.rectangle((x, y, x + w, y + h), fill=bg or _base(_kind(key), odd), outline=GRID)
             v = row.get(key)
             font = f_cell_b if bold else f_cell
             if key == "Remarks":
@@ -320,13 +346,24 @@ def render(result):
             x += w
 
     for i, (row, h) in enumerate(zip(rows, heights)):
-        draw_row(row, y, h, LIGHT_CYAN if i % 2 else WHITE)
+        draw_row(row, y, h, i % 2 == 1)
         y += h
     if summary:
-        draw_row(summary, y, sum_h, BEIGE, total=True)
+        draw_row(summary, y, sum_h, False, total=True)
+        d.line((M, y, W - M, y), fill=RULE, width=3)
         y += sum_h
 
-    d.text((M, y + 14), f"Generated {datetime.datetime.now():%d %b %Y %I:%M %p}  ·  product list: "
+    # Group rules (product | days | 7-day sale | stock | remarks), header rule,
+    # thick outer border.
+    x = M
+    for i, key in enumerate(keys[:-1]):
+        x += widths[i]
+        if _kind(key) != _kind(keys[i + 1]):
+            d.line((x, top, x, y), fill=RULE, width=3)
+    d.line((M, top + head_h, W - M, top + head_h), fill=RULE, width=3)
+    d.rectangle((M - 2, top - 2, W - M + 2, y + 2), outline=RULE, width=4)
+
+    d.text((M, y + 18), f"Generated {datetime.datetime.now():%d %b %Y %I:%M %p}  ·  product list: "
                         f"{meta['warehouse']} {meta['supplier']}", font=f_legend, fill=MUTED)
     out = io.BytesIO()
     img.save(out, "PNG", optimize=True)

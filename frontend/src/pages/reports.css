@@ -351,36 +351,57 @@
   cursor: pointer;
 }
 
-/* EYRUS (RG LIFESCIENCES) 7-day sheet: legacy DataGridView colours, the same
-   rules as the server PNG (backend/modules/reports/rg_sales.py cell_style). */
-.rpt-eyrus thead th { background: #b0c4de; color: #14181f; }
-.rpt-eyrus tbody tr.eyr-row:nth-child(even) td { background: #e0ffff; }
-.rpt-eyrus tbody td.eyr-sold { background: #90ee90 !important; font-weight: 700; color: #14181f; }
-.rpt-eyrus tbody td.eyr-total { background: #ffffe0 !important; font-weight: 700; color: #14181f; }
-.rpt-eyrus tbody td.eyr-dead { background: #ff0000 !important; font-weight: 700; color: #fff; }
-.rpt-eyrus tbody td.eyr-dead-soft { background: #ffd2d2 !important; }
-.rpt-eyrus tbody td.eyr-nil { background: #ff8c00 !important; font-weight: 700; color: #fff; }
-.rpt-eyrus tbody td.eyr-low { background: #ffd700 !important; font-weight: 700; color: #14181f; }
-.rpt-eyrus tbody td.eyr-return { background: #ffb6c1 !important; font-weight: 700; color: #14181f; }
-.rpt-eyrus tbody td.eyr-expiry { background: #dda0dd !important; font-weight: 700; color: #14181f; }
+/* EYRUS (RG LIFESCIENCES) 7-day sheet -- same colours as the server PNG
+   (backend/modules/reports/rg_sales.py): muted Excel-style tints, each column
+   group with its own header colour and body tint, thick rules between groups
+   and a thick outer border. */
+.rpt-tablewrap:has(.rpt-eyrus) { border: 3px solid #2d3748; }
+.rpt-eyrus thead th { color: #14181f; border-bottom: 3px solid #2d3748; }
+.rpt-eyrus thead th.eyr-c-name { background: #465a78; color: #fff; }
+.rpt-eyrus thead th.eyr-c-day { background: #b0c4de; text-align: center; }
+.rpt-eyrus thead th.eyr-c-total { background: #e9d378; text-align: center; }
+.rpt-eyrus thead th.eyr-c-stock { background: #8cb4e1; text-align: center; }
+.rpt-eyrus thead th.eyr-c-remarks { background: #d2d6de; }
+.rpt-eyrus tbody td { border-right: 1px solid #e2e6ec; }
+.rpt-eyrus td.eyr-c-name { background: #fafbfd; }
+.rpt-eyrus td.eyr-c-name:nth-child(2) { font-weight: 600; }
+.rpt-eyrus td.eyr-c-day { color: #6e7682; }
+.rpt-eyrus td.eyr-c-total { background: #fffae6; font-weight: 700; }
+.rpt-eyrus td.eyr-c-stock { background: #ecf4fd; font-weight: 700; }
+.rpt-eyrus tbody tr.eyr-row:nth-child(even) td.eyr-c-name { background: #f0f3f7; }
+.rpt-eyrus tbody tr.eyr-row:nth-child(even) td.eyr-c-day,
+.rpt-eyrus tbody tr.eyr-row:nth-child(even) td.eyr-c-remarks { background: #f6f8fa; }
+.rpt-eyrus tbody tr.eyr-row:nth-child(even) td.eyr-c-total { background: #fcf4d6; }
+.rpt-eyrus tbody tr.eyr-row:nth-child(even) td.eyr-c-stock { background: #e0ecfa; }
+/* thick rules: product | days | 7-day sale | stock | remarks */
+.rpt-eyrus th.eyr-c-name:nth-child(2), .rpt-eyrus td.eyr-c-name:nth-child(2),
+.rpt-eyrus th.eyr-c-total, .rpt-eyrus td.eyr-c-total,
+.rpt-eyrus th.eyr-c-stock, .rpt-eyrus td.eyr-c-stock { border-right: 3px solid #2d3748; }
+.rpt-eyrus th.eyr-c-total, .rpt-eyrus td.eyr-c-total { border-left: 3px solid #2d3748; }
+.rpt-eyrus tbody td.eyr-sold { background: #c6efce !important; color: #006100; font-weight: 700; }
+.rpt-eyrus tbody td.eyr-dead-soft { background: #ffecee !important; color: #9c0006; }
+.rpt-eyrus tbody td.eyr-dead { background: #ffc7ce !important; color: #9c0006; font-weight: 700; }
+.rpt-eyrus tbody td.eyr-nil { background: #fcd5b4 !important; color: #974706; font-weight: 700; }
+.rpt-eyrus tbody td.eyr-low { background: #ffeb9c !important; color: #825500; font-weight: 700; }
+.rpt-eyrus tbody td.eyr-return { background: #d6e6fa !important; color: #004085; font-weight: 700; }
+.rpt-eyrus tbody td.eyr-expiry { background: #ecdaf5 !important; color: #641e6e; font-weight: 700; }
+.rpt-eyrus .rpt-total td { background: #e8ecf2 !important; color: #14285a; border-top: 3px solid #2d3748; }
 /* Number columns stay narrow; Remarks takes the spare width. */
 #root table.rpt-table.rpt-eyrus { width: auto; min-width: 100%; }
 .rpt-eyrus th, .rpt-eyrus td { width: 1%; }
 .rpt-eyrus thead th:last-child, .rpt-eyrus tbody td:last-child { width: auto; white-space: normal; min-width: 340px; }
-.rpt-eyrus .rpt-total td { background: #f5f5dc; color: #00008b; }
 
 .rpt-eyrus-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; font-size: 0.8rem; color: var(--nx-text-soft, #475569); }
 .eyr-chip { padding: 1px 8px; border-radius: 10px; }
-.eyr-chip.eyr-dead { background: #ff0000; color: #fff; font-weight: 600; }
+.eyr-chip.eyr-dead { background: #ffc7ce; color: #9c0006; font-weight: 600; }
 .eyr-legend { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .eyr-legend i { display: inline-block; width: 14px; height: 14px; border: 1px solid #c0c0c0; margin-left: 8px; vertical-align: middle; }
-.eyr-legend i.eyr-sold { background: #90ee90; }
-.eyr-legend i.eyr-total { background: #ffffe0; }
-.eyr-legend i.eyr-dead { background: #ff0000; }
-.eyr-legend i.eyr-nil { background: #ff8c00; }
-.eyr-legend i.eyr-low { background: #ffd700; }
-.eyr-legend i.eyr-return { background: #ffb6c1; }
-.eyr-legend i.eyr-expiry { background: #dda0dd; }
+.eyr-legend i.eyr-sold { background: #c6efce; border-color: #006100; }
+.eyr-legend i.eyr-dead-soft { background: #ffecee; border-color: #9c0006; }
+.eyr-legend i.eyr-nil { background: #fcd5b4; border-color: #974706; }
+.eyr-legend i.eyr-low { background: #ffeb9c; border-color: #825500; }
+.eyr-legend i.eyr-return { background: #d6e6fa; border-color: #004085; }
+.eyr-legend i.eyr-expiry { background: #ecdaf5; border-color: #641e6e; }
 
 .rpt-eyrus-panel { border: 1px solid var(--nx-rule, #e2e8f0); border-radius: var(--nx-radius-lg, 12px); background: var(--nx-surface, #fff); padding: 10px 12px; margin: 0 0 10px; }
 .rpt-eyrus-panel__head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
