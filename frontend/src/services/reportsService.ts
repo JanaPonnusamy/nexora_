@@ -1,5 +1,5 @@
 import { api } from './apiClient'
-import type { ReportDef, ReportParams, ReportResult, SupplierOption } from '../types/reports'
+import type { EyrusStore, ReportDef, ReportParams, ReportResult, SupplierOption } from '../types/reports'
 
 function qs(params: Record<string, string | number | undefined>): string {
   const parts = Object.entries(params)
@@ -31,4 +31,13 @@ export const reportsService = {
         division_code: params.division_code,
       })}`,
     ),
+
+  eyrusStores: (tenantId: string) =>
+    api
+      .get<{ stores: EyrusStore[] }>(`/api/reports/eyrus-7day/stores${qs({ tenant_id: tenantId })}`)
+      .then((r) => r.stores),
+
+  /** One store's EYRUS 7-day sheet as a coloured PNG. */
+  eyrusImage: (tenantId: string, storeId: string) =>
+    api.blob(`/api/reports/eyrus-7day/image.png${qs({ tenant_id: tenantId, store_id: storeId })}`),
 }

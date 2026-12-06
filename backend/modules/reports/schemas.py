@@ -20,6 +20,7 @@ class ReportDef(BaseModel):
     needs_dwell_days: bool = False
     needs_supplier: bool = False
     needs_division: bool = False
+    has_image: bool = False
 
 
 class ReportResult(BaseModel):
@@ -28,6 +29,7 @@ class ReportResult(BaseModel):
     columns: List[ReportColumn]
     rows: List[Dict[str, Any]]
     summary: Optional[Dict[str, Any]] = None
+    meta: Optional[Dict[str, Any]] = None
 
 
 class SupplierOption(BaseModel):

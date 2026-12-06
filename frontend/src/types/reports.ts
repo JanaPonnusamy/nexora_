@@ -15,6 +15,8 @@ export interface ReportDef {
   needs_dwell_days?: boolean
   needs_supplier?: boolean
   needs_division?: boolean
+  /** The report also renders as a coloured PNG (download / WhatsApp). */
+  has_image?: boolean
 }
 
 export interface ReportResult {
@@ -23,6 +25,7 @@ export interface ReportResult {
   columns: ReportColumn[]
   rows: Record<string, unknown>[]
   summary: Record<string, unknown> | null
+  meta?: Record<string, unknown> | null
 }
 
 export interface SupplierOption {
@@ -37,4 +40,13 @@ export interface ReportParams {
   dwell_days?: number
   supplier_code?: string
   division_code?: string
+}
+
+/** A store the EYRUS (RG LIFESCIENCES) 7-day sheet goes to. */
+export interface EyrusStore {
+  store_id: string
+  store_code: string
+  store_name: string
+  /** The store's WhatsApp group (Order Automation > ORDER_GENERATED). */
+  group_name: string | null
 }

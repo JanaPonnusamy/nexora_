@@ -12,7 +12,7 @@ from fastapi.responses import Response
 from dependencies.auth import get_current_user
 from dependencies.store_scope import assert_store_access, assert_tenant_access
 from modules.procurement.reports.excel_exporter import ExcelExporter
-from modules.reports import service
+from modules.reports import rg_sales, service
 from modules.reports.schemas import ReportResult
 
 router = APIRouter(prefix="/api/reports", tags=["Reports"])
@@ -193,6 +193,29 @@ def supplier_stock_sales_excel(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="Supplier_Stock_Sales_{from_date}_{to_date}.xlsx"'},
+    )
+
+
+@router.get("/eyrus-7day/stores")
+def eyrus_stores(tenant_id: str = Query(...), current_user: dict = Depends(get_current_user)):
+    """Retail stores for the RG 7-day sheet, each with its WhatsApp group."""
+    assert_tenant_access(current_user, tenant_id)
+    return rg_sales.stores(tenant_id)
+
+
+@router.get("/eyrus-7day/image.png")
+def eyrus_image(
+    tenant_id: str = Query(...),
+    store_id: str = Query(...),
+    current_user: dict = Depends(get_current_user),
+):
+    """One store's RG 7-day sheet as a coloured PNG (download / WhatsApp)."""
+    assert_store_access(current_user, tenant_id, store_id)
+    result = rg_sales.build(tenant_id, store_id)
+    return Response(
+        content=rg_sales.render(result),
+        media_type="image/png",
+        headers={"Content-Disposition": f'attachment; filename="{rg_sales.image_name(result)}"'},
     )
 
 

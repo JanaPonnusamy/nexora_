@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { EmptyState } from '../components/common/EmptyState'
 import { ErrorState } from '../components/common/ErrorState'
 import { WhatsAppSendCard } from '../components/common/WhatsAppSendCard'
+import { EyrusStoresPanel, eyrusCaption, eyrusFileName, saveBlob } from '../components/reports/EyrusStoresPanel'
 import { tenantService } from '../services/tenantService'
 import { storeService } from '../services/storeService'
 import { reportsService } from '../services/reportsService'
@@ -20,6 +21,24 @@ function cell(value: unknown, col: ReportColumn): string {
   if (col.format === 'int') return num(Number(value))
   if (col.format === 'date') return date(String(value))
   return String(value)
+}
+
+const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/
+
+// EYRUS 7-day sheet colours -- the legacy DataGridView rules, the same ones
+// the server PNG uses (backend/modules/reports/rg_sales.py cell_style).
+function eyrusCellClass(row: Record<string, unknown>, key: string): string {
+  if (row.InStore === false) return 'eyr-missing'
+  const q = Number(row[key] ?? 0)
+  if (key === 'Stock') {
+    if (q <= 0) return 'eyr-nil'
+    return q < Number(row.SaleQty ?? 0) ? 'eyr-low' : ''
+  }
+  if (key === 'SaleQty' || DAY_KEY.test(key)) {
+    if (q < 0) return 'eyr-return'
+    if (q > 0) return key === 'SaleQty' ? 'eyr-total' : 'eyr-sold'
+  }
+  return ''
 }
 
 function toCsv(result: ReportResult): string {
@@ -54,6 +73,8 @@ export default function ReportsPage() {
   const [result, setResult] = useState<ReportResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [showAllStores, setShowAllStores] = useState(false)
+  const [imageBusy, setImageBusy] = useState(false)
 
   useEffect(() => {
     tenantService.list().then((rows) => {
@@ -133,23 +154,42 @@ export default function ReportsPage() {
       .finally(() => setLoading(false))
   }, [def, tenantId, storeId, from, to, dwellDays, supplierCode, division])
 
+  const storeCode = tenantStores.find((s) => s.store_id === storeId)?.store_code ?? 'store'
+  const storeName = tenantStores.find((s) => s.store_id === storeId)?.store_name ?? storeCode
+  const isEyrus = result?.report === 'eyrus-7day'
+  const meta = (result?.meta ?? {}) as Record<string, unknown>
+
   const exportCsv = () => {
     if (!result) return
     const blob = new Blob([toCsv(result)], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
-    const storeCode = tenantStores.find((s) => s.store_id === storeId)?.store_code ?? 'store'
     a.href = url
     a.download = `${storeCode}_${result.report}_${iso(today)}.csv`
     a.click()
     URL.revokeObjectURL(url)
   }
 
+  const downloadImage = async () => {
+    setImageBusy(true)
+    try {
+      saveBlob(await reportsService.eyrusImage(tenantId, storeId), eyrusFileName(storeCode))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Image failed')
+    } finally {
+      setImageBusy(false)
+    }
+  }
+
+  const buildImageFile = async () => {
+    const blob = await reportsService.eyrusImage(tenantId, storeId)
+    return new File([blob], eyrusFileName(storeCode), { type: 'image/png' })
+  }
+
   const buildCsvFile = async () => {
     if (!result) {
       throw new Error('Run a report before sending it to WhatsApp.')
     }
-    const storeCode = tenantStores.find((s) => s.store_id === storeId)?.store_code ?? 'store'
     const fileName = `${storeCode}_${result.report}_${iso(today)}.csv`
     return new File([toCsv(result)], fileName, { type: 'text/csv;charset=utf-8;' })
   }
@@ -215,13 +255,41 @@ export default function ReportsPage() {
         <button className="btn btn-outline-secondary btn-sm" disabled={!result || result.rows.length === 0} onClick={exportCsv}>
           <i className="bi bi-download" /> Export CSV
         </button>
+        {def?.has_image && (
+          <button className="btn btn-outline-secondary btn-sm" disabled={!isEyrus || result.rows.length === 0 || imageBusy} onClick={downloadImage}>
+            <i className="bi bi-image" /> {imageBusy ? 'Building…' : 'Download image'}
+          </button>
+        )}
         <WhatsAppSendCard
           disabled={!result || result.rows.length === 0}
-          title="Send report to WhatsApp"
-          defaultCaption={`Nexora ${def?.label ?? 'Report'} | ${from}${to ? ` to ${to}` : ''}`}
-          buildFile={buildCsvFile}
+          title={def?.has_image ? 'Send sheet image to WhatsApp' : 'Send report to WhatsApp'}
+          defaultCaption={def?.has_image
+            ? eyrusCaption(storeName)
+            : `Nexora ${def?.label ?? 'Report'} | ${from}${to ? ` to ${to}` : ''}`}
+          buildFile={def?.has_image ? buildImageFile : buildCsvFile}
+          preferredTargetName={def?.has_image ? (meta.group_name as string | undefined) : undefined}
         />
+        {def?.has_image && (
+          <button className="btn btn-outline-primary btn-sm" disabled={!tenantId} onClick={() => setShowAllStores((v) => !v)}>
+            <i className="bi bi-shop" /> All stores
+          </button>
+        )}
       </FilterBar>
+
+      {def?.has_image && showAllStores && tenantId && (
+        <EyrusStoresPanel tenantId={tenantId} onClose={() => setShowAllStores(false)} />
+      )}
+      {isEyrus && (
+        <div className="rpt-eyrus-meta">
+          <span>Product list: <b>{String(meta.warehouse ?? 'NMW')} · {String(meta.supplier ?? '')}</b> ({result.rows.length} products)</span>
+          {Number(meta.not_in_store ?? 0) > 0 && <span className="eyr-chip eyr-missing">{String(meta.not_in_store)} not in this store</span>}
+          <span>Group: <b>{meta.group_name ? String(meta.group_name) : 'not linked'}</b></span>
+          <span className="eyr-legend">
+            <i className="eyr-sold" /> Sold <i className="eyr-total" /> 7-day sale <i className="eyr-nil" /> Nil stock
+            <i className="eyr-low" /> Stock &lt; 7-day sale <i className="eyr-return" /> Return <i className="eyr-missing" /> Not in store
+          </span>
+        </div>
+      )}
 
       {error ? (
         <ErrorState description={error} onRetry={run} />
@@ -231,14 +299,18 @@ export default function ReportsPage() {
         <EmptyState icon="bi-inbox" title="No data" description="This report returned no rows for the selected options." />
       ) : (
         <div className="rpt-tablewrap">
-          <table className="rpt-table">
+          <table className={`rpt-table${isEyrus ? ' rpt-eyrus' : ''}`}>
             <thead>
               <tr>{result.columns.map((c) => <th key={c.key} className={`rpt-${c.align}`}>{c.label}</th>)}</tr>
             </thead>
             <tbody>
               {result.rows.map((row, i) => (
-                <tr key={i}>
-                  {result.columns.map((c) => <td key={c.key} className={`rpt-${c.align}`}>{cell(row[c.key], c)}</td>)}
+                <tr key={i} className={isEyrus ? 'eyr-row' : undefined}>
+                  {result.columns.map((c) => (
+                    <td key={c.key} className={`rpt-${c.align}${isEyrus ? ` ${eyrusCellClass(row, c.key)}` : ''}`}>
+                      {isEyrus && row.InStore === false && c.key !== 'ProductCode' && c.key !== 'ProductName' ? (c.key === 'Stock' ? '—' : '') : cell(row[c.key], c)}
+                    </td>
+                  ))}
                 </tr>
               ))}
               {result.summary && (

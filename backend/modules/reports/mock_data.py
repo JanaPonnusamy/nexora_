@@ -261,28 +261,6 @@ def get_mock_purchased_not_sold(dwell_days: int = 30, supplier_code: str = None)
     return cols, rows
 
 
-def get_mock_eyrus_7day(division_code: str = "") -> Tuple[List[str], List[Dict[str, Any]]]:
-    today = date.today()
-    days = [(today - timedelta(days=i)).strftime("%d/%m") for i in range(6, -1, -1)]
-    cols = ["ProductCode", "ProductName", "Stock", *days, "Total_7D", "Value"]
-    rows = []
-    for idx, p in enumerate(_PRODUCTS[:10], start=1):
-        day_sales = [(idx * 3 + d_i * 2) % 18 + 1 for d_i in range(7)]
-        tot = sum(day_sales)
-        val = Decimal(tot) * p[4]
-        row_dict = {
-            "ProductCode": p[0],
-            "ProductName": p[1],
-            "Stock": 85 + (idx * 12),
-            "Total_7D": tot,
-            "Value": float(val),
-        }
-        for d_str, s_val in zip(days, day_sales):
-            row_dict[d_str] = s_val
-        rows.append(row_dict)
-    return cols, rows
-
-
 def get_mock_expiry_pending_supplier(
     supplier_code: str | None = None,
 ) -> Tuple[List[str], List[Dict[str, Any]]]:

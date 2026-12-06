@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from modules.reports import repository as repo
 from modules.reports import mock_data
+from modules.reports import rg_sales
 
 
 # --- Column metadata ------------------------------------------------------
@@ -171,7 +172,7 @@ _CATALOG = [
     {"key": "non-moving", "label": "Non Moving", "group": "Stock", "needs_dwell_days": True, "needs_supplier": True},
     {"key": "purchased-not-sold", "label": "Purchased Not Sold", "group": "Stock", "needs_dwell_days": True, "needs_supplier": True},
     {"key": "purchase-contribution", "label": "Purchase Contribution", "group": "Purchase", "needs_date_range": True},
-    {"key": "eyrus-7day", "label": "EYRUS (7-Day Sales)", "group": "Sales", "needs_division": True},
+    {"key": "eyrus-7day", "label": "EYRUS (7-Day Sales)", "group": "Sales", "has_image": True},
     {"key": "daily-sales", "label": "Daily Sales Summary", "group": "Sales", "needs_date_range": True},
     {"key": "userwise-sales", "label": "User-wise Sales", "group": "Sales", "needs_date_range": True},
     {"key": "doctorwise-sales", "label": "Doctor-wise Sales", "group": "Sales", "needs_date_range": True},
@@ -348,15 +349,8 @@ def run(report_key, tenant_id, store_id, from_date=None, to_date=None,
         return _result(report_key, cols, rows, summary)
 
     if report_key == "eyrus-7day":
-        try:
-            cols, rows = repo.eyrus_7day(tenant_id, store_id, (division_code or "").strip())
-        except Exception:
-            cols, rows = [], []
-
-        if not rows and not live_only:
-            cols, rows = mock_data.get_mock_eyrus_7day(division_code or "")
-
-        return _result(report_key, cols, rows, None)
+        # RG LIFESCIENCES range from the warehouse, sold in this store (rg_sales).
+        return rg_sales.build(tenant_id, store_id)
 
     if report_key == "purchase-contribution":
         if not (from_date and to_date):
