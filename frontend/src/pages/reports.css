@@ -357,23 +357,27 @@
 .rpt-eyrus tbody tr.eyr-row:nth-child(even) td { background: #e0ffff; }
 .rpt-eyrus tbody td.eyr-sold { background: #90ee90 !important; font-weight: 700; color: #14181f; }
 .rpt-eyrus tbody td.eyr-total { background: #ffffe0 !important; font-weight: 700; color: #14181f; }
-.rpt-eyrus tbody td.eyr-nil { background: #ff0000 !important; font-weight: 700; color: #fff; }
-.rpt-eyrus tbody td.eyr-low { background: #ffa500 !important; font-weight: 700; color: #14181f; }
+.rpt-eyrus tbody td.eyr-dead { background: #ff0000 !important; font-weight: 700; color: #fff; }
+.rpt-eyrus tbody td.eyr-dead-soft { background: #ffd2d2 !important; }
+.rpt-eyrus tbody td.eyr-nil { background: #ff8c00 !important; font-weight: 700; color: #fff; }
+.rpt-eyrus tbody td.eyr-low { background: #ffd700 !important; font-weight: 700; color: #14181f; }
 .rpt-eyrus tbody td.eyr-return { background: #ffb6c1 !important; font-weight: 700; color: #14181f; }
-.rpt-eyrus tbody td.eyr-missing { background: #d3d3d3 !important; color: #5a626e; }
+.rpt-eyrus tbody td.eyr-expiry { background: #dda0dd !important; font-weight: 700; color: #14181f; }
+.rpt-eyrus tbody td:last-child { white-space: normal; min-width: 340px; }
 .rpt-eyrus .rpt-total td { background: #f5f5dc; color: #00008b; }
 
 .rpt-eyrus-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; font-size: 0.8rem; color: var(--nx-text-soft, #475569); }
 .eyr-chip { padding: 1px 8px; border-radius: 10px; }
-.eyr-chip.eyr-missing { background: #d3d3d3; color: #333; }
+.eyr-chip.eyr-dead { background: #ff0000; color: #fff; font-weight: 600; }
 .eyr-legend { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .eyr-legend i { display: inline-block; width: 14px; height: 14px; border: 1px solid #c0c0c0; margin-left: 8px; vertical-align: middle; }
 .eyr-legend i.eyr-sold { background: #90ee90; }
 .eyr-legend i.eyr-total { background: #ffffe0; }
-.eyr-legend i.eyr-nil { background: #ff0000; }
-.eyr-legend i.eyr-low { background: #ffa500; }
+.eyr-legend i.eyr-dead { background: #ff0000; }
+.eyr-legend i.eyr-nil { background: #ff8c00; }
+.eyr-legend i.eyr-low { background: #ffd700; }
 .eyr-legend i.eyr-return { background: #ffb6c1; }
-.eyr-legend i.eyr-missing { background: #d3d3d3; }
+.eyr-legend i.eyr-expiry { background: #dda0dd; }
 
 .rpt-eyrus-panel { border: 1px solid var(--nx-rule, #e2e8f0); border-radius: var(--nx-radius-lg, 12px); background: var(--nx-surface, #fff); padding: 10px 12px; margin: 0 0 10px; }
 .rpt-eyrus-panel__head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 8px; }

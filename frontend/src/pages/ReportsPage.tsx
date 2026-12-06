@@ -28,7 +28,9 @@ const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/
 // EYRUS 7-day sheet colours -- the legacy DataGridView rules, the same ones
 // the server PNG uses (backend/modules/reports/rg_sales.py cell_style).
 function eyrusCellClass(row: Record<string, unknown>, key: string): string {
-  if (row.InStore === false) return 'eyr-missing'
+  const dead = row.Dead === true
+  if (key === 'Remarks') return row.Expiry ? 'eyr-expiry' : dead ? 'eyr-dead-soft' : ''
+  if (dead && (key === 'ProductName' || key === 'SaleQty' || key === 'Stock')) return 'eyr-dead'
   const q = Number(row[key] ?? 0)
   if (key === 'Stock') {
     if (q <= 0) return 'eyr-nil'
@@ -38,7 +40,7 @@ function eyrusCellClass(row: Record<string, unknown>, key: string): string {
     if (q < 0) return 'eyr-return'
     if (q > 0) return key === 'SaleQty' ? 'eyr-total' : 'eyr-sold'
   }
-  return ''
+  return dead ? 'eyr-dead-soft' : ''
 }
 
 function toCsv(result: ReportResult): string {
@@ -281,12 +283,14 @@ export default function ReportsPage() {
       )}
       {isEyrus && (
         <div className="rpt-eyrus-meta">
-          <span>Product list: <b>{String(meta.warehouse ?? 'NMW')} · {String(meta.supplier ?? '')}</b> ({result.rows.length} products)</span>
-          {Number(meta.not_in_store ?? 0) > 0 && <span className="eyr-chip eyr-missing">{String(meta.not_in_store)} not in this store</span>}
+          <span>Product list: <b>{String(meta.warehouse ?? 'NMW')} · {String(meta.supplier ?? '')}</b> ({result.rows.length} listed)</span>
+          {Number(meta.no_sale ?? 0) > 0 && <span className="eyr-chip eyr-dead">{String(meta.no_sale)} with stock, no sale in 7 days</span>}
+          {Number(meta.skipped ?? 0) > 0 && <span>{String(meta.skipped)} left out (no stock, no sale in {String(meta.skip_days ?? 15)} days)</span>}
           <span>Group: <b>{meta.group_name ? String(meta.group_name) : 'not linked'}</b></span>
           <span className="eyr-legend">
-            <i className="eyr-sold" /> Sold <i className="eyr-total" /> 7-day sale <i className="eyr-nil" /> Nil stock
-            <i className="eyr-low" /> Stock &lt; 7-day sale <i className="eyr-return" /> Return <i className="eyr-missing" /> Not in store
+            <i className="eyr-sold" /> Sold <i className="eyr-total" /> 7-day sale <i className="eyr-dead" /> No sale, stock on hand
+            <i className="eyr-nil" /> Nil stock <i className="eyr-low" /> Stock &lt; 7-day sale <i className="eyr-return" /> Return
+            <i className="eyr-expiry" /> Short expiry / expired
           </span>
         </div>
       )}
@@ -308,7 +312,7 @@ export default function ReportsPage() {
                 <tr key={i} className={isEyrus ? 'eyr-row' : undefined}>
                   {result.columns.map((c) => (
                     <td key={c.key} className={`rpt-${c.align}${isEyrus ? ` ${eyrusCellClass(row, c.key)}` : ''}`}>
-                      {isEyrus && row.InStore === false && c.key !== 'ProductCode' && c.key !== 'ProductName' ? (c.key === 'Stock' ? '—' : '') : cell(row[c.key], c)}
+                      {cell(row[c.key], c)}
                     </td>
                   ))}
                 </tr>
