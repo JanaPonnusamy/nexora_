@@ -28,8 +28,71 @@ import { SupplierProductDetailPanel } from './SupplierProductDetailPanel.jsx';
 import { EmptyState } from '../../components/states/EmptyState.jsx';
 import { SupplierStockImport } from './SupplierStockImport.jsx';
 import { SupplierMailImport } from './SupplierMailImport.jsx';
+import { ProductStoreDetails } from './WarehouseReceiptsAnalysis.jsx';
+import { apiGet } from '../../api/client.js';
 
 const SEARCH_DEBOUNCE_MS = 350;
+// Suppliers the warehouse BUYS from (e.g. RG LIFESCIENCES) have no imported
+// stock; they are listed beside the imported ones and their products are the
+// warehouse's receipts (/supplier-purchase-analysis).
+const WP = 'wp:';
+const isWp = (code) => typeof code === 'string' && code.startsWith(WP);
+// Compact list for a warehouse-purchase supplier: product + live NMW stock only.
+function WpProductList({ rows, status, error, selectedId, onSelect }) {
+  if (status === 'loading') return <p style={{ padding: 8 }}>Loading products…</p>;
+  if (error) return <p role="alert" style={{ padding: 8, color: 'var(--ntm-error)' }}>{error}</p>;
+  return (
+    <div style={{ overflow: 'auto', flex: 1, minHeight: 0 }}>
+      <table className="ms-table" style={{ fontSize: 12 }}>
+        <thead><tr><th style={{ textAlign: 'left', cursor: 'default' }}>Product</th><th style={{ cursor: 'default' }}>Stock</th></tr></thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.supplier_stock_id} onClick={() => onSelect(r)} style={{ cursor: 'pointer', background: selectedId === r.supplier_stock_id ? 'rgba(59,130,246,0.18)' : undefined }}>
+              <td style={{ textAlign: 'left', whiteSpace: 'normal' }}>
+                {r.supplier_product_name}
+                {r._wp?.fuzzy_stores?.length ? (
+                  <span title={`Matched by similar name at ${r._wp.fuzzy_stores.join(', ')} -- check before acting on those stores`}
+                    style={{ marginLeft: 6, fontSize: 10, color: '#f59e0b', whiteSpace: 'nowrap' }}>≈ {r._wp.fuzzy_stores.join(' ')}</span>
+                ) : null}
+              </td>
+              <td>{r.available_stock ?? 0}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+const wpRow = (it) => ({
+  supplier_stock_id: `${WP}${it.product_code}`,
+  supplier_product_code: it.product_code,
+  supplier_product_name: it.product,
+  product_code: String(it.product_code),
+  mapped_product_name: it.product,
+  available_stock: it.wh_stock,
+  ptr: it.last_ptr,
+  mrp: it.mrp,
+  own_store_stock: it.wh_stock,
+  other_store_has_stock: it.store_stock > 0 ? 1 : 0,
+  has_mapping: 1,
+  mapping_scope_status: 'fully_matched',
+  _wp: it,
+});
+
+// A warehouse-purchase supplier's rows, kept for 10 min: product search
+// filters this copy instead of re-running the 12-month analysis per keystroke.
+const WP_TTL_MS = 10 * 60 * 1000;
+const wpRowsCache = new Map(); // `${tenantId}|${supplierCode}` -> { at, promise }
+function wpAnalysisRows(tenantId, supplierCode) {
+  const key = `${tenantId}|${supplierCode}`;
+  const hit = wpRowsCache.get(key);
+  if (hit && Date.now() - hit.at < WP_TTL_MS) return hit.promise;
+  const promise = apiGet(`/api/supplier-purchase-analysis/analysis?tenant_id=${tenantId}&supplier_code=${encodeURIComponent(supplierCode)}&months=12`, { timeoutMs: 240000 })
+    .then((r) => (r.rows || []).map(wpRow).sort((a, b) => a.supplier_product_name.localeCompare(b.supplier_product_name)));
+  wpRowsCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => { if (wpRowsCache.get(key)?.promise === promise) wpRowsCache.delete(key); });
+  return promise;
+}
 
 const STOCK_FILTERS = [
   { value: '', label: 'All suppliers (no warehouse filter)' },
@@ -92,8 +155,20 @@ export function SupplierStockPage() {
     setSupplierStatus('loading');
     setSupplierError(null);
     listSuppliers(tenantId, storeId, supplierSearch)
-      .then((rows) => {
-        setSuppliers(Array.isArray(rows) ? rows : []);
+      .then(async (rows) => {
+        let list = Array.isArray(rows) ? rows : [];
+        try {
+          const bought = await apiGet(`/api/supplier-purchase-analysis/suppliers?tenant_id=${tenantId}&search=${encodeURIComponent(supplierSearch)}&months=24`, { timeoutMs: 120000 });
+          const have = new Set(list.map((x) => String(x.supplier_name || '').trim().toUpperCase()));
+          list = [...list, ...(bought.suppliers || [])
+            .filter((x) => !have.has(String(x.supplier_name || '').trim().toUpperCase()))
+            .map((x) => ({
+              supplier_code: `${WP}${x.supplier_code}`,
+              supplier_name: `${String(x.supplier_name || '').trim()} (NMW purchases)`,
+              product_count: x.products, available_count: x.products, total_available_stock: 0,
+            }))];
+        } catch { /* optional: imported suppliers still show */ }
+        setSuppliers(list);
         setSupplierStatus('success');
       })
       .catch((err) => {
@@ -147,7 +222,12 @@ export function SupplierStockPage() {
     const requestId = ++requestIdRef.current;
     setProductStatus('loading');
     setProductError(null);
-    listSupplierProducts(tenantId, storeId, selectedSupplier.supplier_code, { search: productSearch, onlyAvailable })
+    const needle = productSearch.trim().toLowerCase();
+    const fetchRows = isWp(selectedSupplier.supplier_code)
+      ? wpAnalysisRows(tenantId, selectedSupplier.supplier_code.slice(WP.length))
+        .then((rows) => rows.filter((x) => !needle || x.supplier_product_name.toLowerCase().includes(needle)))
+      : listSupplierProducts(tenantId, storeId, selectedSupplier.supplier_code, { search: productSearch, onlyAvailable });
+    fetchRows
       .then((rows) => {
         if (requestId !== requestIdRef.current) return;
         setProducts(Array.isArray(rows) ? rows : []);
@@ -266,6 +346,7 @@ export function SupplierStockPage() {
           tenantId={tenantId}
           storeId={storeId}
           storeName={storeName}
+          storeCode={selectedWarehouse?.store_code ? String(selectedWarehouse.store_code).trim() : ''}
           importedBy={user?.username || user?.name}
           initialSupplierCode={selectedSupplier?.supplier_code ? String(selectedSupplier.supplier_code).trim() : ''}
           onImported={handleImported}
@@ -274,7 +355,7 @@ export function SupplierStockPage() {
       {mailOpen && tenantId && storeId ? <SupplierMailImport key={storeId} tenantId={tenantId} storeId={storeId} /> : null}
       {importNotice && !importOpen ? <div className="ntm-supplier-stock__import-status is-ok">{importNotice}</div> : null}
 
-      {!tenantId ? (
+ {!tenantId ? (
         <EmptyState title="Select a tenant" description="Choose a tenant in the header to load suppliers." />
       ) : (
         <div className="ntm-supplier-stock">
@@ -289,8 +370,11 @@ export function SupplierStockPage() {
             onRetry={loadSuppliers}
           />
 
-          <div className="ntm-supplier-stock__main">
-            <SupplierProductsGrid
+          <div className="ntm-supplier-stock__main" style={isWp(selectedSupplier?.supplier_code) && !stockFilter ? { flex: '0 0 270px' } : undefined}>
+            {isWp(selectedSupplier?.supplier_code) && !stockFilter ? (
+              <WpProductList rows={products} status={productStatus} error={productError} selectedId={selectedRow?.supplier_stock_id} onSelect={setSelectedRow} />
+            ) : null}
+            {isWp(selectedSupplier?.supplier_code) && !stockFilter ? null : <SupplierProductsGrid
               products={products}
               status={productStatus}
               error={productError}
@@ -302,10 +386,14 @@ export function SupplierStockPage() {
                   ? 'No products matched this warehouse-stock filter.'
                   : 'Pick a supplier on the left, or choose a warehouse-stock filter above, to list products.'
               }
-            />
+            />}
           </div>
 
-          {selectedRow ? (
+          {selectedRow && selectedRow._wp ? (
+            <div className="ntm-supplier-stock__main" style={{ overflow: 'auto' }}>
+              <ProductStoreDetails tenantId={tenantId} item={selectedRow._wp} />
+            </div>
+          ) : selectedRow ? (
             <SupplierProductDetailPanel tenantId={tenantId} row={selectedRow} onClose={() => setSelectedRow(null)} />
           ) : null}
         </div>
