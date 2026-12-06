@@ -30,7 +30,7 @@ const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/
 function eyrusCellClass(row: Record<string, unknown>, key: string): string {
   const dead = row.Dead === true
   if (key === 'Remarks') return row.Expiry ? 'eyr-expiry' : dead ? 'eyr-dead-soft' : ''
-  if (dead && (key === 'ProductName' || key === 'SaleQty' || key === 'Stock')) return 'eyr-dead'
+  if (dead && key !== 'ProductCode') return 'eyr-dead'
   const q = Number(row[key] ?? 0)
   if (key === 'Stock') {
     if (q <= 0) return 'eyr-nil'
@@ -40,7 +40,7 @@ function eyrusCellClass(row: Record<string, unknown>, key: string): string {
     if (q < 0) return 'eyr-return'
     if (q > 0) return key === 'SaleQty' ? 'eyr-total' : 'eyr-sold'
   }
-  return dead ? 'eyr-dead-soft' : ''
+  return ''
 }
 
 function toCsv(result: ReportResult): string {
@@ -285,7 +285,7 @@ export default function ReportsPage() {
         <div className="rpt-eyrus-meta">
           <span>Product list: <b>{String(meta.warehouse ?? 'NMW')} · {String(meta.supplier ?? '')}</b> ({result.rows.length} listed)</span>
           {Number(meta.no_sale ?? 0) > 0 && <span className="eyr-chip eyr-dead">{String(meta.no_sale)} with stock, no sale in 7 days</span>}
-          {Number(meta.skipped ?? 0) > 0 && <span>{String(meta.skipped)} left out (no stock, no sale in {String(meta.skip_days ?? 15)} days)</span>}
+          {Number(meta.skipped ?? 0) > 0 && <span>{String(meta.skipped)} left out (nil stock / not carried)</span>}
           <span>Group: <b>{meta.group_name ? String(meta.group_name) : 'not linked'}</b></span>
           <span className="eyr-legend">
             <i className="eyr-sold" /> Sold <i className="eyr-total" /> 7-day sale <i className="eyr-dead" /> No sale, stock on hand
