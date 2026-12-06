@@ -530,11 +530,12 @@ function AppShell() {
   // Order images (every store) go only from the super admin's WhatsApp.
   useOrderNoticeSender({ session, enabled: Boolean(waUser) && waSendingEnabled && isSuperAdmin(session) });
   // Godown logins send the warehouse-bill dispatch notices from their own
-  // WhatsApp and watch the store groups for the answer.
+  // WhatsApp and watch the store groups for the answer. A store PM sends its
+  // own store's 'all bill entries finished' notice from the PM's WhatsApp.
   useWarehouseBillNotices({
     session,
     tenantId: settings.tenantId || session?.user?.tenant_id || '',
-    enabled: Boolean(waUser) && waSendingEnabled && (isGodownLogin(session) || isSuperAdmin(session)),
+    enabled: Boolean(waUser) && waSendingEnabled && (isGodownLogin(session) || isSuperAdmin(session) || canViewPurchaseDetails(session)),
   });
 
   const sessionStore = session?.user?.roles?.[0] || null;
@@ -2048,6 +2049,13 @@ function nmwReceivedCell(bill) {
   }
   return <span className="nmw-flow nmw-flow--wait">Sending {bill.notice_ref}…</span>;
 }
+
+// Issue types a store can pick for a product when it reports a problem on a
+// warehouse bill; the free remark box next to it carries the details.
+const NMW_ISSUE_REASONS = [
+  'Shortage', 'Excess', 'MRP difference', 'Rate / PTR difference', 'Product power / strength variation',
+  'Batch mismatch', 'Expiry mismatch', 'Damaged / broken', 'Wrong product', 'Other',
+];
 
 function nmwDownloadBlockedReason(bill) {
   if (bill.can_download) return '';
@@ -5124,6 +5132,7 @@ function NmwSalesReport({ session, settings }) {
   const [flash, setFlash] = useState('');
   const [busy, setBusy] = useState(false);
   const [replyNote, setReplyNote] = useState('');
+  const [solveNote, setSolveNote] = useState('');
 
   const [tenants, setTenants] = useState([]);
   const [stores, setStores] = useState([]);
@@ -5145,6 +5154,10 @@ function NmwSalesReport({ session, settings }) {
   const [recvTyped, setRecvTyped] = useState('');
   // Issue marks per bill key: { open, picked: { [lineIndex]: true }, remark }
   const [recvIssues, setRecvIssues] = useState({});
+  const [dlSel, setDlSel] = useState(() => new Set());
+  // "Update checked – with issue": ticked bills held back with one note.
+  const [holdOpen, setHoldOpen] = useState(false);
+  const [holdNote, setHoldNote] = useState('');
   const [canApprove, setCanApprove] = useState(false);
   const [isBroad, setIsBroad] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -5199,6 +5212,7 @@ function NmwSalesReport({ session, settings }) {
     setRecvConfirm(false);
     setRecvTyped('');
     setRecvIssues({});
+    setDlSel(new Set());
     setItems({});  // drop cached line items so a refresh pulls fresh server data
     setPurchaseEntries({});
     api.getNmwSalesBills(session, { status: statusFilter, purchaseStatus: purchaseFilter, tenantId, storeId: storeFilter, dateFrom: range.dateFrom, dateTo: range.dateTo })
@@ -5218,7 +5232,11 @@ function NmwSalesReport({ session, settings }) {
       .catch((error) => setStatus({ state: 'error', message: error.message }));
   }
 
-  useEffect(() => { reload(); }, [session, tenantId, statusFilter, purchaseFilter]);
+  // Nothing loads on open: the user picks the filters (store, dates, status) and
+  // presses Load.
+  useEffect(() => {
+    setStatus({ state: 'idle', message: 'Choose the filters, then press Load.' });
+  }, [session, tenantId]);
 
   function toggleSelect(bill) {
     const key = nmwBillKey(bill);
@@ -5232,6 +5250,8 @@ function NmwSalesReport({ session, settings }) {
 
   // Cancelled bills stay viewable but are never bulk-selectable/exportable.
   const awaiting = bills.filter((b) => b.status === 'approved' && !b.is_cancelled && b.notice_id && !b.store_reply);
+  const downloadable = bills.filter((b) => b.can_download && !b.is_cancelled);
+  const dlAll = downloadable.length > 0 && downloadable.every((b) => dlSel.has(nmwBillKey(b)));
   const recvBills = awaiting.filter((b) => recvSel.has(nmwBillKey(b)));
   const recvTotal = recvBills.reduce((sum, b) => sum + (Number(b.bill_amount) || 0), 0);
   const allAwaitingSelected = awaiting.length > 0 && recvBills.length === awaiting.length;
@@ -5280,7 +5300,7 @@ function NmwSalesReport({ session, settings }) {
     }
   }
 
-  // The issue note for a bill: each ticked product with its remark, then the bill remark.
+  // The issue note for a bill: each ticked product with its reason + remark, then the bill remark.
   function issueNote(bill) {
     const key = nmwBillKey(bill);
     const iss = recvIssues[key] || {};
@@ -5288,7 +5308,9 @@ function NmwSalesReport({ session, settings }) {
     const prods = Object.keys(iss.picked || {}).filter((i) => iss.picked[i]).map((i) => {
       const r = rows[Number(i)] || {};
       const rm = (iss.remarks?.[i] || '').trim();
-      return `${r.product_name || r.product_code}${r.qty != null ? ` (qty ${r.qty})` : ''}${rm ? `: ${rm}` : ''}`;
+      const why = (iss.reasons?.[i] || '').trim();
+      const detail = [why, rm].filter(Boolean).join(' - ');
+      return `${r.product_name || r.product_code}${r.qty != null ? ` (qty ${r.qty})` : ''}${detail ? `: ${detail}` : ''}`;
     });
     return [prods.join('; '), (iss.remark || '').trim()].filter(Boolean).join(' - ');
   }
@@ -5416,7 +5438,10 @@ function NmwSalesReport({ session, settings }) {
 
   // Godown Update: every selected bill without a mistake is dispatched
   // (approved + the store's WhatsApp group told); marked bills stay back.
-  async function updateChecked() {
+  // Distribute: ticked bills without a mistake are dispatched and their store
+  // groups told; marked bills stay back. With withIssue every ticked bill is
+  // held back with that note ("Update checked – with issue").
+  async function updateChecked(withIssue) {
     const chosen = pending.filter((b) => selected.has(nmwBillKey(b)));
     if (!chosen.length || busy) return;
     const payload = chosen.map((b) => {
@@ -5427,11 +5452,19 @@ function NmwSalesReport({ session, settings }) {
         const r = rows[Number(i)] || {};
         return { product_code: r.product_code, product_name: r.product_name, batch_no: r.batch_no, qty: r.qty };
       });
-      return { bill_date: String(b.bill_date).slice(0, 10), bill_no: b.bill_no, mistake: Boolean(c.mistake) || lines.length > 0, note: c.note || '', lines };
+      const held = typeof withIssue === 'string';
+      return {
+        bill_date: String(b.bill_date).slice(0, 10), bill_no: b.bill_no,
+        mistake: held || Boolean(c.mistake) || lines.length > 0,
+        note: held ? [c.note, withIssue].filter(Boolean).join(' · ') : c.note || '',
+        lines,
+      };
     });
     setBusy(true);
     try {
       const res = await api.nmwCheckBills(tenantId, payload, session);
+      setHoldOpen(false);
+      setHoldNote('');
       window.dispatchEvent(new Event('nexora:warehouse-bill-dispatched'));
       const sent = (res?.notices || []).map((n) => `${n.store_code} ${n.ref_code}${n.status === 'FAILED' ? ' (no WhatsApp group linked)' : ''}`).join(', ');
       setFlash(`${res?.approved || 0} bill(s) dispatched${sent ? ` · WhatsApp to ${sent}` : ''}${res?.mistakes ? ` · ${res.mistakes} held back with a mistake` : ''}.`);
@@ -5476,12 +5509,28 @@ function NmwSalesReport({ session, settings }) {
     }
   }
 
+  async function notifyMissing() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await api.nmwNotifyMissing(tenantId, session);
+      const n = asArray(res?.notices).length;
+      setFlash(n ? `${n} store notice(s) queued; they go out from your WhatsApp.` : 'Nothing to notify (only bills dispatched in the last 2 days are sent).');
+      reload();
+    } catch (error) {
+      setStatus({ state: 'error', message: error.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function markCorrected(bill) {
     if (busy) return;
     setBusy(true);
     try {
-      await api.nmwMarkCorrected(tenantId, bill.bill_no, bill.bill_date, session);
-      setFlash(`${bill.bill_no}: shortage settled, download opened.`);
+      await api.nmwMarkCorrected(tenantId, bill.bill_no, bill.bill_date, session, solveNote.trim());
+      setFlash(`${bill.bill_no}: shortage settled, the store's group is told.`);
+      setSolveNote('');
       reload();
     } catch (error) {
       setStatus({ state: 'error', message: error.message });
@@ -5513,6 +5562,40 @@ function NmwSalesReport({ session, settings }) {
     setExporting(true);
     setStatus({ state: 'loading', message: `Preparing ${format.toUpperCase()} export...` });
     try {
+      await buildBillFile(bill, format, true);
+      setStatus({ state: 'ok', message: `Exported bill ${bill.bill_no} (${format.toUpperCase()}).` });
+    } catch (error) {
+      setStatus({ state: 'error', message: error.message });
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  // Ticked bills download as separate files straight into the Downloads folder
+  // (no zip, no per-file WhatsApp prompt).
+  async function downloadSelectedBills(all = false) {
+    const list = bills.filter((b) => (all || dlSel.has(nmwBillKey(b))) && b.can_download && !b.is_cancelled);
+    if (!canViewDetails || !list.length || exporting) return;
+    setExporting(true);
+    let done = 0;
+    try {
+      for (const bill of list) {
+        setStatus({ state: 'loading', message: `Downloading ${done + 1} of ${list.length}: bill ${bill.bill_no}...` });
+        await buildBillFile(bill, 'xlsx', false);
+        done += 1;
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+      setStatus({ state: 'ok', message: `Downloaded ${done} file(s) to your Downloads folder.` });
+      setDlSel(new Set());
+    } catch (error) {
+      setStatus({ state: 'error', message: `Stopped after ${done} of ${list.length}: ${error.message}` });
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function buildBillFile(bill, format, share) {
+    {
       const key = nmwBillKey(bill);
       let lineItems = items[key];
       if (!lineItems) {
@@ -5534,7 +5617,7 @@ function NmwSalesReport({ session, settings }) {
       if (format === 'csv') {
         const csv = [NMW_EXPORT_COLUMNS, ...rows].map((r) => r.map(nmwCsvCell).join(',')).join('\n');
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        downloadBlob(blob, `${filename}.csv`);
+        downloadBlob(blob, `${filename}.csv`, share);
       } else {
         // xlsx-js-style (not the plain SheetJS community build) is the
         // dependency here specifically because it keeps cell .s style objects
@@ -5557,24 +5640,19 @@ function NmwSalesReport({ session, settings }) {
         const bookType = format === 'xls' ? 'biff8' : 'xlsx';
         const ext = format === 'xls' ? 'xls' : 'xlsx';
         const buffer = XLSX.write(wb, { bookType, type: 'array', cellStyles: true });
-        downloadBlob(new Blob([buffer], { type: 'application/octet-stream' }), `${filename}.${ext}`);
+        downloadBlob(new Blob([buffer], { type: 'application/octet-stream' }), `${filename}.${ext}`, share);
       }
-      setStatus({ state: 'ok', message: `Exported bill ${bill.bill_no} (${format.toUpperCase()}).` });
-    } catch (error) {
-      setStatus({ state: 'error', message: error.message });
-    } finally {
-      setExporting(false);
     }
   }
 
-  function downloadBlob(blob, filename) {
+  function downloadBlob(blob, filename, share = true) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
     link.download = filename;
     link.click();
     URL.revokeObjectURL(url);
-    offerWhatsAppShare({ blobs: [{ name: filename, blob }], source: 'Warehouse Bill Export' });
+    if (share) offerWhatsAppShare({ blobs: [{ name: filename, blob }], source: 'Warehouse Bill Export' });
   }
 
   const activeBill = bills.find((b) => nmwBillKey(b) === activeKey) || null;
@@ -5595,7 +5673,7 @@ function NmwSalesReport({ session, settings }) {
           </select>
         </label>
 
-        {isBroad && (
+        {(
           <label className="nmw-toolbar-field">
             Store
             <select value={storeFilter} onChange={(event) => setStoreFilter(event.target.value)}>
@@ -5638,9 +5716,21 @@ function NmwSalesReport({ session, settings }) {
         <button className="secondary-button" onClick={reload}>Load</button>
 
         {canCheck && (
-          <button className="primary-button" disabled={selected.size === 0 || busy} onClick={updateChecked}
-            title="Checked bills without a mistake are dispatched and the store's WhatsApp group is told; bills marked with a mistake stay back">
-            Update checked ({selected.size})
+          <>
+            <button className="primary-button" disabled={selected.size === 0 || busy} onClick={() => updateChecked()}
+              title="Dispatch the ticked bills and tell each store's WhatsApp group; bills marked with a mistake stay back">
+              Distribute ({selected.size})
+            </button>
+            <button className="secondary-button" disabled={selected.size === 0 || busy} onClick={() => setHoldOpen((v) => !v)}
+              title="Hold the ticked bills back with an issue note; they are not dispatched">
+              Update checked – with issue ({selected.size})
+            </button>
+          </>
+        )}
+        {canCheck && bills.some((b) => b.status === 'approved' && !b.is_cancelled && !b.notice_id) && (
+          <button className="secondary-button" disabled={busy} onClick={notifyMissing}
+            title="Dispatched bills that never got a WhatsApp notice: tell their stores now">
+            Notify stores ({bills.filter((b) => b.status === 'approved' && !b.is_cancelled && !b.notice_id).length})
           </button>
         )}
         {canCheck && remindNotices.length > 0 && (
@@ -5652,11 +5742,19 @@ function NmwSalesReport({ session, settings }) {
         <button className="secondary-button" onClick={() => setShowIssues((v) => !v)}>
           Issued bills ({issuedBills.length})
         </button>
-        {awaiting.length > 0 && (
-          <button className="secondary-button" disabled={recvBills.length === 0 || busy}
-            onClick={openRecvCard}
-            title="Tick bills in the Received column, then confirm bill numbers and amounts. One WhatsApp message per store group lists all bills.">
-            Update received ({recvBills.length})
+        <button className="secondary-button" disabled={recvBills.length === 0 || busy}
+          onClick={openRecvCard}
+          title={awaiting.length > 0
+            ? 'Tick bills in the Received column, then confirm bill numbers and amounts. One WhatsApp message per store group lists all bills.'
+            : 'No dispatched bill is waiting for the store to confirm'}>
+          Received ({recvBills.length})
+        </button>
+        {canViewDetails && (
+          <button className="secondary-button" disabled={exporting || downloadable.length === 0} onClick={() => downloadSelectedBills(true)}
+            title={downloadable.length > 0
+              ? 'Download every unlocked bill, each as its own Excel file'
+              : 'No bill is unlocked yet: a download opens after the store replies OK'}>
+            Download all ({downloadable.length})
           </button>
         )}
         {canApprove && !canCheck && (
@@ -5675,6 +5773,16 @@ function NmwSalesReport({ session, settings }) {
       )}
 
       <WhatsAppLinkBar />
+      {holdOpen && canCheck && (
+        <div className="nmw-check-bar">
+          <strong>{selected.size} ticked bill(s) will be held back with this issue (not dispatched):</strong>{' '}
+          <input className="nmw-check-note" placeholder="What is wrong? e.g. short 2 strips, wrong batch" value={holdNote}
+            onChange={(e) => setHoldNote(e.target.value)} autoFocus />{' '}
+          <button className="primary-button" disabled={busy || !holdNote.trim() || selected.size === 0}
+            onClick={() => updateChecked(holdNote.trim())}>Hold back with issue</button>{' '}
+          <button className="secondary-button" onClick={() => setHoldOpen(false)}>Cancel</button>
+        </div>
+      )}
       {showIssues && (
         <div className="nmw-check-bar" style={{ display: 'block' }}>
           <strong>Issued bills ({issuedBills.length}) for the loaded filters</strong>
@@ -5733,8 +5841,15 @@ function NmwSalesReport({ session, settings }) {
                                     {' '}{i + 1}. {r.product_name || r.product_code} · batch {r.batch_no || '-'} · qty {r.qty}
                                   </label>
                                   {iss.picked?.[i] && (
-                                    <input className="nmw-check-note" style={{ flex: '1 1 40%' }} placeholder="Remark for this product"
-                                      value={iss.remarks?.[i] || ''} onChange={(e) => patchIssue(b, { remarks: { ...(iss.remarks || {}), [i]: e.target.value } })} />
+                                    <>
+                                      <select className="nmw-check-note" style={{ flex: '0 0 170px' }} value={iss.reasons?.[i] || ''}
+                                        onChange={(e) => patchIssue(b, { reasons: { ...(iss.reasons || {}), [i]: e.target.value } })}>
+                                        <option value="">Issue type…</option>
+                                        {NMW_ISSUE_REASONS.map((reason) => <option key={reason} value={reason}>{reason}</option>)}
+                                      </select>
+                                      <input className="nmw-check-note" style={{ flex: '1 1 30%' }} placeholder="Remarks"
+                                        value={iss.remarks?.[i] || ''} onChange={(e) => patchIssue(b, { remarks: { ...(iss.remarks || {}), [i]: e.target.value } })} />
+                                    </>
                                   )}
                                 </div>
                               ))}
@@ -5787,6 +5902,14 @@ function NmwSalesReport({ session, settings }) {
                     )}{' '}Received
                   </th>
                   <th>Purchase Entry</th>
+                  {canViewDetails && (
+                    <th title="Excel download opens once the store has replied OK. Tick bills, then press the download button to save each as its own file.">
+                      <input type="checkbox" checked={dlAll} disabled={downloadable.length === 0}
+                        onChange={() => setDlSel(dlAll ? new Set() : new Set(downloadable.map(nmwBillKey)))} />
+                      <button className="nmw-icon-button" disabled={exporting || dlSel.size === 0} onClick={() => downloadSelectedBills()}
+                        title="Download the ticked bills as separate Excel files">⬇ {dlSel.size || ''}</button>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -5829,6 +5952,15 @@ function NmwSalesReport({ session, settings }) {
                           <span className="nmw-pe-grn" title="Store GRN number">GRN {bill.purchase_entry_no}</span>
                         )}
                       </td>
+                      {canViewDetails && (
+                        <td onClick={(event) => event.stopPropagation()}>
+                          <input type="checkbox" disabled={!bill.can_download || bill.is_cancelled} checked={dlSel.has(key)}
+                            onChange={() => setDlSel((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; })} />
+                          <button className="nmw-icon-button" disabled={exporting || !bill.can_download || bill.is_cancelled}
+                            onClick={() => exportBillAs(bill, 'xlsx')}
+                            title={bill.can_download ? 'Download this bill as Excel' : nmwDownloadBlockedReason(bill)}>⬇ XLSX</button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -5922,10 +6054,17 @@ function NmwSalesReport({ session, settings }) {
                       <button className="primary-button" onClick={() => approveOne(activeBill)}>Approve this bill</button>
                     )}
                     {canCheck && activeBill.store_reply === 'shortage' && !activeBill.corrected_at && (
-                      <button className="secondary-button" disabled={busy} onClick={() => markCorrected(activeBill)}
-                        title="The shortage was settled without changing the bill: open the store's download">
-                        Shortage settled
-                      </button>
+                      <>
+                        <input className="nmw-check-note" style={{ minWidth: 220 }} placeholder="How it was solved (sent to the store)"
+                          value={solveNote} onChange={(e) => setSolveNote(e.target.value)} />
+                        <button className="secondary-button" disabled={busy} onClick={() => markCorrected(activeBill)}
+                          title="The shortage was settled without changing the bill: tell the store and open its download">
+                          Shortage settled
+                        </button>
+                      </>
+                    )}
+                    {activeBill.corrected_note && (
+                      <span className="nmw-bill-detail-sub">Solved{activeBill.corrected_by ? ` by ${activeBill.corrected_by}` : ''}: {activeBill.corrected_note}</span>
                     )}
                     {canApprove && activeBill.notice_id && activeBill.notice_status === 'FAILED' && (
                       <button className="secondary-button" disabled={busy} onClick={() => resendNotice(activeBill)}>Resend WhatsApp</button>
@@ -8171,6 +8310,27 @@ function warehouseItemToRow(item) {
   };
 }
 
+// A supplier the warehouse buys from (no imported stock): its products are the
+// NMW receipts, shaped as warehouse rows so the full per-store detail view
+// (stock, trend, batches, purchase, billing) opens exactly as for any product.
+const WAREHOUSE_PURCHASE_PREFIX = 'wp:';
+function isWarehousePurchaseCode(code) {
+  return typeof code === 'string' && code.startsWith(WAREHOUSE_PURCHASE_PREFIX);
+}
+function warehousePurchaseToRow(item) {
+  return {
+    ...warehouseItemToRow({
+      product_code: String(item.product_code),
+      product_name: item.product,
+      own_store_stock: item.wh_stock,
+      other_store_has_stock: item.store_stock > 0 ? 1 : 0,
+      ptr: item.last_ptr,
+      mrp: item.mrp
+    }),
+    _stable_key: `wp::${item.product_code}`
+  };
+}
+
 function analysisBucketLabel(bucket) {
   return ({
     already_mapped: 'Already mapped',
@@ -9032,7 +9192,23 @@ function SupplierStockAnalysis({ session, settings: settingsProp, tenants = [], 
       // tenant. tenant_id is passed explicitly so it always matches the store.
       const response = await api.getSuppliers(session, { search, storeId: scopeStoreId, tenantId: selectedWarehouse?.tenant_id });
       if (supplierRequestRef.current !== token) return; // superseded by a newer load
-      const items = asArray(response);
+      let items = asArray(response);
+      // Suppliers the warehouse buys from (no imported stock), e.g. RG LIFESCIENCES.
+      try {
+        const bought = await api.getWarehousePurchaseSuppliers(selectedWarehouse?.tenant_id || loadSettings().tenantId, session, { search });
+        if (supplierRequestRef.current !== token) return;
+        const have = new Set(items.map((s) => String(s.supplier_name || '').trim().toUpperCase()));
+        const extra = asArray(bought?.suppliers)
+          .filter((s) => !have.has(String(s.supplier_name || '').trim().toUpperCase()))
+          .map((s) => ({
+            supplier_code: `${WAREHOUSE_PURCHASE_PREFIX}${s.supplier_code}`,
+            supplier_name: `${String(s.supplier_name || '').trim()} (NMW purchases)`,
+            product_count: s.products,
+            available_count: s.products,
+            total_available_stock: 0
+          }));
+        items = [...items, ...extra];
+      } catch { /* purchase suppliers are optional; the imported list still shows */ }
       setSuppliers(items);
       setSupplierStatus({ state: 'ok', message: items.length ? `${items.length} supplier(s).` : 'No suppliers found. Import an Excel sheet to begin.' });
     } catch (error) {
@@ -9057,6 +9233,21 @@ function SupplierStockAnalysis({ session, settings: settingsProp, tenants = [], 
       setProductStatus({ state: 'ok', message: `${cached.length} items (cached, refreshing...)` });
     } else {
       setProductStatus({ state: 'loading', message: 'Loading supplier products...' });
+    }
+
+    if (isWarehousePurchaseCode(supplierCode)) {
+      try {
+        const resp = await api.getWarehousePurchaseProducts(selectedWarehouse?.tenant_id || tenantId, supplierCode.slice(WAREHOUSE_PURCHASE_PREFIX.length), session);
+        if (productRequestRef.current !== requestToken) return;
+        const rows = asArray(resp?.rows).map(warehousePurchaseToRow);
+        setProducts(rows);
+        setProductStatus({ state: 'ok', message: `${rows.length} products received by NMW` });
+      } catch (error) {
+        if (productRequestRef.current !== requestToken) return;
+        setProducts([]);
+        setProductStatus({ state: 'error', message: error.message });
+      }
+      return;
     }
 
     try {

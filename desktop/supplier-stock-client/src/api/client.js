@@ -548,6 +548,24 @@ export const api = {
     })}`, { session });
   },
 
+  // Suppliers the warehouse BUYS from (NMW purchase/GRN data), e.g. RG
+  // LIFESCIENCES — they have no imported supplier stock, so they are listed
+  // beside the imported ones and their products come from the receipts.
+  getWarehousePurchaseSuppliers(tenantId, session, filters = {}) {
+    return request(`/api/supplier-purchase-analysis/suppliers${toQuery({
+      tenant_id: tenantId,
+      search: filters.search || '',
+      months: 24
+    })}`, { session, timeoutMs: 120000 });
+  },
+  getWarehousePurchaseProducts(tenantId, supplierCode, session, filters = {}) {
+    return request(`/api/supplier-purchase-analysis/analysis${toQuery({
+      tenant_id: tenantId,
+      supplier_code: supplierCode,
+      months: filters.months || 12
+    })}`, { session, timeoutMs: 240000 });
+  },
+
   getSuppliers(session, filters = {}) {
     const settings = loadSettings();
     return request(`/api/supplier-stock-analysis/suppliers${toQuery({
@@ -833,8 +851,12 @@ export const api = {
   nmwCheckBills(tenantId, bills, session) {
     return request('/api/nmw-sales-report/bills/check', { method: 'POST', session, body: JSON.stringify({ tenant_id: tenantId, bills }) });
   },
-  nmwMarkCorrected(tenantId, billNo, billDate, session) {
-    return request(`/api/nmw-sales-report/bills/${encodeURIComponent(billNo)}/corrected${toQuery({ tenant_id: tenantId, bill_date: String(billDate).slice(0, 10) })}`, { method: 'POST', session });
+  nmwMarkCorrected(tenantId, billNo, billDate, session, note = '') {
+    return request(`/api/nmw-sales-report/bills/${encodeURIComponent(billNo)}/corrected${toQuery({ tenant_id: tenantId, bill_date: String(billDate).slice(0, 10), note })}`, { method: 'POST', session });
+  },
+  // Godown: tell the stores about recently dispatched bills that never got a notice.
+  nmwNotifyMissing(tenantId, session) {
+    return request(`/api/nmw-sales-report/bills/notify-missing${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session });
   },
   // Store PM: bills: [{ bill_date, bill_no, kind: 'ok'|'shortage', note }]
   nmwStoreReply(tenantId, noticeId, bills, session) {

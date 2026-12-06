@@ -12442,6 +12442,40 @@ button.pw-site-chip:disabled { cursor: default; }
 .ogr-table tbody tr:hover td { background: rgba(128, 140, 170, 0.08); }
 .ogr-table tbody tr.ogr-row--kept:hover td, .ogr-table tbody tr.ogr-row--kept.is-sel td { background: transparent; }
 
+/* LOW RESOLUTION (laptops, 1366x768 and similar): the chrome above the grid
+   (filter boxes, buttons, toolbars) shrinks so the grid and the detail panel
+   get the room. Base controls are 42px tall; here they are ~28px. Rules that
+   a screen sets itself with a longer selector still win. */
+@media (max-width: 1440px), (max-height: 800px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    min-height: 28px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  textarea { min-height: 52px; }
+
+  .segmented-control button,
+  .primary-button,
+  .secondary-button,
+  .link-button,
+  .danger-button {
+    min-height: 28px;
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+  }
+
+  .segmented-control,
+  .action-row,
+  .search-row,
+  .toolbar-row {
+    gap: 6px;
+  }
+}
+
 /* The global `input { width: 100%; min-height: 42px }` rule made the NMW bill
    checkboxes (approve / Received / select all) huge; keep them checkbox-sized. */
 .nmw-compact-table input[type="checkbox"] {
@@ -12457,7 +12491,8 @@ button.pw-site-chip:disabled { cursor: default; }
   cursor: pointer;
 }
 
-/* Warehouse Bill Export: compact 8-column bill list. */
+/* Warehouse Bill Export list: keep every column on screen. Status chips stay on
+   one line, the checkbox columns stay narrow. */
 .nmw-bill-list-pane .nmw-compact-table { width: 100%; }
 .nmw-bill-list-pane .nmw-compact-table th,
 .nmw-bill-list-pane .nmw-compact-table td { padding: 4px 6px; font-size: 12px; white-space: nowrap; }
