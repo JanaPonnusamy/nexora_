@@ -12,8 +12,6 @@ column names as returned by SQL Server and ``rows`` is a list of dicts. This let
 the service render dynamic-column reports (Monthly, EYRUS) uniformly.
 """
 
-from datetime import date, timedelta
-
 from config.database import get_connection
 
 
@@ -367,35 +365,79 @@ def non_moving_totals(tenant_id, store_id, sales_age=90, grn_age=10):
 
 
 # ---------------------------------------------------------------------------
-# 8. EYRUS — 7-day sales summary  (legacy Generate7DaySalesSummaryReport)
-#    Dynamic day columns for the trailing 7 days (server-generated dates → safe
-#    to inline into column names); division_code stays parameterized.
+# 8. EYRUS — 7-day sales of one supplier's range (RG LIFESCIENCES).
+#    The product list comes from the warehouse (NMW): its products whose
+#    supplier is RG, found by GSTIN (supplier codes are store-local -- NMG's
+#    1388 is a different supplier). rg_sales.py maps that list to each store's
+#    own codes (supplier_purchase_analysis.matching) and reads the store's
+#    daily sales + stock through the two readers below.
 # ---------------------------------------------------------------------------
 
-def eyrus_7day(tenant_id, store_id, division_code):
-    days = [date.today() - timedelta(days=i) for i in range(6, -1, -1)]
-    day_cols = ",\n".join(
-        "ISNULL(SUM(CASE WHEN CAST(s.TransactionDate AS DATE) = '%s' THEN s.Quantity ELSE 0 END), 0) AS [%s]"
-        % (d.strftime("%Y-%m-%d"), d.strftime("%b %d"))
-        for d in days
-    )
+def supplier_codes(tenant_id, store_id, gstin, name_like):
+    """Supplier codes in one store matching the GSTIN, or failing that the name."""
+    sql = """
+        SELECT RTRIM(CAST(suppliercode AS VARCHAR(50))) AS code,
+               CASE WHEN ? <> '' AND REPLACE(UPPER(ISNULL(GSTNumber, '')), ' ', '') = ? THEN 0 ELSE 1 END AS rank_
+        FROM sync.Suppliers
+        WHERE tenant_id = ? AND store_id = ?
+          AND ((? <> '' AND REPLACE(UPPER(ISNULL(GSTNumber, '')), ' ', '') = ?)
+               OR (? <> '' AND suppliername LIKE ?))
+    """
+    g, n = (gstin or "").replace(" ", "").upper(), (name_like or "").strip()
+    _, rows = _run(sql, (g, g, tenant_id, store_id, g, g, n, n))
+    by_gst = [r["code"] for r in rows if r["rank_"] == 0]
+    return by_gst or [r["code"] for r in rows]
+
+
+def supplier_products(tenant_id, store_id, codes):
+    """Active products of these suppliers in one store: the product master's
+    supplier, plus anything billed by them (purchase invoices)."""
+    if not codes:
+        return []
+    ph = ",".join("?" * len(codes))
     sql = f"""
-        SELECT
-            p.ProductCode,
-            p.ProductName,
-            {day_cols},
-            ISNULL(SUM(s.Quantity), 0)  AS SaleQty,
-            ISNULL(MAX(p.TotalStock), 0) AS Stock
+        SELECT p.ProductCode, RTRIM(p.ProductName) AS ProductName, ISNULL(p.TotalStock, 0) AS Stock
         FROM sync.Products p
-        LEFT JOIN sync.ProductSaleInformation s
-            ON s.tenant_id = p.tenant_id AND s.store_id = p.store_id
-           AND s.ProductCode = p.ProductCode
-           AND CAST(s.TransactionDate AS DATE) BETWEEN ? AND ?
-        WHERE p.tenant_id = ? AND p.store_id = ? AND p.DivisionCode = ?
-        GROUP BY p.ProductCode, p.ProductName
+        WHERE p.tenant_id = ? AND p.store_id = ? AND ISNULL(p.isActive, 1) = 1
+          AND (RTRIM(p.SupplierCode) IN ({ph})
+               OR p.ProductCode IN (SELECT t.ProductCode FROM sync.PurchaseTrans t
+                                     WHERE t.tenant_id = ? AND t.store_id = ? AND t.InvoiceSeries = 'IV'
+                                       AND RTRIM(t.SupplierCode) IN ({ph})))
         ORDER BY p.ProductName
     """
-    return _run(sql, (days[0], days[-1], tenant_id, store_id, division_code))
+    _, rows = _run(sql, (tenant_id, store_id, *codes, tenant_id, store_id, *codes))
+    return rows
+
+
+def daily_sales_and_stock(tenant_id, store_id, codes, from_date, to_date):
+    """({(code, date): qty} valid sale qty per day, {code: stock}) for one store."""
+    codes = sorted({int(c) for c in codes})
+    if not codes:
+        return {}, {}
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.fast_executemany = True
+        cur.execute("CREATE TABLE #ec (ProductCode INT PRIMARY KEY)")
+        cur.executemany("INSERT INTO #ec VALUES (?)", [(c,) for c in codes])
+        cur.execute(
+            """SELECT s.ProductCode, CAST(s.TransactionDate AS DATE), SUM(s.Quantity)
+                 FROM #ec JOIN sync.ProductSaleInformation s
+                   ON s.tenant_id = ? AND s.store_id = ? AND s.ProductCode = #ec.ProductCode
+                WHERE s.TransactionDate >= ? AND s.TransactionDate < DATEADD(DAY, 1, CAST(? AS DATE))
+                  AND s.TransactionValidity = 0
+                GROUP BY s.ProductCode, CAST(s.TransactionDate AS DATE)""",
+            tenant_id, store_id, from_date, to_date)
+        sales = {(int(c), d): float(q or 0) for c, d, q in cur.fetchall()}
+        cur.execute(
+            """SELECT p.ProductCode, ISNULL(p.TotalStock, 0)
+                 FROM #ec JOIN sync.Products p
+                   ON p.tenant_id = ? AND p.store_id = ? AND p.ProductCode = #ec.ProductCode""",
+            tenant_id, store_id)
+        stock = {int(c): float(q or 0) for c, q in cur.fetchall()}
+        return sales, stock
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
