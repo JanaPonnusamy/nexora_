@@ -1942,20 +1942,19 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   // so arrow-down lands on filled cards. Whatever has not started is dropped
   // as soon as the cursor moves.
   const nextRow = selectedIndex >= 0 ? visible[selectedIndex + 1] || null : null;
-  const panelsBusy = suggestions.loading || network.loading || why.loading;
   const suggestShown = shownPanels.some((p) => p.key === 'suggest');
   const storesShown = shownPanels.some((p) => p.key === 'stores');
   useEffect(() => { dropPrefetch(); }, [selectedKey, store]);
   useEffect(() => {
-    if (!nextRow || panelsBusy) return undefined;
+    if (!nextRow) return undefined;
     const t = setTimeout(() => {
       const ids = { tenantId, storeId: platformStore?.store_id || '', productCode: nextRow.key };
       if (cardsAvailable && suggestShown) prefetchProductPanels(ids);
       if (cardsAvailable && storesShown) prefetchStoreTrends(ids);
       prefetchOrderWhy(store, nextRow.code, whyLoader);
-    }, 250);
+    }, 200);
     return () => clearTimeout(t);
-  }, [nextRow?.key, panelsBusy, store, suggestShown, storesShown]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nextRow?.key, store, suggestShown, storesShown]); // eslint-disable-line react-hooks/exhaustive-deps
   const assignQty = selected ? valueOf(selected) : 0;
 
   let orderContext = 'Loading order…';

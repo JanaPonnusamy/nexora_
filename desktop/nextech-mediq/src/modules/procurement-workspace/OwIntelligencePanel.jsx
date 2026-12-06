@@ -56,7 +56,7 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
 
   // priority 'now' = the selected row; 'later' = neighbour prefetch, which
   // waits behind it and is dropped when the cursor moves on (detailQueue.js).
-  const fetchDetails = useCallback((code, priority = 'now') => {
+  const fetchDetails = useCallback((code, priority = 'now', rank = 1) => {
     if (!store || code == null) return Promise.resolve({ purchase: [], sales: [], monthly: [] });
     const key = intelKey(code);
     const hit = owIntelCacheGet(key);
@@ -64,7 +64,7 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
       if (priority === 'now') ['p', 's', 'm'].forEach((part) => promote(`${key}|${part}`));
       return hit;
     }
-    const one = (part, call) => detailFetch(`${key}|${part}`, () => call(DETAIL_GET), priority)
+    const one = (part, call) => detailFetch(`${key}|${part}`, () => call(DETAIL_GET), priority, rank)
       .catch((e) => { if (isSkipped(e)) throw e; return exactRow ? null : []; });
     const p = Promise.all([
       one('p', (o) => legacyPurchaseDetails(store, code, mode, o)),
@@ -120,9 +120,8 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
     if (pricedCode == null || String(pricedCode) !== String(settledCode)) return;
     const idx = visibleCodes.indexOf(settledCode);
     if (idx < 0) return;
-    const ahead = visibleCodes.slice(idx + 1, idx + 1 + 4);
-    const behind = idx > 0 ? [visibleCodes[idx - 1]] : [];
-    [...ahead, ...behind].forEach((code) => { if (code != null) fetchDetails(code, 'later').catch(() => {}); });
+    const near = [[visibleCodes[idx + 1], 1], [visibleCodes[idx + 2], 2], [idx > 0 ? visibleCodes[idx - 1] : null, 3]];
+    near.forEach(([code, rank]) => { if (code != null) fetchDetails(code, 'later', rank).catch(() => {}); });
   }, [store, settledCode, pricedCode, mode, visibleCodes, fetchDetails]);
 
   useEffect(() => {

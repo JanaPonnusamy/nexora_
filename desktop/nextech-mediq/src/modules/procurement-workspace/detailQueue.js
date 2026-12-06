@@ -5,14 +5,15 @@
 // rows nobody was looking at, and on a busy HO SQL Server those waits ran into
 // the API client's 8 s first-attempt abort, so the same query ran again.
 //
-// Here the selected row ('now') always goes first. Prefetch ('later') runs one
-// call at a time, only while nothing 'now' is waiting, and dropPrefetch()
+// Here the selected row ('now') always goes first. Prefetch ('later') runs two
+// calls at a time, nearest row first (rank = rows away from the cursor), only
+// while nothing 'now' is waiting, and dropPrefetch()
 // forgets whatever prefetch has not started when the cursor moves on. Calls
 // are de-duplicated by key while pending: asking 'now' for a key that is
 // queued as prefetch moves it to the front and returns the same promise.
 
 const MAX_ACTIVE = 4;
-const MAX_ACTIVE_LATER = 1;
+const MAX_ACTIVE_LATER = 2;
 
 const now = [];
 const later = [];
@@ -50,17 +51,22 @@ export function promote(key) {
   }
 }
 
-/** Run fn() through the queue. priority: 'now' (the selected row) or 'later' (prefetch). */
-export function detailFetch(key, fn, priority = 'now') {
+/** Run fn() through the queue. priority: 'now' (the selected row) or 'later'
+ * (prefetch); a prefetch's rank is how many rows it is from the cursor. */
+export function detailFetch(key, fn, priority = 'now', rank = 1) {
   const hit = pending.get(key);
   if (hit) {
     if (priority === 'now') promote(key);
     return hit.promise;
   }
-  const task = { key, fn, later: priority === 'later', started: false };
+  const task = { key, fn, later: priority === 'later', rank, started: false };
   task.promise = new Promise((resolve, reject) => { task.resolve = resolve; task.reject = reject; });
   pending.set(key, task);
-  (task.later ? later : now).push(task);
+  if (!task.later) now.push(task);
+  else {
+    const at = later.findIndex((t) => t.rank > rank);
+    later.splice(at < 0 ? later.length : at, 0, task);
+  }
   pump();
   return task.promise;
 }

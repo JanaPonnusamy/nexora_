@@ -9,23 +9,29 @@ function deferred() {
   return { promise, resolve };
 }
 
-test('prefetch waits until the selected row is served, one call at a time', async () => {
+test('prefetch runs two at a time, nearest row first, and never ahead of the selected row', async () => {
   const started = [];
   const gates = new Map();
   const call = (key) => () => { started.push(key); const d = deferred(); gates.set(key, d); return d.promise; };
-  const pre = ['a', 'b'].map((k) => detailFetch(`t1|${k}`, call(`pre-${k}`), 'later'));
+  // Fill the 4 slots so everything below has to queue.
+  const busy = [1, 2, 3, 4].map((i) => detailFetch(`t1|busy${i}`, call(`busy${i}`)));
+  const pre = [['far', 3], ['next', 1], ['mid', 2]].map(([k, rank]) => detailFetch(`t1|${k}`, call(k), 'later', rank));
   pre.forEach((p) => p.catch(() => {}));
-  // A 'later' call starts only while nothing 'now' is waiting: the first did.
-  assert.deepEqual(started, ['pre-a']);
   const now = detailFetch('t1|now', call('now'));
-  assert.deepEqual(started, ['pre-a', 'now']);
+  gates.get('busy1').resolve();
+  await tick(); await tick();
+  assert.deepEqual(started.slice(4), ['now']);
+  gates.get('busy2').resolve();
+  gates.get('busy3').resolve();
+  await tick(); await tick();
+  assert.deepEqual(started.slice(4), ['now', 'next', 'mid']);
   gates.get('now').resolve(1);
   assert.equal(await now, 1);
-  gates.get('pre-a').resolve(2);
+  ['busy4', 'next', 'mid'].forEach((k) => gates.get(k).resolve());
   await tick(); await tick();
-  assert.deepEqual(started, ['pre-a', 'now', 'pre-b']);
-  gates.get('pre-b').resolve(3);
-  assert.deepEqual(await Promise.all(pre), [2, 3]);
+  assert.deepEqual(started.slice(4), ['now', 'next', 'mid', 'far']);
+  gates.get('far').resolve();
+  await Promise.all([...busy, ...pre]);
 });
 
 test("asking 'now' for a queued prefetch moves it ahead and shares the promise", async () => {
