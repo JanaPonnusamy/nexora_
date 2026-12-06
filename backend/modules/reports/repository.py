@@ -370,7 +370,7 @@ def non_moving_totals(tenant_id, store_id, sales_age=90, grn_age=10):
 #    supplier is RG, found by GSTIN (supplier codes are store-local -- NMG's
 #    1388 is a different supplier). rg_sales.py maps that list to each store's
 #    own codes (supplier_purchase_analysis.matching) and reads the store's
-#    daily sales + stock through the two readers below.
+#    daily sales, stock and batch expiry through the readers below.
 # ---------------------------------------------------------------------------
 
 def supplier_codes(tenant_id, store_id, gstin, name_like):
@@ -409,11 +409,13 @@ def supplier_products(tenant_id, store_id, codes):
     return rows
 
 
-def daily_sales_and_stock(tenant_id, store_id, codes, from_date, to_date):
-    """({(code, date): qty} valid sale qty per day, {code: stock}) for one store."""
+def sheet_facts(tenant_id, store_id, codes, from_date, to_date, short_expiry_before):
+    """One store's facts for these codes: ({(code, date): qty} valid sale qty
+    per day, {code: stock}, {code: {expired_qty, short_qty, short_first}}) --
+    short = batch stock expiring from today up to short_expiry_before."""
     codes = sorted({int(c) for c in codes})
     if not codes:
-        return {}, {}
+        return {}, {}, {}
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -435,7 +437,19 @@ def daily_sales_and_stock(tenant_id, store_id, codes, from_date, to_date):
                    ON p.tenant_id = ? AND p.store_id = ? AND p.ProductCode = #ec.ProductCode""",
             tenant_id, store_id)
         stock = {int(c): float(q or 0) for c, q in cur.fetchall()}
-        return sales, stock
+        cur.execute(
+            """SELECT b.ProductCode,
+                      SUM(CASE WHEN b.ExpiryDate < CAST(GETDATE() AS DATE) THEN b.Stock ELSE 0 END),
+                      SUM(CASE WHEN b.ExpiryDate >= CAST(GETDATE() AS DATE) AND b.ExpiryDate < ? THEN b.Stock ELSE 0 END),
+                      MIN(CASE WHEN b.ExpiryDate >= CAST(GETDATE() AS DATE) AND b.ExpiryDate < ? THEN b.ExpiryDate END)
+                 FROM #ec JOIN sync.Batches b
+                   ON b.tenant_id = ? AND b.store_id = ? AND b.ProductCode = #ec.ProductCode
+                WHERE b.Stock > 0 AND b.ExpiryDate IS NOT NULL
+                GROUP BY b.ProductCode""",
+            short_expiry_before, short_expiry_before, tenant_id, store_id)
+        expiry = {int(c): {"expired_qty": float(e or 0), "short_qty": float(q or 0), "short_first": f}
+                  for c, e, q, f in cur.fetchall()}
+        return sales, stock, expiry
     finally:
         conn.close()
 
