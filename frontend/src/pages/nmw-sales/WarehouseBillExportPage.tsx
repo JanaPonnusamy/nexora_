@@ -16,6 +16,8 @@ import type {
 } from '../../types/nmwSalesReport'
 import { FilterBar } from '../../design-system/components/FilterBar'
 import { exportNmwBillCsv, exportNmwBillExcel, purchaseStatusLabel } from './exportNmwBill'
+import { useAuth } from '../../hooks/useAuth'
+import { isSuperAdmin } from '../label-export/labelExportAccess'
 import '../reports.css'
 
 type StatusFilter = 'all' | 'to_check' | 'pending' | 'mistake' | 'approved'
@@ -113,6 +115,7 @@ function tomorrowLocal() {
 }
 
 export default function WarehouseBillExportPage() {
+  const { user } = useAuth()
   const [tenants, setTenants] = useState<Tenant[]>([])
   const [tenantId, setTenantId] = useState('')
   const [stores, setStores] = useState<TenantStore[]>([])
@@ -163,6 +166,13 @@ export default function WarehouseBillExportPage() {
       .then((list) => setStores(list))
       .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load stores'))
   }, [tenantId])
+
+  // The destination-store filter must be settable before the first Load: until
+  // the server answers with its scope, offer it to super admin and NMW
+  // (godown checker) logins; after a Load the server's scope decides.
+  const canPickStore = loaded
+    ? scope === 'all'
+    : isSuperAdmin(user) || user?.storeCode?.trim().toUpperCase() === 'NMW'
 
   const load = useCallback(async () => {
     if (!tenantId) return
@@ -439,7 +449,7 @@ export default function WarehouseBillExportPage() {
           </select>
         </label>
 
-        {scope === 'all' && (
+        {canPickStore && (
           <label className="rpt-field"><span>Destination store</span>
             <select className="form-select form-select-sm" value={storeId} onChange={(e) => setStoreId(e.target.value)}>
               <option value="">All stores</option>
