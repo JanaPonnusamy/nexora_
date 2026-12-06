@@ -7,9 +7,9 @@ fuzzy, supplier_purchase_analysis.matching).
 
 Per store: valid sale qty for each of the last 7 days (today included), the
 7-day total, current stock and a remarks column (no sale, nil / low stock,
-returns, short expiry, expired). A product with no stock and no sale in the
-last 15 days is left out (owner rule 2026-12-06) -- that also drops the ones
-the store does not carry. render() draws the sheet as a PNG with the legacy
+returns, short expiry, expired). Left out (owner rules 2026-12-06): a
+product the store does not carry, and one with no stock in the store when
+NMW has none either or the store sold none in the last 15 days. render() draws the sheet as a PNG with the legacy
 WinForms DataGridView colours, for download and for the store's WhatsApp group
 (the group linked to ORDER_GENERATED in Order Automation)."""
 
@@ -121,7 +121,7 @@ def build(tenant_id, store_id):
         mine = local.get(int(p["ProductCode"]), [])
         st = sum(stock.get(c, 0.0) for c in mine)
         sale15 = sum(q for (c, _), q in sales.items() if c in mine and q > 0)
-        if st <= 0 and sale15 <= 0:
+        if not mine or (st <= 0 and (sale15 <= 0 or float(p["Stock"] or 0) <= 0)):
             skipped += 1
             continue
         row = {"ProductCode": mine[0], "ProductName": p["ProductName"], "_days": day_keys}
@@ -177,7 +177,7 @@ LIGHT_CYAN = (224, 255, 255)         # alternate rows
 LIGHT_GREEN = (144, 238, 144)        # sold that day
 LIGHT_YELLOW = (255, 255, 224)       # 7-day total
 RED = (255, 0, 0)                    # no sale in 7 days with stock on hand
-MISTY_ROSE = (255, 210, 210)         # the rest of a no-sale row
+MISTY_ROSE = (255, 210, 210)         # remarks of a no-sale row
 DARK_ORANGE = (255, 140, 0)          # nil stock
 GOLD = (255, 215, 0)                 # stock below the week's sale
 LIGHT_PINK = (255, 182, 193)         # net return (negative qty)
@@ -201,7 +201,7 @@ def cell_style(row, key):
         if row.get("Expiry"):
             return PLUM, INK, True
         return (MISTY_ROSE if dead else None), INK, False
-    if dead and key in ("ProductName", "SaleQty", "Stock"):
+    if dead and key != "ProductCode":   # the whole week, total and stock in red
         return RED, WHITE, True
     if key == "Stock":
         stock, sold = row.get("Stock") or 0, row.get("SaleQty") or 0
@@ -216,8 +216,8 @@ def cell_style(row, key):
             return LIGHT_PINK, INK, True
         if q > 0:
             return (LIGHT_YELLOW if key == "SaleQty" else LIGHT_GREEN), INK, True
-        return (MISTY_ROSE if dead else None), MUTED, False
-    return (MISTY_ROSE if dead else None), INK, False
+        return None, MUTED, False
+    return None, INK, False
 
 
 def _font(size, bold=False):
@@ -274,7 +274,7 @@ def render(result):
     span = f"{days[0]:%d %b %Y} – {days[-1]:%d %b %Y}"
     d.text((M, M + 44), f"Last {len(days)} days sales  ·  {span}  ·  {meta['listed']} products  ·  "
                         f"{meta['no_sale']} with stock but no sale  ·  {meta['skipped']} left out "
-                        f"(no stock, no sale in {meta['skip_days']} days)", font=f_sub, fill=MUTED)
+                        f"(nil stock / not carried)", font=f_sub, fill=MUTED)
 
     y = M + title_h
     x = M

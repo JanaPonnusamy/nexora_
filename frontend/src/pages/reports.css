@@ -363,7 +363,10 @@
 .rpt-eyrus tbody td.eyr-low { background: #ffd700 !important; font-weight: 700; color: #14181f; }
 .rpt-eyrus tbody td.eyr-return { background: #ffb6c1 !important; font-weight: 700; color: #14181f; }
 .rpt-eyrus tbody td.eyr-expiry { background: #dda0dd !important; font-weight: 700; color: #14181f; }
-.rpt-eyrus tbody td:last-child { white-space: normal; min-width: 340px; }
+/* Number columns stay narrow; Remarks takes the spare width. */
+#root table.rpt-table.rpt-eyrus { width: auto; min-width: 100%; }
+.rpt-eyrus th, .rpt-eyrus td { width: 1%; }
+.rpt-eyrus thead th:last-child, .rpt-eyrus tbody td:last-child { width: auto; white-space: normal; min-width: 340px; }
 .rpt-eyrus .rpt-total td { background: #f5f5dc; color: #00008b; }
 
 .rpt-eyrus-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; font-size: 0.8rem; color: var(--nx-text-soft, #475569); }
