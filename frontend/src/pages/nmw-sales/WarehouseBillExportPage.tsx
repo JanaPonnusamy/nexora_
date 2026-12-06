@@ -147,6 +147,10 @@ export default function WarehouseBillExportPage() {
   const [summaries, setSummaries] = useState<Record<string, NmwSalesBillSummary | null>>({})
   const [purchaseEntries, setPurchaseEntries] = useState<Record<string, PurchaseEntryState>>({})
   const [showCustCodes, setShowCustCodes] = useState(false)
+  // "Update checked – with issue": ticked bills held back with one note.
+  const [issueOpen, setIssueOpen] = useState(false)
+  const [issueNote, setIssueNote] = useState('')
+  const [downloading, setDownloading] = useState<string | null>(null)
 
   useEffect(() => {
     tenantService
@@ -339,9 +343,10 @@ export default function WarehouseBillExportPage() {
     setSelected((prev) => new Set(prev).add(key))
   }
 
-  // Godown Update: every selected bill without a mistake is dispatched
-  // (approved + the store's WhatsApp group told); marked bills stay back.
-  async function updateChecked() {
+  // Distribute: every selected bill without a mistake is dispatched (approved +
+  // the store's WhatsApp group told); marked bills stay back. With withIssue,
+  // every selected bill is held back with that note ("Update checked – with issue").
+  async function updateChecked(withIssue?: string) {
     const chosen = pendingBills.filter((b) => selected.has(billKey(b)) && b.bill_no && b.bill_date)
     if (!chosen.length) return
     const payload = chosen.map((b) => {
@@ -354,12 +359,21 @@ export default function WarehouseBillExportPage() {
           const r = rows[Number(i)]
           return { product_code: r?.product_code ?? null, product_name: r?.product_name ?? null, batch_no: r?.batch_no ?? null, qty: r?.qty ?? 0 }
         })
-      return { bill_date: b.bill_date as string, bill_no: b.bill_no as string, mistake: Boolean(c.mistake) || lines.length > 0, note: c.note ?? '', lines }
+      const held = withIssue !== undefined
+      return {
+        bill_date: b.bill_date as string,
+        bill_no: b.bill_no as string,
+        mistake: held || Boolean(c.mistake) || lines.length > 0,
+        note: held ? [c.note, withIssue].filter(Boolean).join(' · ') : c.note ?? '',
+        lines,
+      }
     })
     setLoading(true)
     setError(null)
     try {
       const res = await nmwSalesReportService.checkBills(tenantId, payload)
+      setIssueOpen(false)
+      setIssueNote('')
       const sent = res.notices.map((n) => `${n.store_code} ${n.ref_code}${n.status === 'FAILED' ? ' (no WhatsApp group linked)' : ''}`).join(', ')
       await load()
       setNotice(
@@ -370,6 +384,58 @@ export default function WarehouseBillExportPage() {
       setError(err instanceof Error ? err.message : 'Update failed')
     } finally {
       setLoading(false)
+    }
+  }
+
+  // Lines + purchase entry of one bill (fetched once, then cached) -- the same
+  // data the Items panel's XLSX export uses.
+  async function billExportData(bill: NmwSalesBill) {
+    const key = billKey(bill)
+    let rows = items[key]
+    if (!rows) {
+      const result = await nmwSalesReportService.billItems(tenantId, bill.bill_no as string, bill.bill_date as string)
+      rows = result.items
+      setItems((prev) => ({ ...prev, [key]: result.items }))
+      setSummaries((prev) => ({ ...prev, [key]: result.summary }))
+    }
+    const known = purchaseEntries[key]
+    let purchaseEntry = known?.kind === 'loaded' ? known.data : null
+    let purchaseEntryFailed = known?.kind === 'error'
+    if (!known || known.kind === 'loading') {
+      try {
+        const data = await nmwSalesReportService.purchaseEntry(tenantId, bill.bill_no as string, bill.bill_date as string)
+        purchaseEntry = data
+        setPurchaseEntries((prev) => ({ ...prev, [key]: { kind: 'loaded', data } }))
+      } catch {
+        purchaseEntryFailed = true
+        setPurchaseEntries((prev) => ({ ...prev, [key]: { kind: 'error' } }))
+      }
+    }
+    return { bill, items: rows, purchaseEntry, purchaseEntryFailed }
+  }
+
+  const downloadableBills = useMemo(
+    () => bills.filter((b) => !b.is_cancelled && b.bill_no && b.bill_date && !downloadBlockedReason(b)),
+    [bills],
+  )
+
+  // Each unlocked bill as its own Excel file (same file as the Items panel's XLSX).
+  async function downloadBills(target: NmwSalesBill[]) {
+    const ok = target.filter((b) => !b.is_cancelled && b.bill_no && b.bill_date && !downloadBlockedReason(b))
+    if (!ok.length) return
+    setError(null)
+    try {
+      for (const [i, b] of ok.entries()) {
+        setDownloading(`${i + 1}/${ok.length}`)
+        await exportNmwBillExcel(await billExportData(b), `NMW_${b.bill_no}`)
+        // A pause between files so the browser doesn't drop rapid downloads.
+        if (i < ok.length - 1) await new Promise((r) => setTimeout(r, 400))
+      }
+      if (ok.length > 1) setNotice(`${ok.length} bill(s) downloaded as Excel.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Download failed')
+    } finally {
+      setDownloading(null)
     }
   }
 
@@ -498,28 +564,50 @@ export default function WarehouseBillExportPage() {
           {loading ? 'Loading…' : 'Load'}
         </button>
 
-        {awaitingBills.length > 0 && (
-          <button
-            className="btn btn-outline-success btn-sm"
-            disabled={loading || recvBills.length === 0}
-            title="Tick bills in the Received column, then confirm their bill numbers and amounts"
-            onClick={() => { setRecvConfirm(true); setRecvTyped('') }}
-          >
-            <i className="bi bi-check2-all me-1" />
-            Received OK ({recvBills.length})
-          </button>
-        )}
         {canCheck && (
-          <button
-            className="btn btn-success btn-sm"
-            disabled={loading || selected.size === 0}
-            title="Checked bills without a mistake are dispatched and the store's WhatsApp group is told; bills marked with a mistake stay back"
-            onClick={() => void updateChecked()}
-          >
-            <i className="bi bi-truck me-1" />
-            Update checked ({selected.size})
-          </button>
+          <>
+            <button
+              className="btn btn-success btn-sm"
+              disabled={loading || selected.size === 0}
+              title="Dispatch the ticked bills and tell each store's WhatsApp group; bills marked with a mistake in Items stay back"
+              onClick={() => void updateChecked()}
+            >
+              <i className="bi bi-truck me-1" />
+              Distribute ({selected.size})
+            </button>
+            <button
+              className="btn btn-outline-danger btn-sm"
+              disabled={loading || selected.size === 0}
+              title="Hold the ticked bills back with an issue note; they are not dispatched"
+              onClick={() => setIssueOpen((v) => !v)}
+            >
+              <i className="bi bi-exclamation-triangle me-1" />
+              Update checked – with issue ({selected.size})
+            </button>
+          </>
         )}
+        <button
+          className="btn btn-outline-success btn-sm"
+          disabled={loading || recvBills.length === 0}
+          title={awaitingBills.length > 0
+            ? 'Tick bills in the Received column, then confirm their bill numbers and amounts'
+            : 'No dispatched bill is waiting for the store to confirm'}
+          onClick={() => { setRecvConfirm(true); setRecvTyped('') }}
+        >
+          <i className="bi bi-check2-all me-1" />
+          Received ({recvBills.length})
+        </button>
+        <button
+          className="btn btn-outline-secondary btn-sm"
+          disabled={Boolean(downloading) || downloadableBills.length === 0}
+          title={downloadableBills.length > 0
+            ? 'Download every unlocked bill, each as its own Excel file'
+            : 'No bill is unlocked yet: a download opens after the store replies OK'}
+          onClick={() => void downloadBills(downloadableBills)}
+        >
+          <i className="bi bi-file-earmark-excel me-1" />
+          {downloading ? `Downloading ${downloading}…` : `Download all (${downloadableBills.length})`}
+        </button>
         {canApprove && (
           <>
             <button className="btn btn-outline-secondary btn-sm" onClick={() => setShowCustCodes((v) => !v)}>
@@ -541,6 +629,23 @@ export default function WarehouseBillExportPage() {
         <div className="rpt-dirty mb-2">
           <i className="bi bi-info-circle" />
           You are viewing only your own store's approved bills.
+        </div>
+      )}
+      {issueOpen && canCheck && (
+        <div className="alert alert-warning py-2 small mb-2 d-flex flex-wrap gap-2 align-items-center">
+          <span><strong>{selected.size}</strong> ticked bill(s) will be held back with this issue (not dispatched):</span>
+          <input
+            className="form-control form-control-sm"
+            style={{ maxWidth: '28rem' }}
+            placeholder="What is wrong? e.g. short 2 strips, wrong batch"
+            value={issueNote}
+            onChange={(e) => setIssueNote(e.target.value)}
+            autoFocus
+          />
+          <button className="btn btn-danger btn-sm" disabled={loading || !issueNote.trim() || selected.size === 0} onClick={() => void updateChecked(issueNote.trim())}>
+            Hold back with issue
+          </button>
+          <button className="btn btn-outline-secondary btn-sm" onClick={() => setIssueOpen(false)}>Cancel</button>
         </div>
       )}
       {notice && <div className="alert alert-success py-2 small mb-2">{notice}</div>}
@@ -695,6 +800,17 @@ export default function WarehouseBillExportPage() {
                         <button className="btn btn-sm btn-outline-secondary me-1" onClick={() => void toggleExpand(bill)}>
                           {expanded === key ? 'Hide' : 'Items'}
                         </button>
+                        {!bill.is_cancelled && (
+                          <button
+                            className="btn btn-sm btn-outline-success me-1"
+                            disabled={Boolean(downloadBlockedReason(bill)) || Boolean(downloading)}
+                            title={downloadBlockedReason(bill) || 'Download this bill as Excel'}
+                            aria-label={`Download bill ${bill.bill_no} as Excel`}
+                            onClick={() => void downloadBills([bill])}
+                          >
+                            <i className={`bi ${downloadBlockedReason(bill) ? 'bi-lock' : 'bi-file-earmark-excel'}`} />
+                          </button>
+                        )}
                         {canApprove && !canCheck && !isApproved && !bill.is_cancelled && (
                           <button className="btn btn-sm btn-success" onClick={() => void approve([bill])}>
                             Approve
