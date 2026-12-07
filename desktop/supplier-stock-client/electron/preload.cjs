@@ -1,7 +1,40 @@
 // CommonJS preload (see main.cjs for why Electron 22 requires CJS here).
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 const { createHash } = require('node:crypto');
 const os = require('node:os');
+
+// App zoom (Procurement ⚙ > Screen). 'auto' scales the whole UI down on a
+// window smaller than the 1366x700 design size, so a low-resolution PC shows
+// the same panels instead of clipping them; a number is the operator's fixed
+// choice. Saved per PC in localStorage (same origin as the page).
+const ZOOM_KEY = 'nexora.desktop.uiZoom';
+const DESIGN_WIDTH = 1366;
+const DESIGN_HEIGHT = 700;
+const AUTO_MIN_ZOOM = 0.8;
+
+function savedZoom() {
+  try {
+    const v = localStorage.getItem(ZOOM_KEY);
+    const n = Number(v);
+    return v && v !== 'auto' && n >= 0.5 && n <= 1.5 ? n : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function applyZoom() {
+  try {
+    const mode = savedZoom();
+    const zoom = webFrame.getZoomFactor();
+    const fit = Math.min((window.innerWidth * zoom) / DESIGN_WIDTH, (window.innerHeight * zoom) / DESIGN_HEIGHT);
+    const next = mode === 'auto' ? Math.min(1, Math.max(AUTO_MIN_ZOOM, fit)) : mode;
+    if (Math.abs(next - zoom) > 0.005) webFrame.setZoomFactor(next);
+  } catch {
+    // Zoom is cosmetic; never let it break the preload.
+  }
+}
+window.addEventListener('DOMContentLoaded', applyZoom);
+window.addEventListener('resize', applyZoom);
 
 const machineName = os.hostname();
 const fingerprint = createHash('sha256')
@@ -67,5 +100,18 @@ contextBridge.exposeInMainWorld('nexoraDesktop', {
     openExternal: (url) => ipcRenderer.invoke('web:openExternal', { url })
   },
   // Register this PC's Device Controller with HO using the signed-in session.
-  enrollController: (apiBaseUrl, token) => ipcRenderer.invoke('controller:enroll', { apiBaseUrl, token })
+  enrollController: (apiBaseUrl, token) => ipcRenderer.invoke('controller:enroll', { apiBaseUrl, token }),
+  // Procurement ⚙ > Screen: Windows resolution of this monitor + app zoom.
+  display: {
+    modes: () => ipcRenderer.invoke('display:modes'),
+    setMode: (width, height) => ipcRenderer.invoke('display:setMode', { width, height })
+  },
+  view: {
+    getZoom: () => ({ mode: savedZoom(), factor: webFrame.getZoomFactor() }),
+    setZoom: (mode) => {
+      try { localStorage.setItem(ZOOM_KEY, mode === 'auto' ? 'auto' : String(Number(mode))); } catch { /* per-PC nicety */ }
+      applyZoom();
+      return { mode: savedZoom(), factor: webFrame.getZoomFactor() };
+    }
+  }
 });

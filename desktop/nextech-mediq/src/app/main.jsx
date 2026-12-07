@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.jsx';
 import { hydrateSession } from '../services/sessionStore.js';
+import { startViewFit } from '../ui/viewFit.js';
 
 // Electron can leave the page without keyboard focus after a native dialog,
 // so inputs stop accepting typing until a restart. Hand focus back afterwards.
@@ -25,6 +26,9 @@ window.addEventListener('vite:preloadError', () => {
   } catch { /* storage blocked: still reload once below */ }
   window.location.reload();
 });
+
+// Compact layout on short screens (Procurement ⚙ > Screen).
+startViewFit();
 
 const root = createRoot(document.getElementById('root'));
 hydrateSession().finally(() => {

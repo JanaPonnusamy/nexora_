@@ -57,6 +57,8 @@ import { clearStoreGridCache, gridCacheKey, readGridCacheEntry, writeGridCache }
 import { GridCacheChip } from './GridCacheChip.jsx';
 import OrderMailSentCard from './OrderMailSentCard.jsx';
 import { OrderWhyCard, OrderWhyDialog, invalidateOrderWhy, useOrderWhy } from './OrderWhy.jsx';
+import ScreenFitSettings from './ScreenFitSettings.jsx';
+import { useCompactView } from '../../ui/viewFit.js';
 import { PageTitleIcon } from '../../ui/PageTitleIcon.jsx';
 import { PriceMark, PriceSummaryChip, PriceWhyDialog } from './priceCheck.jsx';
 import { OwExportCard, OwSupplierPicker, OW_EXPORT_COLUMN_DEFS } from './OwSharedControls.jsx';
@@ -449,6 +451,10 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
 
   // ---- layout / settings ----
   const [layout, setLayout] = useState(pwReadLayout);
+  // A short screen (compact layout, ⚙ > Screen) drops normal rows to compact
+  // so more of the order shows; large stays the operator's choice.
+  const compactView = useCompactView();
+  const rowSize = compactView && layout.rowSize === 'normal' ? 'compact' : layout.rowSize;
   const [skipMode, setSkipMode] = useState(() => {
     const saved = pwLoad(PW_SKIP_MODE_KEY, 'current_refresh');
     return PW_SKIP_MODES.some(([code]) => code === saved) ? saved : 'current_refresh';
@@ -946,7 +952,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const virt = useVirtualizer({
     count: visible.length,
     getScrollElement: () => gridRef.current,
-    estimateSize: () => PW_ROW_HEIGHT[layout.rowSize] || 32,
+    estimateSize: () => PW_ROW_HEIGHT[rowSize] || 32,
     getItemKey,
     overscan: 14,
   });
@@ -2114,7 +2120,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   };
 
   return (
-    <section className={`screen-panel ow-screen pw-screen ow-rows-${layout.rowSize} ow-weight-${layout.rowWeight}${hidden ? ' ow-screen-hidden' : ''}`}>
+    <section className={`screen-panel ow-screen pw-screen ow-rows-${rowSize} ow-weight-${layout.rowWeight}${hidden ? ' ow-screen-hidden' : ''}`}>
       <div className="pw-topbar">
         <h2 className="pw-title"><PageTitleIcon fallback="workspace" size={28} /><span>Procurement</span></h2>
         <select className="pw-select pw-store-select" value={store} onChange={(e) => setStore(e.target.value)} aria-label="Store" title="Store">
@@ -2163,6 +2169,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
           </button>
           {settingsOpen && (
             <div className="pw-settings pw-settings--panes" role="dialog" aria-label="Procurement settings">
+              <ScreenFitSettings />
               <div className="pw-settings-pane">
               <span className="pw-section-label">Qty check status</span>
               <div className="ow-tabs" role="radiogroup" aria-label="Qty check status">

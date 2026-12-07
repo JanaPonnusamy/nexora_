@@ -23,9 +23,12 @@ function writeRaw(next) {
   }
 }
 
-export function loadCollapsed() {
+// fallback: used until the user has collapsed/expanded the sidebar once
+// (AppShell passes "compact screen", so a low-resolution PC starts with the
+// narrow rail and the page keeps the width).
+export function loadCollapsed(fallback = false) {
   const stored = readRaw();
-  return Boolean(stored?.collapsed);
+  return stored && typeof stored.collapsed === 'boolean' ? stored.collapsed : Boolean(fallback);
 }
 
 export function saveCollapsed(collapsed) {

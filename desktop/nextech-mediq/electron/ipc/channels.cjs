@@ -35,6 +35,9 @@ const IPC_CHANNELS = Object.freeze({
   WINDOW_ATTENTION: 'window:attention',
   // Give the page keyboard focus back (after a native dialog / raising the window).
   WINDOW_REFOCUS: 'window:refocus',
+  // Procurement ⚙ > Screen: this monitor's Windows resolutions / switch to one.
+  DISPLAY_MODES: 'display:modes',
+  DISPLAY_SET_MODE: 'display:setMode',
 });
 
 module.exports = { IPC_CHANNELS };

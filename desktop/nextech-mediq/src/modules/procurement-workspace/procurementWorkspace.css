@@ -2264,3 +2264,53 @@ button.pw-price:focus-visible { outline: 2px solid var(--nx-accent); outline-off
 .sg-net-class--slow, .sg-net-class--new, .sg-net-class--ok { background: var(--nx-surface-sunk); color: var(--nx-text-soft); }
 .sg-net-near { color: var(--nx-danger); font-weight: 700; }
 .sg-net-assign { width: auto; min-width: 44px; min-height: 22px; padding: 2px 8px; font-size: 11px; }
+
+/* ---- Screen fit: compact layout for low-resolution PCs ------------------
+   <html data-density="compact"> is set by ui/viewFit.js (Procurement ⚙ >
+   Screen: Auto = windows shorter than 900px, or the operator's fixed choice).
+   The chrome above and below the grid shrinks so the grid and the side panels
+   keep more rows; normal grid rows also drop to the compact row. Same rules as
+   the Stock Client (supplier-stock-client/src/styles.css). */
+html[data-density="compact"] .pw-screen { gap: 3px; }
+html[data-density="compact"] .pw-topbar,
+html[data-density="compact"] .pw-filterbar { gap: 4px 6px; padding-bottom: 0; }
+html[data-density="compact"] .pw-title { font-size: 14px; }
+html[data-density="compact"] .pw-title > :not(span) { width: 20px !important; height: 20px !important; }
+html[data-density="compact"] .pw-screen .pw-select,
+html[data-density="compact"] .pw-search input { height: 24px; font-size: 11.5px; }
+html[data-density="compact"] .pw-seg { padding: 1px; }
+html[data-density="compact"] .pw-seg button { height: 21px; padding: 0 7px; font-size: 11.5px; }
+html[data-density="compact"] .pw-round-btn { width: 24px; height: 24px; font-size: 13px; }
+html[data-density="compact"] .pw-round-btn svg { width: 14px; height: 14px; }
+html[data-density="compact"] .pw-order-chip,
+html[data-density="compact"] .pw-count-chip { padding: 2px 8px; font-size: 11px; }
+html[data-density="compact"] .pw-filterbar .ow-btn,
+html[data-density="compact"] .pw-filterbar button:not(.pw-mini-btn) { min-height: 0; height: 24px; padding-top: 0; padding-bottom: 0; }
+html[data-density="compact"] .pw-mini-btn { height: 20px; }
+html[data-density="compact"] .pw-body { gap: 4px; }
+html[data-density="compact"] .pw-gridcol,
+html[data-density="compact"] .pw-supcol { gap: 4px; }
+html[data-density="compact"] .pw-screen thead th { height: 22px; font-size: 10px; padding: 0 6px !important; }
+html[data-density="compact"] .pw-screen .ow-panel-title { padding: 1px 6px; font-size: 9.5px; }
+html[data-density="compact"] .pw-screen .ow-side-panels { gap: 4px; padding: 4px; }
+html[data-density="compact"] .pw-screen .sg-head { padding: 3px 8px; }
+html[data-density="compact"] .pw-screen .sg-sub { display: none; }
+html[data-density="compact"] .pw-bottom-dock { height: clamp(84px, 16vh, 150px); gap: 4px; }
+html[data-density="compact"] .pw-footbar { padding: 2px 10px; gap: 2px 12px; }
+html[data-density="compact"] .pw-footbar .pw-primary-btn { height: 24px; padding: 0 12px; font-size: 12px; }
+html[data-density="compact"] .pw-footbar .ow-btn,
+html[data-density="compact"] .pw-footbar button { min-height: 0; height: 24px; padding-top: 0; padding-bottom: 0; }
+html[data-density="compact"] .pw-stat > span { font-size: 9.5px; }
+html[data-density="compact"] .pw-stat > b { font-size: 12px; }
+html[data-density="compact"] .pw-stat--value > b { font-size: 14px; }
+/* Compact rows (auto or the Order Workspace row-size setting): 24px rows like
+   the Stock Client; a global input min-height would otherwise keep the Or Qty
+   / Remark boxes 28px tall. */
+#root .pw-screen.ow-rows-compact tbody td { height: 24px; }
+#root .pw-screen.ow-rows-compact .pw-grid tbody td { font-size: 11.5px; }
+#root .pw-screen.ow-rows-compact .pw-grid tbody input { min-height: 0; height: 20px; }
+/* ⚙ > Screen pane */
+.pw-screenfit .pw-select { width: 100%; max-width: 260px; }
+.pw-screenfit-row, .pw-screenfit-keep { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pw-screenfit-keep { padding: 4px 6px; border: 1px solid var(--nx-warning, #d97706); border-radius: 6px; font-size: 12px; font-weight: 700; }
+.pw-screenfit-msg { color: var(--nx-warning-ink, #b45309); }

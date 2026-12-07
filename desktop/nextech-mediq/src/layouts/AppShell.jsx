@@ -6,6 +6,7 @@ import { ModuleErrorBoundary } from '../components/ErrorBoundary.jsx';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { resolvePathForUser } from '../navigation/access.js';
 import { loadCollapsed, saveCollapsed } from './sidebarState.js';
+import { isCompactView } from '../ui/viewFit.js';
 import { useOrderCacheSync } from '../modules/procurement-workspace/orderCacheSync.js';
 import { useOrderReadyWatch } from '../modules/procurement-workspace/orderReadyWatch.js';
 import { useDailySummarySender } from '../modules/procurement-workspace/dailySummarySender.js';
@@ -41,7 +42,7 @@ function useIsPhone() {
 }
 
 export function AppShell() {
-  const [collapsed, setCollapsed] = useState(() => loadCollapsed());
+  const [collapsed, setCollapsed] = useState(() => loadCollapsed(isCompactView()));
   const { user } = useAuth();
   const location = useLocation();
   const isPhone = useIsPhone();

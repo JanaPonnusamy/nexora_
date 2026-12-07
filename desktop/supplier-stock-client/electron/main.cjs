@@ -6,8 +6,9 @@
 const path = require('node:path');
 const http = require('node:http');
 const fs = require('node:fs');
-const { app, BrowserWindow, shell, ipcMain, nativeTheme, Menu, dialog } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, nativeTheme, Menu, dialog, screen } = require('electron');
 const storeWhatsApp = require('./whatsapp.cjs');
+const displayModes = require('./displayModes.cjs');
 const webPanel = require('./webPanel.cjs');
 // electron-updater's `autoUpdater` export is a lazy getter that constructs an
 // NsisUpdater the first time it's touched -- requiring it (and destructuring
@@ -247,6 +248,27 @@ ipcMain.handle('dev:maximizeViewport', (event) => {
   if (win) win.maximize();
 });
 
+// Procurement ⚙ > Screen: this monitor's Windows resolutions, and switching
+// to one. The window is re-maximized after a switch so it fills the new size.
+ipcMain.handle('display:modes', async (event) => {
+  try {
+    return await displayModes.listModes(BrowserWindow.fromWebContents(event.sender));
+  } catch (error) {
+    return { supported: false, modes: [], error: error.message };
+  }
+});
+
+ipcMain.handle('display:setMode', async (event, { width, height } = {}) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  try {
+    const result = await displayModes.setMode(win, { width, height });
+    if (result.ok && win && !win.isDestroyed()) setTimeout(() => { if (!win.isDestroyed()) win.maximize(); }, 600);
+    return result;
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+});
+
 // A new order is ready: bring the app to the front (restore if minimized)
 // and flash the taskbar button until the PM looks at it.
 ipcMain.handle('window:attention', (event) => {
@@ -324,7 +346,15 @@ async function createWindow() {
 
   // Open at the 1366x768 design size (centered) instead of maximizing, so the
   // installed app presents the intended layout. The user can still maximize.
-  win.once('ready-to-show', () => win.show());
+  // A screen whose work area is smaller than that (1366x768 laptops,
+  // 1280x720, 125-150% Windows scaling) opens maximized instead, so nothing
+  // hangs off the bottom of the screen.
+  win.once('ready-to-show', () => {
+    const area = screen.getDisplayMatching(win.getBounds()).workAreaSize;
+    const [outerW, outerH] = win.getSize();
+    if (outerW > area.width || outerH > area.height) win.maximize();
+    win.show();
+  });
   // The hidden store-WhatsApp window would otherwise keep the app alive
   // (window-all-closed never fires) after the operator closes the app.
   win.on('closed', () => storeWhatsApp.shutdown());

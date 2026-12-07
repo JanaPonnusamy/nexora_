@@ -2,19 +2,34 @@
 
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
-// Fit-to-width: on a window narrower than the design width the whole UI is
-// scaled down proportionally, so a small window shows the same layout as a
-// large one (same columns, same panels) instead of reflowing or scrolling.
-// Wider windows stay at 100%. webFrame is allowed in the sandboxed preload.
+// Fit-to-width: on a window narrower (or shorter) than the design size the
+// whole UI is scaled down proportionally, so a small window shows the same
+// layout as a large one (same columns, same panels) instead of reflowing or
+// scrolling. Larger windows stay at 100%. webFrame is allowed in the sandboxed
+// preload. Procurement ⚙ > Screen can pin a fixed zoom instead ('auto' = fit),
+// saved per PC in localStorage (same origin as the page).
 const DESIGN_WIDTH = 1536;
+const DESIGN_HEIGHT = 760;
 const MIN_ZOOM = 0.75;
+const ZOOM_KEY = 'nexora.desktop.uiZoom';
+
+function savedZoom() {
+  try {
+    const v = window.localStorage.getItem(ZOOM_KEY);
+    const n = Number(v);
+    return v && v !== 'auto' && n >= 0.5 && n <= 1.5 ? n : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
 
 function fitToWidth() {
   try {
+    const mode = savedZoom();
     const zoom = webFrame.getZoomFactor();
-    const deviceWidth = window.innerWidth * zoom;
-    const next = Math.min(1, Math.max(MIN_ZOOM, deviceWidth / DESIGN_WIDTH));
-    if (Math.abs(next - zoom) > 0.01) webFrame.setZoomFactor(next);
+    const fit = Math.min((window.innerWidth * zoom) / DESIGN_WIDTH, (window.innerHeight * zoom) / DESIGN_HEIGHT);
+    const next = mode === 'auto' ? Math.min(1, Math.max(MIN_ZOOM, fit)) : mode;
+    if (Math.abs(next - zoom) > 0.005) webFrame.setZoomFactor(next);
   } catch {
     // Zoom is cosmetic; never let it break the preload.
   }
@@ -47,6 +62,8 @@ const IPC_CHANNELS = Object.freeze({
   ORDER_CACHE_WRITE: 'orderCache:write',
   WINDOW_ATTENTION: 'window:attention',
   WINDOW_REFOCUS: 'window:refocus',
+  DISPLAY_MODES: 'display:modes',
+  DISPLAY_SET_MODE: 'display:setMode',
 });
 
 // Only these specific, named functions are exposed to the renderer.
@@ -115,5 +132,18 @@ contextBridge.exposeInMainWorld('nexoraDesktop', {
   orderCache: {
     read: (store) => ipcRenderer.invoke(IPC_CHANNELS.ORDER_CACHE_READ, store),
     write: (store, data) => ipcRenderer.invoke(IPC_CHANNELS.ORDER_CACHE_WRITE, store, data),
+  },
+  // Procurement ⚙ > Screen: Windows resolution of this monitor + app zoom.
+  display: {
+    modes: () => ipcRenderer.invoke(IPC_CHANNELS.DISPLAY_MODES),
+    setMode: (width, height) => ipcRenderer.invoke(IPC_CHANNELS.DISPLAY_SET_MODE, { width, height }),
+  },
+  view: {
+    getZoom: () => ({ mode: savedZoom(), factor: webFrame.getZoomFactor() }),
+    setZoom: (mode) => {
+      try { window.localStorage.setItem(ZOOM_KEY, mode === 'auto' ? 'auto' : String(Number(mode))); } catch { /* per-PC nicety */ }
+      fitToWidth();
+      return { mode: savedZoom(), factor: webFrame.getZoomFactor() };
+    },
   },
 });

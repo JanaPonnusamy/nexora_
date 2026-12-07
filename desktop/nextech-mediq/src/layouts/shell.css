@@ -1774,3 +1774,8 @@
     background: rgba(0, 0, 0, 0.45);
   }
 }
+
+/* Screen fit (ui/viewFit.js, Procurement ⚙ > Screen): a short window gets a
+   lower top bar and a tighter page frame so the pages keep the height. */
+html[data-density="compact"] .ntm-topbar { min-height: 44px; gap: 10px; padding: 0 12px; }
+html[data-density="compact"] .ntm-shell__content { padding: 4px 6px; }

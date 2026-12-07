@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { ipcMain, nativeTheme, app, safeStorage, BrowserWindow, shell, dialog } = require('electron');
 const { IPC_CHANNELS } = require('./channels.cjs');
+const displayModes = require('../main/displayModes.cjs');
 
 // UI-state persistence (Order Workspace/Procurement export settings, etc.):
 // one JSON file per name in userData, ported verbatim from
@@ -207,6 +208,27 @@ function registerIpcHandlers() {
     });
     if (result.canceled || !result.filePaths.length) return null;
     return result.filePaths[0];
+  });
+
+  // Procurement ⚙ > Screen: this monitor's Windows resolutions, and switching
+  // to one. The window is re-maximized after a switch so it fills the new size.
+  ipcMain.handle(IPC_CHANNELS.DISPLAY_MODES, async (event) => {
+    try {
+      return await displayModes.listModes(BrowserWindow.fromWebContents(event.sender));
+    } catch (error) {
+      return { supported: false, modes: [], error: error.message };
+    }
+  });
+
+  ipcMain.handle(IPC_CHANNELS.DISPLAY_SET_MODE, async (event, { width, height } = {}) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    try {
+      const result = await displayModes.setMode(win, { width, height });
+      if (result.ok && win && !win.isDestroyed()) setTimeout(() => { if (!win.isDestroyed()) win.maximize(); }, 600);
+      return result;
+    } catch (error) {
+      return { ok: false, error: error.message };
+    }
   });
 }
 

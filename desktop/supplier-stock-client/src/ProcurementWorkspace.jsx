@@ -17,6 +17,8 @@ import { OrderCacheChip } from './orderCacheLocal.jsx';
 import { orderCache } from './orderCacheSync.js';
 import OrderMailSentCard from './OrderMailSentCard.jsx';
 import { OrderWhyCard, OrderWhyDialog, invalidateOrderWhy, useOrderWhy } from './OrderWhy.jsx';
+import ScreenFitSettings from './ScreenFitSettings.jsx';
+import { useCompactView } from './viewFit.js';
 
 // Monthly Trend: look back 6 calendar months, draw the latest 4 that have
 // data, or 5 when the detail column is wide enough.
@@ -342,6 +344,10 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
 
   // ---- layout / settings ----
   const [layout, setLayout] = useState(pwReadLayout);
+  // A short screen (compact layout, ⚙ > Screen) drops normal rows to compact
+  // so more of the order shows; large stays the operator's choice.
+  const compactView = useCompactView();
+  const rowSize = compactView && layout.rowSize === 'normal' ? 'compact' : layout.rowSize;
   const [skipMode, setSkipMode] = useState(() => {
     const saved = pwLoad(PW_SKIP_MODE_KEY, 'current_refresh');
     return PW_SKIP_MODES.some(([code]) => code === saved) ? saved : 'current_refresh';
@@ -755,7 +761,7 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
   const virt = useVirtualizer({
     count: visible.length,
     getScrollElement: () => gridRef.current,
-    estimateSize: () => PW_ROW_HEIGHT[layout.rowSize] || 32,
+    estimateSize: () => PW_ROW_HEIGHT[rowSize] || 32,
     getItemKey,
     overscan: 14,
   });
@@ -1824,7 +1830,7 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
   };
 
   return (
-    <section className={`screen-panel ow-screen pw-screen ow-rows-${layout.rowSize} ow-weight-${layout.rowWeight}${hidden ? ' ow-screen-hidden' : ''}`}>
+    <section className={`screen-panel ow-screen pw-screen ow-rows-${rowSize} ow-weight-${layout.rowWeight}${hidden ? ' ow-screen-hidden' : ''}`}>
       <div className="pw-topbar">
         <h2 className="pw-title">Procurement</h2>
         <select className="pw-select pw-store-select" value={store} onChange={(e) => setStore(e.target.value)} aria-label="Store" title="Store">
@@ -1864,6 +1870,7 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
           </button>
           {settingsOpen && (
             <div className="pw-settings pw-settings--panes" role="dialog" aria-label="Procurement settings">
+              <ScreenFitSettings />
               <div className="pw-settings-pane">
               <span className="pw-section-label">Qty check status</span>
               <div className="ow-tabs" role="radiogroup" aria-label="Qty check status">

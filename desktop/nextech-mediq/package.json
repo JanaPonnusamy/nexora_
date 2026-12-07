@@ -59,6 +59,7 @@
       "oneClick": false,
       "perMachine": true,
       "allowToChangeInstallationDirectory": true,
+      "include": "installer/installer.nsh",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
     }
