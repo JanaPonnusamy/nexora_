@@ -407,11 +407,13 @@ def _pct(part, whole):
 
 def _figures(qty, value, cost):
     margin = value - cost
-    return {"Qty": qty, "Value": round(value, 2), "Margin": round(margin, 2), "MarginPct": _pct(margin, value)}
+    return {"Qty": qty, "Value": round(value, 2), "Cost": round(cost, 2), "Margin": round(margin, 2),
+            "MarginPct": _pct(margin, value)}
 
 
 _FIGURE_COLS = [_col("Qty", "Qty", fmt="int"), _col("Value", "Sale Value", fmt="money"),
-                _col("Margin", "Margin", fmt="money"), _col("MarginPct", "Margin %")]
+                _col("Cost", "Cost", fmt="money"), _col("Margin", "Margin", fmt="money"),
+                _col("MarginPct", "Margin %")]
 
 
 def _total(items):
