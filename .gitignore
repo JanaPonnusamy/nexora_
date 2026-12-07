@@ -128,3 +128,6 @@ _token*.txt
 
 # MediQ web portal build (served by the platform HO at /mediq/)
 dist-web/
+
+# RG Life Sales MD mobile (personal number, per server)
+backend/storage/reports/
