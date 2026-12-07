@@ -173,7 +173,7 @@ _CATALOG = [
     {"key": "purchased-not-sold", "label": "Purchased Not Sold", "group": "Stock", "needs_dwell_days": True, "needs_supplier": True},
     {"key": "purchase-contribution", "label": "Purchase Contribution", "group": "Purchase", "needs_date_range": True},
     {"key": "eyrus-7day", "label": "EYRUS (7-Day Sales)", "group": "Sales", "has_image": True},
-    {"key": "rg-sales", "label": "RG Life Sales", "group": "Sales", "needs_date_range": True, "all_stores": True},
+    {"key": "rg-sales", "label": "RG Life Sales", "group": "Sales", "needs_date_range": True, "all_stores": True, "has_image": True},
     {"key": "daily-sales", "label": "Daily Sales Summary", "group": "Sales", "needs_date_range": True},
     {"key": "userwise-sales", "label": "User-wise Sales", "group": "Sales", "needs_date_range": True},
     {"key": "doctorwise-sales", "label": "Doctor-wise Sales", "group": "Sales", "needs_date_range": True},

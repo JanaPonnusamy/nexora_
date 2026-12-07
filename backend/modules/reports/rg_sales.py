@@ -15,7 +15,9 @@ WinForms DataGridView colours, for download and for the store's WhatsApp group
 
 import datetime
 import io
+import json
 import logging
+from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -565,3 +567,170 @@ def sales_report(tenant_id, from_date, to_date, view="summary", store_id=None, m
                  "view": view, "measure": measure, "from": start.isoformat(), "to": end.isoformat(),
                  "days": len(days), "products_listed": len(products)},
     }
+
+
+# ---- RG Life Sales image + MD WhatsApp -----------------------------------------
+# The on-screen view as a PNG (download / WhatsApp), and a saved MD mobile the
+# report goes to straight from HO's WhatsApp (no WhatsApp Web on the user's PC).
+SALES_SETTINGS_FILE = Path(__file__).resolve().parents[2] / "storage" / "reports" / "rg_sales.json"
+FIGURE_KEYS = ("Value", "Cost", "Margin")   # tinted money group in the image
+
+
+def _inr(v, money=True):
+    """12,34,567.89 (Indian grouping); money -> 2 decimals with the ₹ sign."""
+    if v is None or v == "":
+        return "—" if money else ""
+    v = float(v)
+    sign = "-" if v < 0 else ""
+    whole, frac = f"{abs(v):.2f}".split(".") if money else (f"{abs(round(v)):d}", "")
+    head, tail = whole[:-3], whole[-3:]
+    groups = []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        groups.insert(0, head)
+    text = ",".join(groups + [tail])
+    return f"{sign}₹{text}.{frac}" if money else f"{sign}{text}"
+
+
+def _text(v, col):
+    fmt = col.get("format")
+    if fmt == "money":
+        return _inr(v)
+    if fmt == "int":
+        return _inr(v, money=False)
+    if fmt == "date" and v:
+        return f"{datetime.date.fromisoformat(str(v)[:10]):%d %b %Y}"
+    if col["key"] in ("MarginPct", "Share"):
+        return "" if v is None else f"{float(v):.1f}%"
+    return "" if v is None else str(v)
+
+
+def sales_render(result):
+    """PNG bytes of an RG Life Sales result (any view)."""
+    from PIL import Image, ImageDraw
+
+    meta, cols, rows, summary = result["meta"], result["columns"], result["rows"], result["summary"]
+    f_title, f_sub, f_head, f_cell, f_cell_b = _font(28, True), _font(17), _font(15, True), _font(16), _font(16, True)
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    body = rows + ([summary] if summary else [])
+    widths = []
+    for c in cols:
+        w = probe.textlength(c["label"], font=f_head)
+        for r in body:
+            w = max(w, probe.textlength(_text(r.get(c["key"]), c), font=f_cell_b))
+        widths.append(int(min(w, 460)) + 24)
+
+    M, title_h, head_h, row_h = 28, 92, 40, 32
+    W = max(M * 2 + sum(widths), 900)
+    H = M + title_h + head_h + row_h * len(body) + 48 + M
+    img = Image.new("RGB", (W, H), (245, 246, 248))
+    d = ImageDraw.Draw(img)
+
+    d.text((M, M), result["title"].replace("RG Life Sales", f"{SUPPLIER_LABEL} Sales"), font=f_title, fill=(20, 40, 90))
+    start, end = datetime.date.fromisoformat(meta["from"]), datetime.date.fromisoformat(meta["to"])
+    d.text((M, M + 42), f"{start:%d %b %Y} – {end:%d %b %Y}  ·  {meta['days']} day{'s' if meta['days'] > 1 else ''}"
+                        f"  ·  margin = sale value − cost of sales", font=f_sub, fill=MUTED)
+
+    top = y = M + title_h
+    x = M
+    for c, w in zip(cols, widths):
+        bg, fg = HEAD["total"] if c["key"] in FIGURE_KEYS else HEAD["name"] if c["align"] == "left" else HEAD["day"]
+        d.rectangle((x, y, x + w, y + head_h), fill=bg, outline=GRID)
+        tw = d.textlength(c["label"], font=f_head)
+        d.text((x + 10 if c["align"] == "left" else x + w - 10 - tw, y + 11), c["label"], font=f_head, fill=fg)
+        x += w
+    y += head_h
+
+    for i, r in enumerate(body):
+        total = summary is not None and i == len(body) - 1
+        x = M
+        for c, w in zip(cols, widths):
+            if total:
+                bg, fg, font = TOTAL_ROW[0], TOTAL_ROW[1], f_cell_b
+            else:
+                odd = i % 2 == 1
+                bg = (TOTAL_B if odd else TOTAL_A) if c["key"] in FIGURE_KEYS else (ROW_B if odd else ROW_A)
+                v = r.get(c["key"])
+                neg = isinstance(v, (int, float)) and v < 0
+                fg = RETURN[1] if neg else INK
+                font = f_cell_b if c["key"] in ("Value", "Margin", "Store", "ProductName") else f_cell
+            d.rectangle((x, y, x + w, y + row_h), fill=bg, outline=GRID)
+            text = _text(r.get(c["key"]), c)
+            while text and d.textlength(text, font=font) > w - 16:
+                text = text[:-1]
+            tw = d.textlength(text, font=font)
+            d.text((x + 10 if c["align"] == "left" else x + w - 10 - tw, y + 7), text, font=font, fill=fg)
+            x += w
+        y += row_h
+    if summary:
+        d.line((M, y - row_h, M + sum(widths), y - row_h), fill=RULE, width=3)
+    d.line((M, top + head_h, M + sum(widths), top + head_h), fill=RULE, width=3)
+    d.rectangle((M - 2, top - 2, M + sum(widths) + 2, y + 2), outline=RULE, width=4)
+    d.text((M, y + 18), f"Generated {datetime.datetime.now():%d %b %Y %I:%M %p}  ·  product list: "
+                        f"{meta['warehouse']} {meta['supplier']}", font=_font(15), fill=MUTED)
+    out = io.BytesIO()
+    img.save(out, "PNG", optimize=True)
+    return out.getvalue()
+
+
+def sales_image_name(result):
+    m = result["meta"]
+    scope = m["stores"][0] if len(m["stores"]) == 1 else "ALL"
+    return f"RG_Sales_{m['view']}_{scope}_{m['from']}_{m['to']}.png"
+
+
+def sales_caption(result):
+    m = result["meta"]
+    s = result["summary"] or {}
+    start, end = datetime.date.fromisoformat(m["from"]), datetime.date.fromisoformat(m["to"])
+    return (f"{result['title'].replace('RG Life Sales', SUPPLIER_LABEL + ' Sales')} | {start:%d %b} – {end:%d %b %Y}"
+            f" | Sale {_inr(s.get('Value'))} · Cost {_inr(s.get('Cost'))} · Margin {_inr(s.get('Margin'))}"
+            f" ({_text(s.get('MarginPct'), {'key': 'MarginPct'})})")
+
+
+def _phone(raw):
+    """Digits with the country code (a 10-digit Indian mobile gets 91)."""
+    digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return "91" + digits if len(digits) == 10 else digits
+
+
+def sales_settings():
+    try:
+        data = json.loads(SALES_SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return {"md_name": data.get("md_name") or "MD", "md_phone": data.get("md_phone") or ""}
+
+
+def save_sales_settings(md_name, md_phone, actor=None):
+    phone = _phone(md_phone)
+    if md_phone and len(phone) < 11:
+        raise HTTPException(status_code=400, detail="Enter the MD's mobile number with 10 digits")
+    data = {"md_name": (md_name or "MD").strip()[:60], "md_phone": phone,
+            "updated_by": actor, "updated_at": datetime.datetime.now().isoformat(timespec="seconds")}
+    SALES_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SALES_SETTINGS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return sales_settings()
+
+
+def send_to_md(result):
+    """Send the report image to the saved MD mobile from HO's WhatsApp."""
+    from modules.legacy_order import order_notice
+    from modules.whatsapp import service as wa
+
+    md = sales_settings()
+    if not md["md_phone"]:
+        raise HTTPException(status_code=400, detail="Save the MD's mobile number first")
+    if not order_notice.ho_can_send():
+        raise HTTPException(status_code=503, detail="This server's WhatsApp is not linked or not ready to send")
+    r = wa.send_to_chat(order_notice._ho_profile_id(), md["md_phone"], sales_caption(result),
+                        attachment_name=sales_image_name(result), attachment_content=sales_render(result))
+    if (r or {}).get("status") != "sent":
+        detail = (r or {}).get("error") or (r or {}).get("message") or "WhatsApp could not send the image"
+        raise HTTPException(status_code=502, detail=str(detail))
+    logger.info("[RG_SALES] %s sent to %s (%s)", sales_image_name(result), md["md_name"], md["md_phone"])
+    return {"sent_to": md["md_name"], "phone": md["md_phone"]}

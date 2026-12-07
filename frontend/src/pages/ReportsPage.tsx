@@ -3,6 +3,7 @@ import { EmptyState } from '../components/common/EmptyState'
 import { ErrorState } from '../components/common/ErrorState'
 import { WhatsAppSendCard } from '../components/common/WhatsAppSendCard'
 import { EyrusStoresPanel, eyrusCaption, eyrusFileName, saveBlob } from '../components/reports/EyrusStoresPanel'
+import { RgSalesMdSend } from '../components/reports/RgSalesMdSend'
 import { tenantService } from '../services/tenantService'
 import { storeService } from '../services/storeService'
 import { reportsService } from '../services/reportsService'
@@ -190,9 +191,22 @@ export default function ReportsPage() {
     URL.revokeObjectURL(url)
   }
 
+  // RG Life Sales image = the view that was run (from the result, not the
+  // pickers, so a changed date before Run doesn't change the picture).
+  const rgArgs = () => {
+    const m = meta as { from?: string; to?: string; view?: RgSalesView; measure?: RgSalesMeasure }
+    return [tenantId, rgStoreId, m.from ?? from, m.to ?? to, m.view ?? rgView, m.measure ?? rgMeasure] as const
+  }
+  const rgFileName = () => `RG_Sales_${String(meta.view ?? rgView)}_${storeCode}_${String(meta.from ?? from)}_${String(meta.to ?? to)}.png`
+  const isRgResult = result?.report === 'rg-sales'
+
   const downloadImage = async () => {
     setImageBusy(true)
     try {
+      if (isRgResult) {
+        saveBlob(await reportsService.rgSalesImage(...rgArgs()), rgFileName())
+        return
+      }
       saveBlob(await reportsService.eyrusImage(tenantId, storeId), eyrusFileName(storeCode))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Image failed')
@@ -202,6 +216,9 @@ export default function ReportsPage() {
   }
 
   const buildImageFile = async () => {
+    if (isRgResult) {
+      return new File([await reportsService.rgSalesImage(...rgArgs())], rgFileName(), { type: 'image/png' })
+    }
     const blob = await reportsService.eyrusImage(tenantId, storeId)
     return new File([blob], eyrusFileName(storeCode), { type: 'image/png' })
   }
@@ -303,27 +320,32 @@ export default function ReportsPage() {
           <i className="bi bi-download" /> Export CSV
         </button>
         {def?.has_image && (
-          <button className="btn btn-outline-secondary btn-sm" disabled={!isEyrus || result.rows.length === 0 || imageBusy} onClick={downloadImage}>
+          <button className="btn btn-outline-secondary btn-sm" disabled={!(isEyrus || isRgResult) || result.rows.length === 0 || imageBusy} onClick={downloadImage}>
             <i className="bi bi-image" /> {imageBusy ? 'Building…' : 'Download image'}
           </button>
         )}
         <WhatsAppSendCard
           disabled={!result || result.rows.length === 0}
           title={def?.has_image ? 'Send sheet image to WhatsApp' : 'Send report to WhatsApp'}
-          defaultCaption={def?.has_image
+          defaultCaption={isRgSales
+            ? `RG LIFESCIENCES Sales | ${result?.title?.split(' · ').slice(1).join(' · ') ?? ''} | ${from} to ${to}`
+            : def?.has_image
             ? eyrusCaption(storeName)
             : `Nexora ${isRgSales ? result?.title ?? def?.label : def?.label ?? 'Report'} | ${from}${to ? ` to ${to}` : ''}`}
           buildFile={def?.has_image ? buildImageFile : buildCsvFile}
           preferredTargetName={def?.has_image ? (meta.group_name as string | undefined) : undefined}
         />
-        {def?.has_image && (
+        {isRgSales && (
+          <RgSalesMdSend disabled={!isRgResult || !result?.rows.length} send={() => reportsService.rgSalesSendMd(...rgArgs())} />
+        )}
+        {def?.has_image && !isRgSales && (
           <button className="btn btn-outline-primary btn-sm" disabled={!tenantId} onClick={() => setShowAllStores((v) => !v)}>
             <i className="bi bi-shop" /> All stores
           </button>
         )}
       </FilterBar>
 
-      {def?.has_image && showAllStores && tenantId && (
+      {def?.has_image && !isRgSales && showAllStores && tenantId && (
         <EyrusStoresPanel tenantId={tenantId} onClose={() => setShowAllStores(false)} />
       )}
       {isEyrus && (

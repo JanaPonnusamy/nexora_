@@ -56,3 +56,10 @@ export interface EyrusStore {
   /** The store's WhatsApp group (Order Automation > ORDER_GENERATED). */
   group_name: string | null
 }
+
+/** The MD the RG Life Sales image goes to from HO's WhatsApp. */
+export interface RgSalesSettings {
+  md_name: string
+  /** Digits with country code (91...), '' = not set. */
+  md_phone: string
+}
