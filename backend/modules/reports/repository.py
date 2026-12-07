@@ -454,6 +454,43 @@ def sheet_facts(tenant_id, store_id, codes, from_date, to_date, short_expiry_bef
         conn.close()
 
 
+def sales_lines(tenant_id, store_id, codes, from_date, to_date):
+    """One store's valid sales of these codes from from_date to to_date
+    (both inclusive): ({(code, date): (qty, value, cost)}, {date: bills}) -- bills
+    = distinct bill numbers with at least one of the codes on them."""
+    codes = sorted({int(c) for c in codes})
+    if not codes:
+        return {}, {}
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.fast_executemany = True
+        cur.execute("CREATE TABLE #rs (ProductCode INT PRIMARY KEY)")
+        cur.executemany("INSERT INTO #rs VALUES (?)", [(c,) for c in codes])
+        cur.execute(
+            """SELECT s.ProductCode, CAST(s.TransactionDate AS DATE) AS d,
+                      SUM(s.Quantity), SUM(ISNULL(s.Transactionamount, 0)), SUM(ISNULL(s.CostOfSales, 0))
+                 FROM #rs JOIN sync.ProductSaleInformation s
+                   ON s.tenant_id = ? AND s.store_id = ? AND s.ProductCode = #rs.ProductCode
+                WHERE s.TransactionDate >= ? AND s.TransactionDate < DATEADD(DAY, 1, CAST(? AS DATE))
+                  AND s.TransactionValidity = 0
+                GROUP BY s.ProductCode, CAST(s.TransactionDate AS DATE)""",
+            tenant_id, store_id, from_date, to_date)
+        lines = {(int(c), d): (float(q or 0), float(v or 0), float(k or 0)) for c, d, q, v, k in cur.fetchall()}
+        cur.execute(
+            """SELECT CAST(s.TransactionDate AS DATE), COUNT(DISTINCT s.BillNumber)
+                 FROM #rs JOIN sync.ProductSaleInformation s
+                   ON s.tenant_id = ? AND s.store_id = ? AND s.ProductCode = #rs.ProductCode
+                WHERE s.TransactionDate >= ? AND s.TransactionDate < DATEADD(DAY, 1, CAST(? AS DATE))
+                  AND s.TransactionValidity = 0 AND s.Quantity > 0
+                GROUP BY CAST(s.TransactionDate AS DATE)""",
+            tenant_id, store_id, from_date, to_date)
+        bills = {d: int(n or 0) for d, n in cur.fetchall()}
+        return lines, bills
+    finally:
+        conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Expiry — Supplier expiry returns (Given / Received / Pending).
 #

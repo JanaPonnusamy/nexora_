@@ -8,7 +8,7 @@ import { storeService } from '../services/storeService'
 import { reportsService } from '../services/reportsService'
 import type { Tenant } from '../types/tenant'
 import type { Store } from '../types/store'
-import type { ReportColumn, ReportDef, ReportResult, SupplierOption } from '../types/reports'
+import type { ReportColumn, ReportDef, ReportResult, RgSalesMeasure, RgSalesView, SupplierOption } from '../types/reports'
 import { money, num, date } from '../components/stock/format'
 import { FilterBar } from '../design-system/components/FilterBar'
 import './reports.css'
@@ -82,6 +82,10 @@ export default function ReportsPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showAllStores, setShowAllStores] = useState(false)
+  // RG Life Sales: '' = every retail store, view = summary / daily / product-wise.
+  const [rgStoreId, setRgStoreId] = useState('')
+  const [rgView, setRgView] = useState<RgSalesView>('summary')
+  const [rgMeasure, setRgMeasure] = useState<RgSalesMeasure>('value')
   const [imageBusy, setImageBusy] = useState(false)
 
   useEffect(() => {
@@ -143,27 +147,35 @@ export default function ReportsPage() {
     }
   }, [def, tenantId, storeId, supplierQuery])
 
+  const isRgSales = def?.key === 'rg-sales'
+
   const run = useCallback(() => {
-    if (!def || !tenantId || !storeId) return
+    if (!def || !tenantId || (!storeId && !def.all_stores)) return
     setLoading(true)
     setError(null)
-    reportsService.run(def.key, tenantId, storeId, {
+    const request = def.key === 'rg-sales'
+      ? reportsService.rgSales(tenantId, rgStoreId, from, to, rgView, rgMeasure)
+      : reportsService.run(def.key, tenantId, storeId, {
       from: def.needs_date_range ? from : undefined,
       to: def.needs_date_range ? to : undefined,
       dwell_days: def.needs_dwell_days ? Number(dwellDays) : undefined,
       supplier_code: def.needs_supplier ? supplierCode || undefined : undefined,
       division_code: def.needs_division ? division || undefined : undefined,
     })
+    request
       .then(setResult)
       .catch((err) => {
         setResult(null)
         setError(err instanceof Error ? err.message : 'Failed to run report')
       })
       .finally(() => setLoading(false))
-  }, [def, tenantId, storeId, from, to, dwellDays, supplierCode, division])
+  }, [def, tenantId, storeId, rgStoreId, rgView, rgMeasure, from, to, dwellDays, supplierCode, division])
 
-  const storeCode = tenantStores.find((s) => s.store_id === storeId)?.store_code ?? 'store'
-  const storeName = tenantStores.find((s) => s.store_id === storeId)?.store_name ?? storeCode
+  const activeStoreId = isRgSales ? rgStoreId : storeId
+  const storeCode = isRgSales && !rgStoreId ? 'ALL'
+    : tenantStores.find((s) => s.store_id === activeStoreId)?.store_code ?? 'store'
+  const storeName = isRgSales && !rgStoreId ? 'All stores'
+    : tenantStores.find((s) => s.store_id === activeStoreId)?.store_name ?? storeCode
   const isEyrus = result?.report === 'eyrus-7day'
   const meta = (result?.meta ?? {}) as Record<string, unknown>
 
@@ -173,7 +185,7 @@ export default function ReportsPage() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${storeCode}_${result.report}_${iso(today)}.csv`
+    a.download = `${storeCode}_${result.report}${isRgSales ? `_${rgView}_${from}_${to}` : `_${iso(today)}`}.csv`
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -202,7 +214,7 @@ export default function ReportsPage() {
     return new File([toCsv(result)], fileName, { type: 'text/csv;charset=utf-8;' })
   }
 
-  const canRun = Boolean(def && tenantId && storeId)
+  const canRun = Boolean(def && tenantId && (storeId || def.all_stores))
 
   return (
     <div className="rpt rpt-split">
@@ -230,15 +242,42 @@ export default function ReportsPage() {
           {tenants.length === 0 && <option value="">Loading…</option>}
           {tenants.map((t) => <option key={t.tenant_id} value={t.tenant_id}>{t.tenant_name}</option>)}
         </select>
-        <select className="form-select form-select-sm" aria-label="Store" value={storeId} onChange={(e) => setStoreId(e.target.value)}>
-          {tenantStores.length === 0 && <option value="">No stores</option>}
-          {tenantStores.map((s) => <option key={s.store_id} value={s.store_id}>{s.store_name}</option>)}
-        </select>
+        {isRgSales ? (
+          <select className="form-select form-select-sm" aria-label="Store" value={rgStoreId} onChange={(e) => setRgStoreId(e.target.value)}>
+            <option value="">All stores</option>
+            {tenantStores.map((s) => <option key={s.store_id} value={s.store_id}>{s.store_name}</option>)}
+          </select>
+        ) : (
+          <select className="form-select form-select-sm" aria-label="Store" value={storeId} onChange={(e) => setStoreId(e.target.value)}>
+            {tenantStores.length === 0 && <option value="">No stores</option>}
+            {tenantStores.map((s) => <option key={s.store_id} value={s.store_id}>{s.store_name}</option>)}
+          </select>
+        )}
 
         {def?.needs_date_range && (
           <>
             <label className="rpt-field"><span>From</span><input type="date" className="form-control form-control-sm" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
             <label className="rpt-field"><span>To</span><input type="date" className="form-control form-control-sm" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+          </>
+        )}
+        {isRgSales && (
+          <>
+            <label className="rpt-field"><span>View</span>
+              <select className="form-select form-select-sm" value={rgView} onChange={(e) => setRgView(e.target.value as RgSalesView)}>
+                <option value="summary">Store Summary</option>
+                <option value="daily">Daily</option>
+                <option value="products">Product-wise</option>
+              </select>
+            </label>
+            {!rgStoreId && rgView !== 'summary' && (
+              <label className="rpt-field"><span>Store columns</span>
+                <select className="form-select form-select-sm" value={rgMeasure} onChange={(e) => setRgMeasure(e.target.value as RgSalesMeasure)}>
+                  <option value="value">Sale Value</option>
+                  <option value="qty">Qty</option>
+                  <option value="margin">Margin</option>
+                </select>
+              </label>
+            )}
           </>
         )}
         {def?.needs_dwell_days && (
@@ -273,7 +312,7 @@ export default function ReportsPage() {
           title={def?.has_image ? 'Send sheet image to WhatsApp' : 'Send report to WhatsApp'}
           defaultCaption={def?.has_image
             ? eyrusCaption(storeName)
-            : `Nexora ${def?.label ?? 'Report'} | ${from}${to ? ` to ${to}` : ''}`}
+            : `Nexora ${isRgSales ? result?.title ?? def?.label : def?.label ?? 'Report'} | ${from}${to ? ` to ${to}` : ''}`}
           buildFile={def?.has_image ? buildImageFile : buildCsvFile}
           preferredTargetName={def?.has_image ? (meta.group_name as string | undefined) : undefined}
         />

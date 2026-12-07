@@ -17,7 +17,13 @@ export interface ReportDef {
   needs_division?: boolean
   /** The report also renders as a coloured PNG (download / WhatsApp). */
   has_image?: boolean
+  /** The store can be left empty = every retail store (store-wise columns). */
+  all_stores?: boolean
 }
+
+/** RG Life Sales layout and the per-store column measure. */
+export type RgSalesView = 'summary' | 'daily' | 'products'
+export type RgSalesMeasure = 'value' | 'qty' | 'margin'
 
 export interface ReportResult {
   report: string

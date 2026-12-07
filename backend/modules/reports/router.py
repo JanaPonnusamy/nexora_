@@ -196,6 +196,25 @@ def supplier_stock_sales_excel(
     )
 
 
+@router.get("/rg-sales", response_model=ReportResult)
+def rg_life_sales(
+    tenant_id: str = Query(...),
+    store_id: Optional[str] = Query(None, description="Omit for every retail store of the tenant"),
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    view: str = Query("summary", description="summary | daily | products"),
+    measure: str = Query("value", description="Per-store columns: value | qty | margin"),
+    current_user: dict = Depends(get_current_user),
+):
+    """RG LIFESCIENCES sales with margin for a period: store summary, daily or
+    product-wise, for all stores (store-wise columns) or one store."""
+    if store_id:
+        assert_store_access(current_user, tenant_id, store_id)
+    else:
+        assert_tenant_access(current_user, tenant_id)
+    return rg_sales.sales_report(tenant_id, from_date, to_date, view, store_id, measure)
+
+
 @router.get("/eyrus-7day/stores")
 def eyrus_stores(tenant_id: str = Query(...), current_user: dict = Depends(get_current_user)):
     """Retail stores for the RG 7-day sheet, each with its WhatsApp group."""

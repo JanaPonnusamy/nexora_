@@ -386,3 +386,180 @@ def render(result):
 
 def image_name(result):
     return f"{result['meta']['store_code']}_RG_7day_{result['meta']['to']}.png"
+
+
+# ---- RG Life Sales: periodic / daily, store-wise + summary --------------------
+# Same product list and store matching as the 7-day sheet, over any date range.
+# Value = Transactionamount, margin = value - CostOfSales (% on sale), valid
+# (TransactionValidity = 0) lines only; returns net off as negative qty/value.
+SALES_VIEWS = ("summary", "daily", "products")
+SALES_MEASURES = {"value": ("Value", "money"), "qty": ("Qty", "int"), "margin": ("Margin", "money")}
+MAX_SPAN_DAYS = 366
+
+
+def _col(key, label, align="right", fmt=None):
+    return {"key": key, "label": label, "align": align, "format": fmt}
+
+
+def _pct(part, whole):
+    return round(part / whole * 100, 1) if whole else None
+
+
+def _figures(qty, value, cost):
+    margin = value - cost
+    return {"Qty": qty, "Value": round(value, 2), "Margin": round(margin, 2), "MarginPct": _pct(margin, value)}
+
+
+_FIGURE_COLS = [_col("Qty", "Qty", fmt="int"), _col("Value", "Sale Value", fmt="money"),
+                _col("Margin", "Margin", fmt="money"), _col("MarginPct", "Margin %")]
+
+
+def _total(items):
+    """(qty, value, cost) summed over [qty, value, cost] accumulators."""
+    q = v = k = 0.0
+    for a in items:
+        q, v, k = q + a[0], v + a[1], k + a[2]
+    return q, v, k
+
+
+def sales_report(tenant_id, from_date, to_date, view="summary", store_id=None, measure="value"):
+    """RG LIFESCIENCES sales for a period: store summary, day by day, or
+    product by product -- every retail store (store_id empty) or one store.
+    With all stores, the daily / product views show one column per store of
+    the chosen measure (value, qty or margin) next to the totals."""
+    if view not in SALES_VIEWS:
+        raise HTTPException(status_code=400, detail=f"view must be one of {', '.join(SALES_VIEWS)}")
+    if measure not in SALES_MEASURES:
+        raise HTTPException(status_code=400, detail=f"measure must be one of {', '.join(SALES_MEASURES)}")
+    try:
+        start, end = datetime.date.fromisoformat(from_date), datetime.date.fromisoformat(to_date)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="from and to must be YYYY-MM-DD dates")
+    if end < start:
+        raise HTTPException(status_code=400, detail="To date is before From date")
+    if (end - start).days + 1 > MAX_SPAN_DAYS:
+        raise HTTPException(status_code=400, detail=f"Date range is limited to {MAX_SPAN_DAYS} days")
+    days = [start + datetime.timedelta(days=i) for i in range((end - start).days + 1)]
+
+    wh, all_stores = _stores(tenant_id)
+    if store_id:
+        picked = [s for s in all_stores if s["store_id"].upper() == str(store_id).upper()]
+        if not picked:
+            raise HTTPException(status_code=404, detail="Store not found in this tenant")
+    else:
+        picked = [s for s in all_stores if not s["is_warehouse"]]
+
+    codes = repo.supplier_codes(tenant_id, wh["store_id"], SUPPLIER_GSTIN, SUPPLIER_NAME_LIKE)
+    products = repo.supplier_products(tenant_id, wh["store_id"], codes)
+    wh_codes = [int(p["ProductCode"]) for p in products]
+    names = {int(p["ProductCode"]): p["ProductName"] for p in products}
+    retail_ids = [s["store_id"] for s in picked if not s["is_warehouse"]]
+    resolved = matching.resolve_many(tenant_id, wh["store_id"], wh_codes, retail_ids) if retail_ids else {}
+
+    # facts[store][(wh_code, day)] = [qty, value, cost]; bills[store][day]
+    facts, bills = {}, {}
+    for s in picked:
+        sid = s["store_id"].upper()
+        if s["is_warehouse"]:
+            owner = {c: c for c in wh_codes}
+        else:
+            owner = {code: c for c in wh_codes
+                     for code, _ in resolved.get(c, {}).get(sid, {}).get("codes", [])}
+        lines, day_bills = repo.sales_lines(tenant_id, s["store_id"], owner.keys(), start, end)
+        mine = facts[s["store_code"]] = {}
+        for (lc, d), fig in lines.items():
+            acc = mine.setdefault((owner[lc], d), [0.0, 0.0, 0.0])
+            for i in range(3):
+                acc[i] += fig[i]
+        bills[s["store_code"]] = day_bills
+
+    store_codes = [s["store_code"] for s in picked]
+    single = len(picked) == 1
+    m_label, m_fmt = SALES_MEASURES[measure]
+
+    def measure_of(items):
+        q, v, k = _total(items)
+        return {"qty": q, "value": round(v, 2), "margin": round(v - k, 2)}[measure]
+
+    def store_cols():
+        return [_col(f"s_{sc}", f"{sc} {m_label}", fmt=m_fmt) for sc in store_codes]
+
+    def sold(pred):
+        return len({c for sc in store_codes for (c, d), a in facts[sc].items() if a[0] > 0 and pred(c, d)})
+
+    grand = _total(a for sc in store_codes for a in facts[sc].values())
+
+    if view == "summary":
+        rows = []
+        for s in picked:
+            f = facts[s["store_code"]]
+            q, v, k = _total(f.values())
+            rows.append({"Store": s["store_code"], "StoreName": s["store_name"],
+                         "Products": len({c for (c, _), a in f.items() if a[0] > 0}),
+                         "Bills": sum(bills[s["store_code"]].values()), **_figures(q, v, k),
+                         "AvgDay": round(v / len(days), 2), "Share": _pct(v, grand[1])})
+        columns = ([_col("Store", "Store", "left"), _col("StoreName", "Store Name", "left"),
+                    _col("Products", "Products Sold", fmt="int"), _col("Bills", "Bills", fmt="int")]
+                   + _FIGURE_COLS + [_col("AvgDay", "Avg Sale / Day", fmt="money"), _col("Share", "Share %")])
+        summary = {"Store": "Total", "Products": sold(lambda c, d: True),
+                   "Bills": sum(r["Bills"] for r in rows), **_figures(*grand),
+                   "AvgDay": round(grand[1] / len(days), 2), "Share": 100.0 if grand[1] else None}
+
+    elif view == "daily":
+        by_day = {}
+        for sc in store_codes:
+            for (_, dd), a in facts[sc].items():
+                by_day.setdefault(dd, {}).setdefault(sc, []).append(a)
+        rows = []
+        for d in days:
+            per = {sc: by_day.get(d, {}).get(sc, []) for sc in store_codes}
+            row = {"Date": d.isoformat(), "Day": f"{d:%a}"}
+            if single:
+                row["Products"] = sold(lambda c, dd: dd == d)
+                row["Bills"] = bills[store_codes[0]].get(d, 0)
+            else:
+                row.update({f"s_{sc}": measure_of(per[sc]) for sc in store_codes})
+            row.update(_figures(*_total(a for items in per.values() for a in items)))
+            rows.append(row)
+        lead = ([_col("Products", "Products Sold", fmt="int"), _col("Bills", "Bills", fmt="int")]
+                if single else store_cols())
+        columns = [_col("Date", "Date", "left", "date"), _col("Day", "Day", "left")] + lead + _FIGURE_COLS
+        summary = {"Day": "Total", **_figures(*grand)}
+        if single:
+            summary["Products"] = sold(lambda c, d: True)
+            summary["Bills"] = sum(bills[store_codes[0]].values())
+        else:
+            summary.update({f"s_{sc}": measure_of(facts[sc].values()) for sc in store_codes})
+
+    else:  # products: one row per RG product sold, store-wise
+        rows = []
+        for c in wh_codes:
+            per = {sc: [a for (cc, _), a in facts[sc].items() if cc == c] for sc in store_codes}
+            if not any(per.values()):
+                continue
+            row = {"ProductCode": c, "ProductName": names[c]}
+            if single:
+                row["DaysSold"] = len({d for (cc, d), a in facts[store_codes[0]].items() if cc == c and a[0] > 0})
+            else:
+                row.update({f"s_{sc}": measure_of(per[sc]) if per[sc] else None for sc in store_codes})
+            row.update(_figures(*_total(a for items in per.values() for a in items)))
+            rows.append(row)
+        rows.sort(key=lambda r: -r["Value"])
+        lead = [_col("DaysSold", "Days Sold", fmt="int")] if single else store_cols()
+        columns = ([_col("ProductCode", f"{wh['store_code']} Code", "left"), _col("ProductName", "Product", "left")]
+                   + lead + _FIGURE_COLS)
+        summary = {"ProductName": f"Total ({len(rows)} products)", **_figures(*grand)}
+        if not single:
+            summary.update({f"s_{sc}": measure_of(facts[sc].values()) for sc in store_codes})
+
+    view_label = {"summary": "Store Summary", "daily": "Daily", "products": "Product-wise"}[view]
+    return {
+        "report": "rg-sales",
+        "title": f"RG Life Sales · {view_label} · {store_codes[0] if single else 'All stores'}",
+        "columns": columns,
+        "rows": rows,
+        "summary": summary if rows else None,
+        "meta": {"supplier": SUPPLIER_LABEL, "warehouse": wh["store_code"], "stores": store_codes,
+                 "view": view, "measure": measure, "from": start.isoformat(), "to": end.isoformat(),
+                 "days": len(days), "products_listed": len(products)},
+    }

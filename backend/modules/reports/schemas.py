@@ -21,6 +21,7 @@ class ReportDef(BaseModel):
     needs_supplier: bool = False
     needs_division: bool = False
     has_image: bool = False
+    all_stores: bool = False     # store can be left empty = every retail store
 
 
 class ReportResult(BaseModel):

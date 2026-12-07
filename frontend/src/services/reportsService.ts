@@ -1,5 +1,7 @@
 import { api } from './apiClient'
-import type { EyrusStore, ReportDef, ReportParams, ReportResult, SupplierOption } from '../types/reports'
+import type {
+  EyrusStore, ReportDef, ReportParams, ReportResult, RgSalesMeasure, RgSalesView, SupplierOption,
+} from '../types/reports'
 
 function qs(params: Record<string, string | number | undefined>): string {
   const parts = Object.entries(params)
@@ -30,6 +32,12 @@ export const reportsService = {
         supplier_code: params.supplier_code,
         division_code: params.division_code,
       })}`,
+    ),
+
+  /** RG LIFESCIENCES sales with margin; storeId '' = every retail store. */
+  rgSales: (tenantId: string, storeId: string, from: string, to: string, view: RgSalesView, measure: RgSalesMeasure) =>
+    api.get<ReportResult>(
+      `/api/reports/rg-sales${qs({ tenant_id: tenantId, store_id: storeId, from, to, view, measure })}`,
     ),
 
   eyrusStores: (tenantId: string) =>
