@@ -617,6 +617,19 @@ def _start_sync_health_monitor_on_startup():
         print("[SYNC_HEALTH] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_stock_at_purchase_on_startup():
+    # Keeps PurchaseTrans.StockAtPurchase (stock in hand just before each
+    # purchase line) filled on sync.* and the legacy order DBs, and backfills
+    # older months. STOCK_AT_PURCHASE_LOOP=0 disables. See
+    # modules/sync/stock_at_purchase.py.
+    try:
+        from modules.sync import stock_at_purchase
+        stock_at_purchase.start_background_loop()
+    except Exception:
+        import traceback
+        print("[STOCK_AT_PURCHASE] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_db_guard_on_startup():
     # Auto-repairs NEXORA_PLATFORM + every tenant's legacy DB out of
     # RECOVERY_PENDING / SUSPECT / EMERGENCY / SINGLE_USER (never a data-loss
