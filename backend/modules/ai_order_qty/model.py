@@ -1,0 +1,145 @@
+"""AI order quantity -- model: LightGBM quantile forecast of daily sales over
+an order's cover days, stored as compact tree arrays so the HO can score with
+numpy only (LightGBM is needed to TRAIN, not to score).
+
+AI qty (packs) = ceil(max(0, forecast units over MaxDays - stock - pending) / pack)
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import zlib
+
+import numpy as np
+
+from modules.ai_order_qty.features import FEATURES
+
+_MISSING = {"None": 0, "Zero": 1, "NaN": 2}
+
+
+def to_compact(booster):
+    """LightGBM booster -> {'trees': [[feat, thr, left, right, value, dleft, mtype], ...]}."""
+    trees = []
+    for info in booster.dump_model()["tree_info"]:
+        feat, thr, left, right, val, dleft, mtype = [], [], [], [], [], [], []
+
+        def walk(node):
+            k = len(feat)
+            for arr in (feat, thr, left, right, val, dleft, mtype):
+                arr.append(0)
+            if "leaf_value" in node and "split_feature" not in node:
+                feat[k], val[k] = -1, float(node["leaf_value"])
+                return k
+            if node.get("decision_type", "<=") != "<=":
+                raise ValueError("categorical splits are not supported")
+            feat[k] = int(node["split_feature"])
+            thr[k] = float(node["threshold"])
+            dleft[k] = 1 if node.get("default_left") else 0
+            mtype[k] = _MISSING.get(node.get("missing_type", "None"), 0)
+            left[k] = walk(node["left_child"])
+            right[k] = walk(node["right_child"])
+            return k
+
+        walk(info["tree_structure"])
+        trees.append([feat, thr, left, right, val, dleft, mtype])
+    return {"trees": trees}
+
+
+class Forest:
+    """Sum of tree outputs for a numeric-only LightGBM model."""
+
+    def __init__(self, compact):
+        self.trees = []
+        for feat, thr, left, right, val, dleft, mtype in compact["trees"]:
+            self.trees.append(tuple(np.asarray(a) for a in (feat, thr, left, right, val, dleft, mtype)))
+
+    def predict(self, X):
+        X = np.asarray(X, dtype=np.float64)
+        n = X.shape[0]
+        rows = np.arange(n)
+        out = np.zeros(n)
+        for feat, thr, left, right, val, dleft, mtype in self.trees:
+            node = np.zeros(n, dtype=np.int64)
+            while True:
+                f = feat[node]
+                inner = f >= 0
+                if not inner.any():
+                    break
+                x = X[rows, np.maximum(f, 0)]
+                nan = np.isnan(x)
+                mt = mtype[node]
+                x0 = np.where(nan & (mt == 0), 0.0, x)
+                missing = ((mt == 2) & nan) | ((mt == 1) & (nan | (np.abs(x0) < 1e-35)))
+                go_left = np.where(missing, dleft[node] == 1, x0 <= thr[node])
+                nxt = np.where(go_left, left[node], right[node])
+                node = np.where(inner, nxt, node)
+            out += val[node]
+        return out
+
+
+def matrix(frame):
+    # float32 everywhere: training bins and scoring compare the same values.
+    return frame[FEATURES].to_numpy(dtype=np.float32)
+
+
+def ai_packs(demand, stock, pending, su):
+    need = np.maximum(np.asarray(demand) - np.asarray(stock) - np.asarray(pending), 0.0)
+    return np.ceil(need / np.maximum(np.asarray(su), 1.0) - 1e-9)
+
+
+def fit(X, y, w, alpha, X_val=None, y_val=None, rounds=800, params=None):
+    import lightgbm as lgb
+
+    p = dict(objective="quantile", alpha=alpha, learning_rate=0.05, num_leaves=63,
+             min_data_in_leaf=200, feature_fraction=0.8, bagging_fraction=0.8, bagging_freq=1,
+             lambda_l2=1.0, use_missing=False, zero_as_missing=False, verbose=-1, seed=7)
+    p.update(params or {})
+    train = lgb.Dataset(X, y, weight=w, feature_name=FEATURES, free_raw_data=False)
+    if X_val is None:
+        return lgb.train(p, train, num_boost_round=rounds)
+    val = lgb.Dataset(X_val, y_val, reference=train)
+    return lgb.train(p, train, num_boost_round=rounds, valid_sets=[val],
+                     callbacks=[lgb.early_stopping(50, verbose=False)])
+
+
+_TABLE_SQL = """
+IF OBJECT_ID('dbo.ai_order_qty_models') IS NULL
+CREATE TABLE dbo.ai_order_qty_models (
+    model_id int IDENTITY(1,1) PRIMARY KEY,
+    version varchar(40) NOT NULL,
+    created_at datetime NOT NULL DEFAULT GETDATE(),
+    is_active bit NOT NULL DEFAULT 0,
+    alpha float NOT NULL,
+    meta nvarchar(max) NULL,
+    model varbinary(max) NOT NULL
+)
+"""
+
+
+def save(conn, compact, alpha, meta, activate=True):
+    """Store a model in NEXORA_PLATFORM (zlib JSON); returns its version."""
+    cur = conn.cursor()
+    cur.execute(_TABLE_SQL)
+    version = dt.datetime.now().strftime("ai-%Y%m%d-%H%M")
+    blob = zlib.compress(json.dumps(compact, separators=(",", ":")).encode("utf-8"), 9)
+    if activate:
+        cur.execute("UPDATE dbo.ai_order_qty_models SET is_active = 0 WHERE is_active = 1")
+    cur.execute("INSERT INTO dbo.ai_order_qty_models (version, is_active, alpha, meta, model) VALUES (?, ?, ?, ?, ?)",
+                version, 1 if activate else 0, float(alpha), json.dumps(meta, default=str), blob)
+    conn.commit()
+    return version
+
+
+def load_active(conn):
+    """(version, alpha, meta, Forest) of the active model, or None."""
+    cur = conn.cursor()
+    cur.execute("SELECT OBJECT_ID('dbo.ai_order_qty_models')")
+    if cur.fetchone()[0] is None:
+        return None
+    cur.execute("SELECT TOP 1 version, alpha, meta, model FROM dbo.ai_order_qty_models "
+                "WHERE is_active = 1 ORDER BY model_id DESC")
+    row = cur.fetchone()
+    if not row:
+        return None
+    compact = json.loads(zlib.decompress(bytes(row[3])).decode("utf-8"))
+    return row[0], float(row[1]), json.loads(row[2] or "{}"), Forest(compact)

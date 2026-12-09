@@ -630,6 +630,18 @@ def _start_stock_at_purchase_on_startup():
         print("[STOCK_AT_PURCHASE] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_ai_order_qty_on_startup():
+    # Scores each store's current order with the active AI order-qty model
+    # (idle until a model is trained and saved). AI_ORDER_QTY_LOOP=0 disables.
+    # See modules/ai_order_qty/service.py.
+    try:
+        from modules.ai_order_qty import service as ai_order_qty_service
+        ai_order_qty_service.start_background_loop()
+    except Exception:
+        import traceback
+        print("[AI_ORDER_QTY] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_db_guard_on_startup():
     # Auto-repairs NEXORA_PLATFORM + every tenant's legacy DB out of
     # RECOVERY_PENDING / SUSPECT / EMERGENCY / SINGLE_USER (never a data-loss

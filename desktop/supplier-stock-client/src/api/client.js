@@ -1080,6 +1080,12 @@ export const api = {
     return request(`/api/legacy-order/engine/${encodeURIComponent(storeName)}`, { session });
   },
 
+  // AI suggested qty per product of the store's current order (modules/ai_order_qty):
+  // { order_id, model_version, items: { [productCode]: { qty, demand, cover_days, stock, pending, sales_28 } } }.
+  legacyAiQty(storeName, session, orderId = null) {
+    return request(`/api/legacy-order/ai-qty/${encodeURIComponent(storeName)}${toQuery({ order_id: orderId })}`, { session });
+  },
+
   // Fast-mover cover rule (F-min / F-max, default 8/10) per store (fast_mover.py).
   legacyFastRule(storeName, session) {
     return request(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`, { session });

@@ -2354,3 +2354,16 @@ def close_store_transfer(transfer_id: int, payload: TransferStatusRequest,
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+@router.get("/ai-qty/{store_name}")
+def ai_order_qty(store_name: str, order_id: Optional[int] = Query(None),
+                 current_user: dict = Depends(get_current_user)):
+    """AI suggested qty (packs) per product of the store's current order (or
+    ``order_id``): forecast sales over the order's MaxDays minus stock and
+    pending (last assigned order not yet received). Empty items when no AI
+    model is active. See modules/ai_order_qty."""
+    from modules.ai_order_qty import service as ai_order_qty_service
+    try:
+        return ai_order_qty_service.suggestions(store_name, order_id)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc

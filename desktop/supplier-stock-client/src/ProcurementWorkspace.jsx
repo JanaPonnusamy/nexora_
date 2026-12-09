@@ -86,6 +86,11 @@ const PW_COLUMNS = [
   // ("12%"). Export file only -- never saved to the order.
   { key: 'xremark', label: 'Remark', menu: 'Export remark', width: 64,
     title: 'Export remark: goes into the order export only, not saved to the order. Fills with the offer the qty matches (9+1); type up to 10 characters (12%, 9+1)' },
+  // AI suggested qty (backend modules/ai_order_qty): forecast sales over the
+  // order's cover days minus stock and pending (last order sent to a
+  // supplier, not received yet). Read-only; hover for the working.
+  { key: 'ai', label: 'AI Qty', width: 56, align: 'right',
+    title: 'AI suggested qty (packs): forecast sales for the cover days minus stock and pending orders' },
   { key: 'stock', label: 'Stock', width: 52, align: 'right' },
   // The picked supplier's live stock + its offer sit right after Stock
   // (owner 2026-11-04), so both are read together with the store's stock.
@@ -123,7 +128,7 @@ const PW_LEAD_KEYS = ['sno', 'name'];
 const PW_MOVABLE_KEYS = PW_COLUMNS.map((c) => c.key).filter((k) => !PW_LEAD_KEYS.includes(k));
 const PW_OPTIONAL_COLUMNS = PW_COLUMNS.filter((c) => !c.fixed);
 // Wanted is optional (off by default, owner ruling) -- enable it in ⚙.
-const PW_DEFAULT_COLUMNS = ['xremark', 'offer', 'pack', 'stock', 'sstock', 'soffer', 'sls', 'lsd', 'lrd', 'mrp', 'disc', 'minqty', 'rack', 'supplier'];
+const PW_DEFAULT_COLUMNS = ['xremark', 'ai', 'offer', 'pack', 'stock', 'sstock', 'soffer', 'sls', 'lsd', 'lrd', 'mrp', 'disc', 'minqty', 'rack', 'supplier'];
 // Shown on an empty list (nothing to probe for data yet).
 const PW_EMPTY_LIST_COLUMNS = new Set(['xremark', 'offer', 'pack', 'unit', 'stock', 'sls', 'lsd', 'lrd', 'mrp', 'maxqty', 'wanted']);
 const PW_ROW_HEIGHT = { compact: 28, normal: 32, large: 38 };
@@ -356,7 +361,15 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
   const [statusStyle, setStatusStyle] = useState(() => (pwLoad('nexora.desktop.pwStatusStyle2', 'tick') === 'text' ? 'text' : 'tick'));
   const [shownCols, setShownCols] = useState(() => {
     const saved = pwLoad('nexora.desktop.pwLegacyColumns4', null);
-    return Array.isArray(saved) ? saved.filter((k) => PW_OPTIONAL_COLUMNS.some((c) => c.key === k)) : PW_DEFAULT_COLUMNS;
+    if (!Array.isArray(saved)) return PW_DEFAULT_COLUMNS;
+    const cols = saved.filter((k) => PW_OPTIONAL_COLUMNS.some((c) => c.key === k));
+    // AI Qty is new: switch it on once for PCs with saved columns; after
+    // that the PC's own choice in ⚙ wins.
+    if (!pwLoad('nexora.desktop.pwAiColumnAdded', false)) {
+      pwSave('nexora.desktop.pwAiColumnAdded', true);
+      if (!cols.includes('ai')) cols.push('ai');
+    }
+    return cols;
   });
   // Column position + width overrides (⚙ settings), saved per PC like the
   // Order Workspace grids. Keys missing from an older save keep their
@@ -607,6 +620,19 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
   }, [store, view, supplier, supplierMode, session, reloadTick]);
   useEffect(() => { setExportOpen(false); }, [processKey]);
 
+  // AI suggested qty for the current order, keyed by product code. The HO
+  // scores a new order on first request (a few seconds) or in its own loop.
+  const [aiQty, setAiQty] = useState({});
+  useEffect(() => {
+    if (!store || hidden) return undefined;
+    let cancelled = false;
+    setAiQty({});
+    api.legacyAiQty(store, session, orderHeader?.order_id ?? null)
+      .then((r) => { if (!cancelled) setAiQty(r?.items || {}); })
+      .catch(() => { if (!cancelled) setAiQty({}); });
+    return () => { cancelled = true; };
+  }, [store, session, hidden, orderHeader?.order_id]);
+
   const finalized = workflow?.status === 'FINALIZED';
   // Supplier-wise WhatsApp: saved targets + auto-send while assigning.
   const supplierWa = useSupplierWhatsApp({
@@ -699,7 +725,7 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
   }, [supplierView, compare.byCode, currentCodes]);
   // The export remark box stays on even while every remark is empty.
   const hasValue = (r, key) => (key === 'xremark' ? true : key === 'sstock' ? supplierStock(r) != null
-    : key === 'soffer' ? Boolean(supplierStock(r)?.offer) : pwHasValue(r, key));
+    : key === 'soffer' ? Boolean(supplierStock(r)?.offer) : key === 'ai' ? aiQty[r.key] != null : pwHasValue(r, key));
 
   const columns = useMemo(() => [...PW_LEAD_KEYS, ...colOrder].map((k) => PW_COLUMNS.find((c) => c.key === k)).filter((c) => {
     if (!c) return false;
@@ -712,7 +738,7 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
     if (c.key === 'state') return { ...c, width: (view === 'supplier' || view === 'assigned') && supplier ? 188 : process.scope === 'rejected' ? 160 : statusStyle === 'text' ? 136 : 52 };
     return { ...c, width: pwColumnWidth(c.width, colWidths[c.key]) };
   }),
-  [shownCols, colOrder, colWidths, rows, view, statusStyle, supplier, process.scope, supplierStock]);
+  [shownCols, colOrder, colWidths, rows, view, statusStyle, supplier, process.scope, supplierStock, aiQty]);
   // The grid column is only as wide as its columns need: Product is sized to
   // the longest name in the list (190-320px), so on a wide screen the spare
   // width goes to the panels instead of an empty Product column. Narrow
@@ -1625,6 +1651,15 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
         );
       }
       case 'code': return row.key;
+      case 'ai': {
+        const s = aiQty[row.key];
+        if (!s) return '—';
+        const tip = `AI forecast: ~${pwQty(s.demand)} units sold in the next ${s.cover_days} days`
+          + ` (last 28 days: ${pwQty(s.sales_28)}). Stock ${pwQty(s.stock)}`
+          + `${Number(s.pending) > 0 ? `, pending ${pwQty(s.pending)} (sent, not received)` : ''}`
+          + ` → order ${pwQty(s.qty)} pack(s).`;
+        return <span className="pw-ai" title={tip}>{pwQty(s.qty)}</span>;
+      }
       case 'org': return pwQty(row.org);
       case 'diff': {
         const d = Number(edits[row.key] ?? row.qty ?? 0) - Number(row.org ?? 0);

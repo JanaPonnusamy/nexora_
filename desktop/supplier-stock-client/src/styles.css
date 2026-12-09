@@ -10611,6 +10611,8 @@ body.lbl-col-resizing, body.lbl-col-resizing * { cursor: col-resize !important; 
 .pw-screen .pw-col-list__w { width: 52px; min-height: 0; height: 20px; padding: 0 4px; font-size: 11px; text-align: right; }
 .pw-col-list__auto { font-size: 11px; color: var(--nx-text-muted); text-align: right; }
 .pw-diff-up { color: var(--nx-success-ink); font-weight: 600; }
+/* Procurement AI Qty (read-only suggestion beside Or Qty). */
+.pw-ai { color: var(--nx-info-ink); font-weight: 600; cursor: help; }
 .pw-diff-down { color: var(--nx-danger-ink, #b91c1c); font-weight: 600; }
 
 /* Order Workspace: Bulk Assign · Best Margin (bulkAssign.jsx). */
