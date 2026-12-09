@@ -11,6 +11,11 @@ function authHeaders(session) {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// Route one call to another HO through the platform HO (backend platform_hub/gateway.py).
+function hoHeader(ho) {
+  return ho ? { 'X-Nexora-HO': String(ho) } : {};
+}
+
 const TRANSIENT_STATUS = new Set([408, 425, 429, 502, 503, 504]);
 const RETRY_DELAYS_MS = [350, 1000];
 
@@ -1527,26 +1532,38 @@ export const api = {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/daily-summary/sent`, { method: 'POST', session, body: JSON.stringify({ product_type: productType || 'all' }) });
   },
 
-  // Order image HO could not send itself (orderNoticeSender.js).
-  legacyOrderNoticePendingAny(session) {
-    return request('/api/legacy-order/order-notice/pending-any', { session });
+  // Order image HO could not send itself (orderNoticeSender.js). `ho` = an HO
+  // code (e.g. HO32): the platform HO forwards the call there (X-Nexora-HO),
+  // so another HO's outbox is read and updated on that HO itself.
+  legacyOrderNoticePendingAny(session, ho) {
+    return request('/api/legacy-order/order-notice/pending-any', { session, headers: hoHeader(ho) });
   },
   legacyOrderNoticePending(storeName, session) {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/pending`, { session });
   },
-  legacyOrderNoticeClaim(storeName, orderId, session) {
-    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/claim`, { method: 'POST', session, body: '{}' });
+  legacyOrderNoticeClaim(storeName, orderId, session, ho) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/claim`, { method: 'POST', session, body: '{}', headers: hoHeader(ho) });
   },
-  async legacyOrderNoticeImage(storeName, orderId, session) {
+  async legacyOrderNoticeImage(storeName, orderId, session, ho) {
     const settings = loadSettings();
     const response = await fetch(joinUrl(settings.apiBaseUrl, `/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/image.png`), {
-      headers: { ...authHeaders(session) }
+      headers: { ...authHeaders(session), ...hoHeader(ho) }
     });
     if (!response.ok) throw new Error(`Could not load the order image (${response.status}).`);
     return response.blob();
   },
-  legacyOrderNoticeResult(storeName, orderId, result, session) {
-    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/result`, { method: 'POST', session, body: JSON.stringify(result || {}) });
+  legacyOrderNoticeResult(storeName, orderId, result, session, ho) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/result`, { method: 'POST', session, body: JSON.stringify(result || {}), headers: hoHeader(ho) });
+  },
+  // Morning auto order alerts (no order by the cut-off / gave up / late order).
+  morningAlertPendingAny(session, ho) {
+    return request('/api/legacy-order/schedule/morning/alerts/pending-any', { session, headers: hoHeader(ho) });
+  },
+  morningAlertClaim(tenantKey, alertId, session, ho) {
+    return request(`/api/legacy-order/schedule/morning/${encodeURIComponent(tenantKey)}/alerts/${encodeURIComponent(alertId)}/claim`, { method: 'POST', session, body: '{}', headers: hoHeader(ho) });
+  },
+  morningAlertResult(tenantKey, alertId, result, session, ho) {
+    return request(`/api/legacy-order/schedule/morning/${encodeURIComponent(tenantKey)}/alerts/${encodeURIComponent(alertId)}/result`, { method: 'POST', session, body: JSON.stringify(result || {}), headers: hoHeader(ho) });
   },
 
   // This app's WhatsApp profile + send log, reported to HO (waReporter.js).

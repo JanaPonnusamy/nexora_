@@ -14,6 +14,11 @@ by the store itself coming online (owner request 2026-11-26, .32 SMS tenant):
      order_process._warehouse_stock_source_for) into the store's
      SupplierStock, after the order so it is the freshest copy.
 
+With `extend` on (owner 2026-12-09, SMS), a store still without an order at
+the last start time keeps being retried, with no try limit, until it has one
+(same day). With an `alert_chat`, a WhatsApp alert (morning_alert) names each
+store without an order at that time, a store given up on, and a late order.
+
 Stores run in the configured order (SMG, SMA, SMF for SMS): each pass starts
 the first store in that list that is due and online, so a store still waiting
 for its PC does not hold the next one back. Runs on the configured weekdays
@@ -45,7 +50,7 @@ import os
 import threading
 import time
 
-from modules.legacy_order import database, morning_repair, repository
+from modules.legacy_order import database, morning_alert, morning_repair, repository
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +216,8 @@ def _read_settings():
         "until": options.get("until") or DEFAULT_UNTIL,
         "retry_minutes": int(options.get("retry_minutes") or DEFAULT_RETRY_MINUTES),
         "days": _clean_days(options.get("days")),
+        "extend": bool(options.get("extend")),
+        "alert_chat": (options.get("alert_chat") or "").strip() or None,
         "stores": json.loads(row.Stores) if row and row.Stores else None,
         "updated_at": row.UpdatedAt if row else None,
         "updated_by": row.UpdatedBy if row else None,
@@ -301,8 +308,13 @@ def get_schedules():
     return {"schedules": out, "running": dict(_current) if _current else None}
 
 
-def set_schedule(tenant_key, enabled, run_at, until, stores, retry_minutes=None, actor=None, days=None):
+def set_schedule(tenant_key, enabled, run_at, until, stores, retry_minutes=None, actor=None, days=None,
+                 extend=None, alert_chat=None):
     t = _tenant_by_key(tenant_key)
+    with _in_tenant(t["tenant_id"]):
+        saved = _read_settings()
+    extend = saved["extend"] if extend is None else bool(extend)
+    alert_chat = saved["alert_chat"] if alert_chat is None else (str(alert_chat).strip() or None)
     start = _parse_hhmm(run_at, "Start time")
     end = _parse_hhmm(until, "Last start")
     if end <= start:
@@ -322,7 +334,8 @@ def set_schedule(tenant_key, enabled, run_at, until, stores, retry_minutes=None,
     days = _clean_days(days)
     if enabled and not days:
         raise ValueError("Pick at least one day for the morning order.")
-    options = json.dumps({"until": end.strftime("%H:%M"), "retry_minutes": retry, "days": days})
+    options = json.dumps({"until": end.strftime("%H:%M"), "retry_minutes": retry, "days": days,
+                          "extend": extend, "alert_chat": alert_chat})
     stores_json = json.dumps(stores) if stores is not None else None
     with _in_tenant(t["tenant_id"]):
         with database.get_central_connection() as conn:
@@ -437,7 +450,32 @@ def _is_sync_failure(job):
     return message.startswith(("Live device sync did not complete", "Platform sync failed"))
 
 
-def run_store(store_name, settings, now):
+def _alert(tenant, settings, store_name, day, kind, **text):
+    """Queue a WhatsApp alert for the tenant's alert chat; never stops the run."""
+    if not settings.get("alert_chat"):
+        return
+    try:
+        tenant = tenant or {"tenant_name": None, "database": database.active_database_name()}
+        morning_alert.queue(store_name, day, kind, settings["alert_chat"],
+                            morning_alert.text_for(kind, tenant, store_name, settings, **text))
+    except Exception:
+        logger.exception("[MORNING_ORDER] %s alert %s not queued", store_name, kind)
+
+
+def _cutoff_alerts(tenant, settings, now):
+    """Past the last start time: one CUTOFF alert per store still without an
+    order (waiting, or never started) -- once per store per day."""
+    day = now.date()
+    rows = _day_rows(day)
+    for name in _target_stores(settings["stores"]):
+        row = rows.get(name.strip().upper())
+        if row and row["status"] != WAITING:
+            continue
+        _alert(tenant, settings, name, day, morning_alert.CUTOFF,
+               message=(row or {}).get("message") or "the store never came online")
+
+
+def run_store(store_name, settings, now, tenant=None):
     """Steps 2-4 for one store whose today row this caller just claimed."""
     from modules.legacy_order import order_process, rulebook_order, service
 
@@ -447,8 +485,15 @@ def run_store(store_name, settings, now):
 
     def again(message):
         attempts = _day_rows(day).get(store_name.strip().upper(), {}).get("attempts") or 0
-        if retry_at > until or attempts >= MAX_ATTEMPTS:
+        # extend (owner 2026-12-09): past `until` keep trying, no try limit,
+        # until the store has its order -- only the end of the day stops it.
+        if settings["extend"]:
+            give_up = retry_at.date() > day
+        else:
+            give_up = retry_at > until or attempts >= MAX_ATTEMPTS
+        if give_up:
             _mark(store_name, day, FAILED, f"{message} Gave up after {attempts} attempt(s).", finished=True)
+            _alert(tenant, settings, store_name, day, morning_alert.FAILED, message=message)
         else:
             _mark(store_name, day, WAITING, f"{message} Retrying at {retry_at:%H:%M}.", retry_at=retry_at)
 
@@ -462,7 +507,7 @@ def run_store(store_name, settings, now):
         ok, fix = morning_repair.repair(store_name, "sync failed", progress=lambda m: _current.update(step=m))
         if ok:
             soon = datetime.datetime.now() + datetime.timedelta(minutes=REPAIRED_RETRY_MINUTES)
-            if soon <= until:
+            if soon <= until or (settings["extend"] and soon.date() == day):
                 _mark(store_name, day, WAITING, f"{message} {fix} Retrying at {soon:%H:%M}.", retry_at=soon)
                 return
         again(f"{message} {fix}" if fix else message)
@@ -501,6 +546,8 @@ def run_store(store_name, settings, now):
             logger.exception("[MORNING_ORDER] %s stock push failed for %s", source, store_name)
             message += f" {source} stock push failed: {exc}"
     _mark(store_name, day, DONE, message, rows=result.get("rows"), finished=True)
+    if settings.get("alert_chat") and morning_alert.alerted(store_name, day, morning_alert.CUTOFF):
+        _alert(tenant, settings, store_name, day, morning_alert.LATE_DONE, rows=result.get("rows"))
 
 
 def _locked(fn):
@@ -571,7 +618,14 @@ def tick(now=None):
                 continue
             start = datetime.datetime.combine(now.date(), _parse_hhmm(settings["run_at"], "Start time"))
             until = datetime.datetime.combine(now.date(), _parse_hhmm(settings["until"], "Last start"))
-            if not start - datetime.timedelta(minutes=PREPARE_MINUTES) <= now <= until:
+            if now > until and settings["alert_chat"]:
+                try:
+                    _cutoff_alerts(t, settings, now)
+                except Exception:
+                    logger.exception("[MORNING_ORDER] %s cut-off alerts failed", t["database"])
+            if now < start - datetime.timedelta(minutes=PREPARE_MINUTES):
+                continue
+            if now > until and not settings["extend"]:
                 continue
             tkey = _tenant_key(t["tenant_id"])
             _current_tenant = {"tenant": tkey}
@@ -617,7 +671,7 @@ def tick(now=None):
                                     started_at=now.isoformat(timespec="seconds"), step="Starting…")
                     logger.info("[MORNING_ORDER] %s (%s) online (%s): starting", _name, t["database"], _detail)
                     try:
-                        run_store(_name, settings, now)
+                        run_store(_name, settings, now, tenant=t)
                     except Exception as exc:
                         logger.exception("[MORNING_ORDER] %s run failed", _name)
                         _mark(_name, now.date(), WAITING, f"Run failed: {exc}",

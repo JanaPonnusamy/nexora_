@@ -1544,6 +1544,12 @@ function SettingsScreen({ settings, onSave, requireAdminGate = false, session = 
             onChange={(event) => setDraft({ ...draft, requestTimeoutSec: Math.min(600, Math.max(15, Number(event.target.value) || 120)) })}
           />
         </label>
+        {isSuperAdmin(effectiveSession) && (
+          <label title="Order images and morning-order alerts of these HOs (codes, comma separated, e.g. HO32) also go out from this app's WhatsApp. Each HO's messages are read and marked sent on that HO itself.">
+            Also send WhatsApp for HOs
+            <input value={draft.whatsappPeerHos || ''} onChange={(event) => setDraft({ ...draft, whatsappPeerHos: event.target.value })} placeholder="e.g. HO32" />
+          </label>
+        )}
       </div>
 
       <div className="settings-section">

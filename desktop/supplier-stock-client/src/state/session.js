@@ -20,7 +20,10 @@ const defaultSettings = {
   // Settings so a store whose link to the HO is slow/flaky can raise it
   // without waiting on an app rebuild - see client.js's FAST_RETRY_TIMEOUT_MS
   // for why a dead connection still fails fast regardless of this value.
-  requestTimeoutSec: 120
+  requestTimeoutSec: 120,
+  // Super admin: other HOs whose order images + morning alerts this app's
+  // WhatsApp also sends (HO codes, e.g. 'HO32'; see orderNoticeSender.js).
+  whatsappPeerHos: ''
 };
 
 function todayKey() {

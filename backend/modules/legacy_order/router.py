@@ -931,11 +931,74 @@ def set_morning_schedule(tenant_key: str, payload: MorningScheduleRequest,
     try:
         return morning_order.set_schedule(tenant_key, payload.enabled, payload.run_at, payload.until,
                                           payload.stores, payload.retry_minutes,
-                                          actor=current_user.get("username"), days=payload.days)
+                                          actor=current_user.get("username"), days=payload.days,
+                                          extend=payload.extend, alert_chat=payload.alert_chat)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# ---- morning alerts: sent from the super admin's Stock Client WhatsApp --------
+
+@router.get("/schedule/morning/alerts/pending-any")
+def morning_alert_pending_any(current_user: dict = Depends(require_admin)):
+    """The oldest morning alert of today still waiting for a WhatsApp, from
+    any tenant this HO serves (with its tenant_key), or {"pending": None}."""
+    from modules.legacy_order import morning_alert
+
+    for t in morning_order.tenants():
+        try:
+            with morning_order._in_tenant(t["tenant_id"]):
+                row = morning_alert.pending()
+        except Exception:
+            logging.getLogger(__name__).debug("morning alerts unreadable for %s", t["database"], exc_info=True)
+            continue
+        if row:
+            return {"pending": {**row, "tenant_key": morning_order._tenant_key(t["tenant_id"])}}
+    return {"pending": None}
+
+
+@router.get("/schedule/morning/{tenant_key}/alerts")
+def morning_alert_list(tenant_key: str, days: int = 7, current_user: dict = Depends(require_admin)):
+    from modules.legacy_order import morning_alert
+
+    try:
+        t = morning_order._tenant_by_key(tenant_key)
+        with morning_order._in_tenant(t["tenant_id"]):
+            return morning_alert.recent(max(1, min(int(days), 60)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/schedule/morning/{tenant_key}/alerts/{alert_id}/claim")
+def morning_alert_claim(tenant_key: str, alert_id: int, current_user: dict = Depends(require_admin)):
+    from modules.legacy_order import morning_alert
+
+    try:
+        t = morning_order._tenant_by_key(tenant_key)
+        with morning_order._in_tenant(t["tenant_id"]):
+            row = morning_alert.claim(alert_id, current_user.get("username"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not row:
+        raise HTTPException(status_code=409, detail="Another PC is sending this alert, or it was already sent.")
+    return row
+
+
+@router.post("/schedule/morning/{tenant_key}/alerts/{alert_id}/result")
+def morning_alert_result(tenant_key: str, alert_id: int, payload: dict, current_user: dict = Depends(require_admin)):
+    """{status: 'sent'|'failed', error?} from the PC that claimed it."""
+    from modules.legacy_order import morning_alert
+
+    payload = payload or {}
+    try:
+        t = morning_order._tenant_by_key(tenant_key)
+        with morning_order._in_tenant(t["tenant_id"]):
+            return morning_alert.report(alert_id, "sent" if payload.get("status") == "sent" else "failed",
+                                        by=current_user.get("username"), error=payload.get("error"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/schedule/morning/{tenant_key}/stores/{store_code}/retry")

@@ -86,6 +86,12 @@ class MorningScheduleRequest(BaseModel):
     stores: Optional[List[str]] = None  # None = every active store of the tenant
     retry_minutes: int = 10   # offline / no bill from today yet -> try again
     days: Optional[List[int]] = None  # weekday() numbers; None = Monday-Saturday
+    # Past `until`, keep retrying stores without an order until each has one
+    # (same day); None = keep the saved value.
+    extend: Optional[bool] = None
+    # WhatsApp chat (group/contact name) told when a store has no order by
+    # `until` or gives up; "" clears it, None = keep the saved value.
+    alert_chat: Optional[str] = None
 
 
 class CompleteGapReviewRequest(BaseModel):

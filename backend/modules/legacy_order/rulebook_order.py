@@ -327,6 +327,15 @@ def rule_params(store_name):
                     params[key] = values[rule_id]
     except Exception:
         logger.exception("rule-book params for %s: falling back to defaults", store_name)
+    # The store's own saved Min/Max (Order settings) wins over the registry,
+    # the same as for the legacy engine (owner 2026-12-09: SMS 10/15).
+    try:
+        saved = get_order_defaults(store_name)
+        for key in ("min_days", "max_days"):
+            if saved[key] is not None:
+                params[key] = int(saved[key])
+    except Exception:
+        logger.exception("saved Min/Max for %s unreadable: rule-book values kept", store_name)
     from modules.legacy_order import service
     params["recency_days"] = service.default_recency_days(store_name)
     return params
