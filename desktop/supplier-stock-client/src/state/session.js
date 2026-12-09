@@ -1,5 +1,6 @@
 const SETTINGS_KEY = 'nexora.desktop.settings';
 const SESSION_KEY = 'nexora.desktop.session';
+const PEER_SESSIONS_KEY = 'nexora.desktop.peerSessions';
 
 const defaultSettings = {
   serverMode: 'LAN',
@@ -22,7 +23,8 @@ const defaultSettings = {
   // for why a dead connection still fails fast regardless of this value.
   requestTimeoutSec: 120,
   // Super admin: other HOs whose order images + morning alerts this app's
-  // WhatsApp also sends (HO codes, e.g. 'HO32'; see orderNoticeSender.js).
+  // WhatsApp also sends: an HO URL (e.g. http://192.168.10.32:8000, signed in
+  // to with the same credentials) or, on the platform HO, an HO code (HO32).
   whatsappPeerHos: ''
 };
 
@@ -77,4 +79,21 @@ export function saveSession(payload) {
 
 export function clearSession() {
   localStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(PEER_SESSIONS_KEY);
+}
+
+// Sessions on the peer HOs in Settings (keyed by URL), signed in alongside
+// this HO and dropped with it at the end of the day.
+export function loadPeerSessions() {
+  try {
+    const all = JSON.parse(localStorage.getItem(PEER_SESSIONS_KEY) || 'null');
+    return all && all.loginDate === todayKey() ? all.sessions || {} : {};
+  } catch {
+    return {};
+  }
+}
+
+export function savePeerSession(baseUrl, session) {
+  const sessions = { ...loadPeerSessions(), [baseUrl]: session };
+  localStorage.setItem(PEER_SESSIONS_KEY, JSON.stringify({ loginDate: todayKey(), sessions }));
 }

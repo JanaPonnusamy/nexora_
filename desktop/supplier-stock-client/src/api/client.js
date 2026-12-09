@@ -1,4 +1,4 @@
-import { loadSettings } from '../state/session.js';
+import { loadPeerSessions, loadSettings } from '../state/session.js';
 
 function joinUrl(baseUrl, path) {
   const base = String(baseUrl || '').replace(/\/+$/, '');
@@ -11,9 +11,19 @@ function authHeaders(session) {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-// Route one call to another HO through the platform HO (backend platform_hub/gateway.py).
-function hoHeader(ho) {
-  return ho ? { 'X-Nexora-HO': String(ho) } : {};
+// Another HO for one call: an http(s) URL is called directly with this app's
+// session on it (signed in at sign-in, see signInPeerHos); an HO code goes
+// through the platform HO (backend platform_hub/gateway.py, X-Nexora-HO).
+export function isPeerUrl(peer) {
+  return /^https?:\/\//i.test(String(peer || ''));
+}
+
+function peerOptions(peer, session) {
+  if (!peer) return { session };
+  if (!isPeerUrl(peer)) return { session, headers: { 'X-Nexora-HO': String(peer) } };
+  const peerSession = loadPeerSessions()[peer];
+  if (!peerSession) throw new Error(`Not signed in to ${peer}.`);
+  return { session: peerSession, baseUrl: peer };
 }
 
 const TRANSIENT_STATUS = new Set([408, 425, 429, 502, 503, 504]);
@@ -62,7 +72,7 @@ async function request(path, options = {}) {
   const timeoutMs = options.timeoutMs ?? (Number(settings.requestTimeoutSec) || 120) * 1000;
   const method = String(options.method || 'GET').toUpperCase();
   const retries = options.transientRetries ?? (method === 'GET' ? RETRY_DELAYS_MS.length : 0);
-  const { session: _session, timeoutMs: _timeoutMs, transientRetries: _transientRetries, ...fetchOptions } = options;
+  const { session: _session, timeoutMs: _timeoutMs, transientRetries: _transientRetries, baseUrl: _baseUrl, ...fetchOptions } = options;
   let response;
   const loadStart = Date.now();
   logRequest('start', { method, path });
@@ -82,7 +92,7 @@ async function request(path, options = {}) {
       else options.signal.addEventListener('abort', onCallerAbort, { once: true });
     }
     try {
-      response = await fetch(joinUrl(settings.apiBaseUrl, path), {
+      response = await fetch(joinUrl(options.baseUrl || settings.apiBaseUrl, path), {
         ...fetchOptions,
         signal: controller.signal,
         headers: {
@@ -175,9 +185,10 @@ function toQuery(params = {}) {
 }
 
 export const api = {
-  login(credentials) {
+  login(credentials, baseUrl) {
     return request('/api/auth/login', {
       method: 'POST',
+      baseUrl,
       body: JSON.stringify(credentials)
     });
   },
@@ -1538,38 +1549,39 @@ export const api = {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/daily-summary/sent`, { method: 'POST', session, body: JSON.stringify({ product_type: productType || 'all' }) });
   },
 
-  // Order image HO could not send itself (orderNoticeSender.js). `ho` = an HO
-  // code (e.g. HO32): the platform HO forwards the call there (X-Nexora-HO),
-  // so another HO's outbox is read and updated on that HO itself.
-  legacyOrderNoticePendingAny(session, ho) {
-    return request('/api/legacy-order/order-notice/pending-any', { session, headers: hoHeader(ho) });
+  // Order image HO could not send itself (orderNoticeSender.js). `peer` = ''
+  // (this HO), another HO's URL or HO code (peerOptions): that HO's outbox is
+  // read and updated on that HO itself.
+  legacyOrderNoticePendingAny(session, peer) {
+    return request('/api/legacy-order/order-notice/pending-any', peerOptions(peer, session));
   },
   legacyOrderNoticePending(storeName, session) {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/pending`, { session });
   },
-  legacyOrderNoticeClaim(storeName, orderId, session, ho) {
-    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/claim`, { method: 'POST', session, body: '{}', headers: hoHeader(ho) });
+  legacyOrderNoticeClaim(storeName, orderId, session, peer) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/claim`, { ...peerOptions(peer, session), method: 'POST', body: '{}' });
   },
-  async legacyOrderNoticeImage(storeName, orderId, session, ho) {
+  async legacyOrderNoticeImage(storeName, orderId, session, peer) {
     const settings = loadSettings();
-    const response = await fetch(joinUrl(settings.apiBaseUrl, `/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/image.png`), {
-      headers: { ...authHeaders(session), ...hoHeader(ho) }
+    const opts = peerOptions(peer, session);
+    const response = await fetch(joinUrl(opts.baseUrl || settings.apiBaseUrl, `/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/image.png`), {
+      headers: { ...authHeaders(opts.session), ...(opts.headers || {}) }
     });
     if (!response.ok) throw new Error(`Could not load the order image (${response.status}).`);
     return response.blob();
   },
-  legacyOrderNoticeResult(storeName, orderId, result, session, ho) {
-    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/result`, { method: 'POST', session, body: JSON.stringify(result || {}), headers: hoHeader(ho) });
+  legacyOrderNoticeResult(storeName, orderId, result, session, peer) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/result`, { ...peerOptions(peer, session), method: 'POST', body: JSON.stringify(result || {}) });
   },
   // Morning auto order alerts (no order by the cut-off / gave up / late order).
-  morningAlertPendingAny(session, ho) {
-    return request('/api/legacy-order/schedule/morning/alerts/pending-any', { session, headers: hoHeader(ho) });
+  morningAlertPendingAny(session, peer) {
+    return request('/api/legacy-order/schedule/morning/alerts/pending-any', peerOptions(peer, session));
   },
-  morningAlertClaim(tenantKey, alertId, session, ho) {
-    return request(`/api/legacy-order/schedule/morning/${encodeURIComponent(tenantKey)}/alerts/${encodeURIComponent(alertId)}/claim`, { method: 'POST', session, body: '{}', headers: hoHeader(ho) });
+  morningAlertClaim(tenantKey, alertId, session, peer) {
+    return request(`/api/legacy-order/schedule/morning/${encodeURIComponent(tenantKey)}/alerts/${encodeURIComponent(alertId)}/claim`, { ...peerOptions(peer, session), method: 'POST', body: '{}' });
   },
-  morningAlertResult(tenantKey, alertId, result, session, ho) {
-    return request(`/api/legacy-order/schedule/morning/${encodeURIComponent(tenantKey)}/alerts/${encodeURIComponent(alertId)}/result`, { method: 'POST', session, body: JSON.stringify(result || {}), headers: hoHeader(ho) });
+  morningAlertResult(tenantKey, alertId, result, session, peer) {
+    return request(`/api/legacy-order/schedule/morning/${encodeURIComponent(tenantKey)}/alerts/${encodeURIComponent(alertId)}/result`, { ...peerOptions(peer, session), method: 'POST', body: JSON.stringify(result || {}) });
   },
 
   // This app's WhatsApp profile + send log, reported to HO (waReporter.js).

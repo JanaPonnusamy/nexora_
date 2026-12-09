@@ -79,7 +79,7 @@ import {
 import { OwDocumentCard } from './OwDocumentCard.jsx';
 import MaintenanceScreen from './MaintenanceScreen.jsx';
 import { useDailySummarySender } from './dailySummarySender.js';
-import { useOrderNoticeSender } from './orderNoticeSender.js';
+import { signInPeerHos, useOrderNoticeSender } from './orderNoticeSender.js';
 import { useWarehouseBillNotices } from './warehouseBillNotices.js';
 import './nmwBillFlow.css';
 import { useWhatsAppReporter } from './waReporter.js';
@@ -1545,9 +1545,9 @@ function SettingsScreen({ settings, onSave, requireAdminGate = false, session = 
           />
         </label>
         {isSuperAdmin(effectiveSession) && (
-          <label title="Order images and morning-order alerts of these HOs (codes, comma separated, e.g. HO32) also go out from this app's WhatsApp. Each HO's messages are read and marked sent on that HO itself.">
+          <label title="Order images and morning-order alerts of these HOs also go out from this app's WhatsApp (HO URLs, comma separated; you are signed in to each with the same username and password). Each HO's messages are read and marked sent on that HO itself. Sign out and in again after changing this.">
             Also send WhatsApp for HOs
-            <input value={draft.whatsappPeerHos || ''} onChange={(event) => setDraft({ ...draft, whatsappPeerHos: event.target.value })} placeholder="e.g. HO32" />
+            <input value={draft.whatsappPeerHos || ''} onChange={(event) => setDraft({ ...draft, whatsappPeerHos: event.target.value })} placeholder="e.g. http://192.168.10.32:8000" />
           </label>
         )}
       </div>
@@ -1928,6 +1928,7 @@ function LoginScreen({ onLogin, onOpenSettings }) {
     try {
       const response = await api.login(form);
       const user = response.user || response.data?.user || response;
+      signInPeerHos(form);
       onLogin({ ...response, user });
     } catch (error) {
       setStatus({ state: 'error', message: error.message });

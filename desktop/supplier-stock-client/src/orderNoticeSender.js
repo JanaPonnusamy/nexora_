@@ -7,21 +7,33 @@
 // 5-minute lease.
 //
 // Owner request 2026-12-09: the same WhatsApp also sends for other HOs named
-// in Settings (e.g. HO32 = .32 SMS): each call is forwarded to that HO by the
-// platform HO (X-Nexora-HO), so its images and morning alerts are read and
-// marked sent on that HO itself, never copied into this HO's tenants. Morning
-// alerts (morning_alert.py) are plain text to the schedule's alert chat.
+// in Settings (e.g. http://192.168.10.32:8000 = .32 SMS). The app signs in to
+// each one with the user's own credentials at sign-in, so that HO's images and
+// morning alerts are read and marked sent on that HO itself, never copied into
+// this HO's tenants. Morning alerts (morning_alert.py) are plain text to the
+// schedule's alert chat.
 import { useEffect, useRef } from 'react';
-import { api } from './api/client.js';
-import { loadSettings } from './state/session.js';
+import { api, isPeerUrl } from './api/client.js';
+import { loadSettings, savePeerSession } from './state/session.js';
 import { blobToBase64 } from './dailySummarySender.js';
 
 const CHECK_MS = 30 * 1000;
 
-/** '' (this HO) plus every HO code in Settings > "Also send WhatsApp for HOs". */
+/** '' (this HO) plus every HO URL / code in Settings > "Also send WhatsApp for HOs". */
 export function senderHos(settings = loadSettings()) {
   const extra = String(settings.whatsappPeerHos || '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
   return ['', ...new Set(extra)];
+}
+
+/** At sign-in: the same credentials on every peer HO given by URL. Never blocks
+ *  or fails the sign-in; a peer that refuses just gets no messages sent. */
+export async function signInPeerHos(credentials) {
+  for (const peer of senderHos().filter(isPeerUrl)) {
+    try {
+      const res = await api.login(credentials, peer);
+      savePeerSession(peer, { ...res, user: res.user || res.data?.user || res });
+    } catch { /* that HO stays unsigned until the next sign-in */ }
+  }
 }
 
 async function sendOrderImage(wa, session, ho) {
