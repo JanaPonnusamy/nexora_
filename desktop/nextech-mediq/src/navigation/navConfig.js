@@ -458,6 +458,14 @@ export const NAV_GROUPS = [
         description: 'Generates a real store ordering passcode. This is a real generate call, not a dry run.',
       },
       {
+        id: 'nmw-hsn',
+        label: 'NMW HSN Check',
+        path: '/tools/nmw-hsn',
+        status: MODULE_STATUS.READY,
+        icon: 'scan',
+        description: 'Connects to the NMW database, lists bill lines whose HSN the e-invoice portal rejects (error 2311), and fixes the HSN when you press Update. Super admin only.',
+      },
+      {
         id: 'my-whatsapp',
         label: 'My WhatsApp',
         path: '/tools/my-whatsapp',

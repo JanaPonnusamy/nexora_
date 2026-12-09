@@ -1,0 +1,11 @@
+/* NMW HSN Check. Shares the platform-hub bar/dialog/table styles. */
+.nhsn-field { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ntm-text-muted); }
+.nhsn-field input { font: inherit; background: var(--ntm-elevated); color: var(--ntm-text-primary); border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); padding: 4px 8px; }
+.nhsn-picker { width: min(760px, 94vw); max-height: 86vh; display: flex; flex-direction: column; gap: 10px; }
+.nhsn-pick-list { max-height: 50vh; overflow: auto; }
+.nhsn-click { cursor: pointer; }
+.nhsn-click:hover td { background: var(--ntm-elevated); }
+.nhsn-pick { padding: 2px 10px; min-height: 0; font-size: 12.5px; }
+.nhsn-result { padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--ntm-teal); border-radius: var(--ntm-radius-md); background: var(--ntm-panel); }
+.nhsn-search { font: inherit; font-size: 13px; background: var(--ntm-elevated); color: var(--ntm-text-primary); border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); padding: 6px 10px; }
+.nhsn-chips { display: flex; gap: 4px; flex-wrap: wrap; }

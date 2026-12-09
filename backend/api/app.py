@@ -147,6 +147,9 @@ except ImportError:
 from modules.pass_gen.router import (
     router as pass_gen_router
 )
+from modules.nmw_hsn.router import (
+    router as nmw_hsn_router
+)
 from modules.legacy_order.router import (
     router as legacy_order_router
 )
@@ -489,6 +492,7 @@ app.include_router(product_mapping_router)
 if document_extraction_router is not None:
     app.include_router(document_extraction_router)
 app.include_router(pass_gen_router)
+app.include_router(nmw_hsn_router)
 app.include_router(legacy_order_router)
 app.include_router(db_monitor_router)
 app.include_router(nmv_integration_router)

@@ -24,6 +24,7 @@ import { HoFederationPage } from '../modules/ho-federation/HoFederationPage.jsx'
 import { PlatformHubPage } from '../modules/platform-hub/PlatformHubPage.jsx';
 import { PlatformUsersPage } from '../modules/platform-hub/PlatformUsersPage.jsx';
 import { WhatsAppProfilesPage } from '../modules/platform-hub/WhatsAppProfilesPage.jsx';
+import { NmwHsnPage } from '../modules/nmw-hsn/NmwHsnPage.jsx';
 import { AiIntelligencePage } from '../modules/ai-intelligence/AiIntelligencePage.jsx';
 import { SupplierStockPage } from '../modules/supplier-stock/SupplierStockPage.jsx';
 import { SupplierStockList } from '../modules/supplier-stock/SupplierStockList.jsx';
@@ -150,6 +151,7 @@ export function App() {
                 <Route path="document-extraction/review/:importId" element={web('document-extraction')} />
                 <Route path="document-extraction/history" element={web('document-history')} />
                 <Route path="tools/pass-gen" element={web('pass-gen')} />
+                <Route path="tools/nmw-hsn" element={<NmwHsnPage />} />
                 <Route path="tools/whatsapp" element={web('whatsapp')} />
                 <Route path="tools/my-whatsapp" element={<MyWhatsAppPage />} />
               </Route>
