@@ -22,3 +22,201 @@
 .nmw-check-note { flex: 1 1 220px; min-width: 160px; }
 .nmw-muted { color: var(--nx-text-muted); font-size: 11px; }
 .nmw-row-mistake td { background: var(--nx-danger-sunk); }
+.nmw-check-bar--plain { background: var(--nx-surface); }
+
+/* ---- MediQ layout: filter card on top, one full-width bill table, the
+   bill's items open under its row (same screen as MediQ's Warehouse Bill
+   Export). ---------------------------------------------------------------- */
+.screen-panel.nmw-mq { max-width: none; gap: 10px; }
+.nmw-mq-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--nx-rule);
+  border-radius: var(--nx-radius);
+  background: var(--nx-surface);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 5%);
+}
+.nmw-mq-filters,
+.nmw-mq-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.nmw-mq-actions { align-items: center; }
+.nmw-mq-field { display: grid; gap: 4px; min-width: 130px; }
+.nmw-mq-field--wide { min-width: 210px; }
+.nmw-mq-field > span {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--nx-text-soft);
+}
+.nmw-mq input[type="date"],
+.nmw-mq select,
+.nmw-mq .nmw-mq-input {
+  width: auto;
+  min-height: 34px;
+  height: 34px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+.nmw-mq .nmw-mq-field select,
+.nmw-mq .nmw-mq-field input { width: 100%; }
+.nmw-mq .nmw-check-note { min-height: 32px; height: 32px; padding: 4px 8px; width: auto; font-size: 13px; }
+
+.nmw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--nx-radius-sm);
+  background: var(--nx-surface);
+  color: var(--nx-text-soft);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.nmw-btn:disabled { opacity: 0.55; cursor: default; }
+.nmw-btn--sm { min-height: 28px; padding: 3px 10px; font-size: 12px; }
+.nmw-btn--icon { padding: 3px 7px; }
+.nmw-btn--primary { background: var(--nx-accent); border-color: var(--nx-accent); color: #fff; }
+.nmw-btn--success { background: var(--nx-success); border-color: var(--nx-success); color: #fff; }
+.nmw-btn--danger { background: var(--nx-danger); border-color: var(--nx-danger); color: #fff; }
+.nmw-btn--warning { background: var(--nx-warning); border-color: var(--nx-warning); color: #1f2937; }
+.nmw-btn--outline { border-color: var(--nx-rule-strong); }
+.nmw-btn--success-outline { border-color: var(--nx-success); color: var(--nx-success-ink); }
+.nmw-btn--danger-outline { border-color: var(--nx-danger); color: var(--nx-danger-ink); }
+.nmw-btn--warning-outline { border-color: var(--nx-warning); color: var(--nx-warning-ink); }
+.nmw-btn:not(:disabled):hover { filter: brightness(0.95); background-image: linear-gradient(rgb(0 0 0 / 4%), rgb(0 0 0 / 4%)); }
+.nmw-icon { flex: none; }
+
+/* "Approve all before [date] Approve" as one joined control. */
+.nmw-mq-group { display: inline-flex; align-items: stretch; }
+.nmw-mq-group > span {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  border: 1px solid var(--nx-rule-strong);
+  border-right: 0;
+  border-radius: var(--nx-radius-sm) 0 0 var(--nx-radius-sm);
+  background: var(--nx-surface-sunk);
+  font-size: 13px;
+}
+.nmw-mq-group > input[type="date"] { border-radius: 0; }
+.nmw-mq-group > .nmw-btn { border-radius: 0 var(--nx-radius-sm) var(--nx-radius-sm) 0; }
+
+.nmw-mq-empty {
+  padding: 40px 12px;
+  border: 1px dashed var(--nx-rule-strong);
+  border-radius: var(--nx-radius);
+  text-align: center;
+  color: var(--nx-text-muted);
+}
+
+.nmw-mq-tablewrap {
+  max-height: calc(100vh - 250px);
+  min-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--nx-rule);
+  border-radius: var(--nx-radius);
+  background: var(--nx-surface);
+  isolation: isolate;
+}
+.nmw-mq-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.nmw-mq-table > thead > tr > th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 10px 10px;
+  background: var(--nx-surface-sunk);
+  box-shadow: 0 1px 0 var(--nx-rule);
+  transform: translateZ(0);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--nx-text-soft);
+  text-align: left;
+  white-space: nowrap;
+}
+.nmw-mq-table > tbody > .nmw-mq-row > td {
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--nx-rule);
+  font-size: 13px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.nmw-mq-table > tbody > .nmw-mq-row:nth-of-type(even) > td { background: var(--nx-surface-sunk); }
+.nmw-mq-table > tbody > .nmw-mq-row:hover > td { background: var(--nx-surface-hover); }
+.nmw-mq-table > tbody > .nmw-mq-row--open > td { background: var(--nx-accent-sunk); }
+.nmw-mq-table > tbody > .nmw-mq-row--open > td:first-child { box-shadow: inset 3px 0 0 var(--nx-accent); }
+.nmw-mq-table .num { text-align: right; }
+.nmw-mq-pick { width: 34px; }
+.nmw-mq-table input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 0;
+  margin: 0 6px 0 0;
+  padding: 0;
+  vertical-align: middle;
+  accent-color: var(--nx-accent);
+  cursor: pointer;
+}
+.nmw-mq-mark { color: var(--nx-danger); }
+.nmw-mq-rowactions { display: flex; gap: 6px; align-items: center; }
+
+/* Status chips in the bill rows are solid pills, as in MediQ. */
+.nmw-mq-type,
+.nmw-mq-row > td > .nmw-flow:not(.nmw-flow--muted),
+.nmw-mq-row > td > .nmw-pe {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #fff;
+  white-space: nowrap;
+}
+.nmw-mq-type { background: var(--nx-text-soft); color: var(--nx-surface); }
+.nmw-mq-type--transfer { background: var(--nx-info); color: #fff; }
+.nmw-mq-row > td > .nmw-flow--ok,
+.nmw-mq-row > td > .nmw-pe--ok { background: var(--nx-success); }
+.nmw-mq-row > td > .nmw-flow--bad,
+.nmw-mq-row > td > .nmw-pe--missing { background: var(--nx-danger); }
+.nmw-mq-row > td > .nmw-flow--wait,
+.nmw-mq-row > td > .nmw-pe--pending { background: var(--nx-warning); color: #1f2937; }
+.nmw-mq-row > td > .nmw-pe--error { background: var(--nx-rule-strong); color: var(--nx-text-soft); }
+.nmw-mq-row > td > .nmw-pe-grn { font-size: 12px; }
+
+/* The bill's detail, opened under its row. */
+.nmw-mq-detail-row > td { padding: 0; border-bottom: 1px solid var(--nx-rule-strong); }
+.nmw-mq-detail { padding: 10px 14px 14px; background: var(--nx-surface); }
+.nmw-mq-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 8px;
+}
+.nmw-mq-detail-facts { display: flex; flex-wrap: wrap; gap: 32px; font-size: 13px; line-height: 1.6; }
+.nmw-mq-detail-cap {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--nx-text-muted);
+}
+.nmw-mq-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.nmw-mq-detail .nmw-pe-missing ul { margin: 0; padding-left: 18px; }
+.nmw-mq-items { width: 100%; }
+.nmw-mq-items .num { text-align: right; }
+.nmw-mq-items .nmw-mq-total td { font-weight: 700; border-top: 1px solid var(--nx-rule-strong); }
+.nmw-mq-pad { padding: 8px 0; }
+
+.nmw-mq-codes-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+.nmw-mq-codes .nmw-mq-input { width: 100%; }

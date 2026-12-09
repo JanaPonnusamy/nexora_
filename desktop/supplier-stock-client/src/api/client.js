@@ -880,6 +880,24 @@ export const api = {
   nmwNoticeWatchReply(tenantId, noticeId, payload, session) {
     return request(`/api/nmw-sales-report/notices/${noticeId}/watch-reply${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session, body: JSON.stringify(payload) });
   },
+  // Super admin: bulk-approve every routable bill dated before cutoff (YYYY-MM-DD).
+  nmwApproveBefore(tenantId, cutoff, session) {
+    return request(`/api/nmw-sales-report/bills/approve-before${toQuery({ tenant_id: tenantId, cutoff })}`, { method: 'POST', session });
+  },
+  // Store customer codes (NMW <-> store routing), super admin. An empty code
+  // is dropped from the query, which the server reads as "clear".
+  nmwListStoreCustCodes(tenantId, session) {
+    return request(`/api/nmw-sales-report/store-cust-codes${toQuery({ tenant_id: tenantId })}`, { session });
+  },
+  nmwSetStoreCustCode(tenantId, storeId, custCode, codeType, session) {
+    return request(`/api/nmw-sales-report/store-cust-codes/${encodeURIComponent(storeId)}${toQuery({ tenant_id: tenantId, cust_code: custCode, code_type: codeType })}`, { method: 'PUT', session });
+  },
+  nmwImportLegacyCustCodes(tenantId, session) {
+    return request(`/api/nmw-sales-report/store-cust-codes/import-legacy${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session });
+  },
+  nmwAutoMatchCustCodes(tenantId, session) {
+    return request(`/api/nmw-sales-report/store-cust-codes/auto-match${toQuery({ tenant_id: tenantId, apply: true })}`, { method: 'POST', session });
+  },
   nmwNoticeResend(noticeId, session) {
     return request(`/api/nmw-sales-report/notices/${noticeId}/resend`, { method: 'POST', session });
   },

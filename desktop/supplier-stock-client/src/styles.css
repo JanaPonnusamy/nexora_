@@ -5267,26 +5267,6 @@ th {
   opacity: 0.5;
 }
 
-.nmw-split {
-  display: grid;
-  /* The bill list carries 8 columns (dispatch, store reply, purchase entry), so it
-     gets the wider share; the item detail is the narrower pane. */
-  grid-template-columns: minmax(0, 1.75fr) minmax(340px, 1fr);
-  gap: 12px;
-  align-items: start;
-}
-
-.nmw-bill-list-pane,
-.nmw-bill-detail-pane {
-  max-height: calc(100vh - 300px);
-  min-height: 320px;
-  overflow: auto;
-  position: relative;
-  /* Own stacking context so the sticky header's z-index is never contested by
-     a row's background/hover paint underneath (see the thead th fix below). */
-  isolation: isolate;
-}
-
 /* Chromium renders a sticky <th> over collapsed borders incorrectly (the
    scrolling row beneath bleeds through / duplicates around the sticky header)
    when the table uses border-collapse:collapse, which the app's base `table`
@@ -5319,22 +5299,6 @@ th {
   background: var(--nx-surface);
   box-shadow: 0 1px 0 var(--nx-rule);
   transform: translateZ(0);
-}
-
-.nmw-bill-list-pane tbody tr {
-  cursor: pointer;
-}
-
-.nmw-bill-list-pane tbody tr:hover {
-  background: var(--nx-surface-hover);
-}
-
-.nmw-row-active {
-  background: var(--nx-accent-sunk);
-}
-
-.nmw-row-active:hover {
-  background: var(--nx-accent-sunk);
 }
 
 /* Cancelled bills stay visible (view-only) but are called out in red and
@@ -5414,12 +5378,6 @@ th {
 .nmw-pe-missing-qty {
   color: var(--nx-text-muted);
   font-weight: 400;
-}
-
-@media (max-width: 1200px) {
-  .nmw-split {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* ============================ Label Exporter ============================
@@ -12490,16 +12448,6 @@ button.pw-site-chip:disabled { cursor: default; }
   accent-color: var(--nx-accent);
   cursor: pointer;
 }
-
-/* Warehouse Bill Export list: keep every column on screen. Status chips stay on
-   one line, the checkbox columns stay narrow. */
-.nmw-bill-list-pane .nmw-compact-table { width: 100%; }
-.nmw-bill-list-pane .nmw-compact-table th,
-.nmw-bill-list-pane .nmw-compact-table td { padding: 4px 6px; font-size: 12px; white-space: nowrap; }
-.nmw-bill-list-pane .nmw-compact-table th:first-child,
-.nmw-bill-list-pane .nmw-compact-table td:first-child { width: 28px; }
-.nmw-bill-list-pane .nmw-flow { font-size: 11.5px; }
-.nmw-bill-list-pane input[type="checkbox"] { width: 14px; min-height: 0; margin: 0 4px 0 0; vertical-align: middle; }
 
 /* ---- Screen fit: compact layout for low-resolution PCs ------------------
    <html data-density="compact"> is set by viewFit.js (Procurement ⚙ > Screen:

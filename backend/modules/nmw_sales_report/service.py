@@ -149,7 +149,13 @@ def list_bills(user, tenant_id, store_id, status, date_from, date_to, purchase_s
             bill["purchase_entry_no"] = None
         else:
             info = status_map.get((bill.get("bill_no"), bill.get("bill_date")))
-            bill["purchase_status"] = info["purchase_status"] if info else "not_found"
+            # No entry = the bill's lines aren't in the mirror (a bill modified
+            # at NMW is mid-sync: old lines moved out, new ones not landed). That
+            # is "not checked yet", so it gets the same grace as a bill with no
+            # receipt: Pending for PURCHASE_GRACE_DAYS, only then Not Found.
+            bill["purchase_status"] = info["purchase_status"] if info else repository._classify_purchase_status(
+                1, 0, False, bill.get("bill_date")
+            )
             # Only surface the GRN in the list for a genuinely completed entry, so
             # a partial (Pending) bill's GRNs don't read as "done" at a glance.
             bill["purchase_entry_no"] = (
