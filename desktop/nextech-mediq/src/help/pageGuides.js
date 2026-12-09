@@ -257,6 +257,11 @@ export const PAGE_GUIDES = {
     ['Choose the stores and the day range.', 'Generate all rows.', 'Copy all.'],
     ['Bulk generation', 'Copy to clipboard'],
   ),
+  '/tools/nmw-hsn': G(
+    'Finds NMW bill lines whose HSN the e-invoice portal rejects (error 2311: 6 digits HSN mandatory) and fixes them.',
+    ['Pick the month and series D, then press Check.', 'Check the suggested new HSN for each product, or pick another.', 'Tick the rows and press Update HSN.', 'Re-upload the failed bills in Shopaid (E-Invoice Upload, Alt+D).'],
+    ['Direct NMW database check', 'Suggested HSN from the product master or past bills', 'Backup before every update', 'Bills with an IRN are never changed'],
+  ),
   '/tools/whatsapp': G(
     'Connects WhatsApp so orders and reports can be sent from the app.',
     ['Scan the QR code with the phone.', 'Send a test message.'],
