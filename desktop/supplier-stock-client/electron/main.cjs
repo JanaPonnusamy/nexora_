@@ -6,7 +6,7 @@
 const path = require('node:path');
 const http = require('node:http');
 const fs = require('node:fs');
-const { app, BrowserWindow, shell, ipcMain, nativeTheme, Menu, dialog, screen } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, nativeTheme, Menu, dialog, screen, safeStorage } = require('electron');
 const storeWhatsApp = require('./whatsapp.cjs');
 const displayModes = require('./displayModes.cjs');
 const webPanel = require('./webPanel.cjs');
@@ -89,6 +89,39 @@ ipcMain.handle('session:write', (_event, name, data) => {
   } catch {
     return false;
   }
+});
+
+// --------------------------------------------------------------------------
+// Peer HO sign-in (orderNoticeSender.js): the user's credentials, sealed with
+// Windows DPAPI (safeStorage) for this Windows user only, so the app can sign
+// in to a peer HO (e.g. .32) again when its 12-hour token runs out overnight.
+// Saved at sign-in, removed at sign-out.
+// --------------------------------------------------------------------------
+const peerCredentialsPath = () => path.join(app.getPath('userData'), 'peer-credentials.bin');
+
+ipcMain.handle('peer:saveCredentials', (_event, credentials) => {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    const { username, password } = credentials || {};
+    if (!username || !password) return false;
+    fs.writeFileSync(peerCredentialsPath(), safeStorage.encryptString(JSON.stringify({ username, password })));
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('peer:loadCredentials', () => {
+  try {
+    return JSON.parse(safeStorage.decryptString(fs.readFileSync(peerCredentialsPath())));
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('peer:clearCredentials', () => {
+  try { fs.rmSync(peerCredentialsPath(), { force: true }); } catch { /* already gone */ }
+  return true;
 });
 
 // --------------------------------------------------------------------------

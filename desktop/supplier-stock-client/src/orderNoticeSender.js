@@ -12,12 +12,19 @@
 // morning alerts are read and marked sent on that HO itself, never copied into
 // this HO's tenants. Morning alerts (morning_alert.py) are plain text to the
 // schedule's alert chat.
+//
+// HO tokens last 12 hours, and the SMS morning orders (07:45-09:00) come long
+// after an evening sign-in, so the credentials are kept DPAPI-sealed by the
+// main process and a peer is signed in to again when its session is old or
+// was refused (2026-12-10: that morning's images waited unsent).
 import { useEffect, useRef } from 'react';
 import { api, isPeerUrl } from './api/client.js';
-import { loadSettings, savePeerSession } from './state/session.js';
+import { loadPeerSessions, loadSettings, savePeerSession } from './state/session.js';
 import { blobToBase64 } from './dailySummarySender.js';
 
 const CHECK_MS = 30 * 1000;
+// Sign in to a peer again after this (tokens last 12 h).
+const PEER_SESSION_MAX_MS = 10 * 60 * 60 * 1000;
 
 /** '' (this HO) plus every HO URL / code in Settings > "Also send WhatsApp for HOs". */
 export function senderHos(settings = loadSettings()) {
@@ -28,17 +35,44 @@ export function senderHos(settings = loadSettings()) {
 /** At sign-in: the same credentials on every peer HO given by URL. Never blocks
  *  or fails the sign-in; a peer that refuses just gets no messages sent. */
 export async function signInPeerHos(credentials) {
-  for (const peer of senderHos().filter(isPeerUrl)) {
+  const peers = senderHos().filter(isPeerUrl);
+  if (!peers.length) return;
+  window.nexoraDesktop?.peerCredentials?.save?.(credentials).catch(() => {});
+  for (const peer of peers) {
     try {
       const res = await api.login(credentials, peer);
       savePeerSession(peer, { ...res, user: res.user || res.data?.user || res });
-    } catch { /* that HO stays unsigned until the next sign-in */ }
+    } catch { /* retried from the saved credentials by ensurePeerSession */ }
+  }
+}
+
+/** A usable session on a URL peer: signs in again from the saved credentials
+ *  when there is none, it is old, or the peer refused it last time. */
+export function peerSessionFresh(peerSession, now = Date.now()) {
+  return Boolean(peerSession?.savedAt) && now - peerSession.savedAt < PEER_SESSION_MAX_MS;
+}
+
+async function ensurePeerSession(peer) {
+  if (peerSessionFresh(loadPeerSessions()[peer])) return true;
+  const credentials = await window.nexoraDesktop?.peerCredentials?.load?.().catch(() => null);
+  if (!credentials) return false;
+  try {
+    const res = await api.login(credentials, peer);
+    savePeerSession(peer, { ...res, user: res.user || res.data?.user || res });
+    return true;
+  } catch {
+    return false;
   }
 }
 
 async function sendOrderImage(wa, session, ho) {
   let item;
-  try { item = (await api.legacyOrderNoticePendingAny(session, ho))?.pending; } catch { return false; }
+  try {
+    item = (await api.legacyOrderNoticePendingAny(session, ho))?.pending;
+  } catch {
+    if (isPeerUrl(ho)) savePeerSession(ho, null); // refused / expired: sign in again next check
+    return false;
+  }
   if (!item || !(item.targets || []).length) return false;
   const code = item.store_name;
   let claimed;
@@ -96,6 +130,7 @@ export function useOrderNoticeSender({ session, enabled }) {
         if (wsState?.state !== 'ready') return; // not linked / still loading: next check
         // One message per check: an HO with nothing waiting lets the next one go.
         for (const ho of senderHos()) {
+          if (isPeerUrl(ho) && !(await ensurePeerSession(ho))) continue;
           if (await sendOrderImage(wa, session, ho)) return;
           if (await sendMorningAlert(wa, session, ho)) return;
         }

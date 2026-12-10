@@ -80,20 +80,25 @@ export function saveSession(payload) {
 export function clearSession() {
   localStorage.removeItem(SESSION_KEY);
   localStorage.removeItem(PEER_SESSIONS_KEY);
+  window.nexoraDesktop?.peerCredentials?.clear?.().catch(() => {});
 }
 
-// Sessions on the peer HOs in Settings (keyed by URL), signed in alongside
-// this HO and dropped with it at the end of the day.
+// Sessions on the peer HOs in Settings (keyed by URL). Not tied to the day:
+// the sender keeps sending overnight while this app stays signed in, and signs
+// in to a peer again when its session is old (orderNoticeSender.js). Dropped
+// at sign-out.
 export function loadPeerSessions() {
   try {
     const all = JSON.parse(localStorage.getItem(PEER_SESSIONS_KEY) || 'null');
-    return all && all.loginDate === todayKey() ? all.sessions || {} : {};
+    return (all && all.sessions) || {};
   } catch {
     return {};
   }
 }
 
 export function savePeerSession(baseUrl, session) {
-  const sessions = { ...loadPeerSessions(), [baseUrl]: session };
-  localStorage.setItem(PEER_SESSIONS_KEY, JSON.stringify({ loginDate: todayKey(), sessions }));
+  const sessions = { ...loadPeerSessions() };
+  if (session) sessions[baseUrl] = { ...session, savedAt: Date.now() };
+  else delete sessions[baseUrl];
+  localStorage.setItem(PEER_SESSIONS_KEY, JSON.stringify({ sessions }));
 }

@@ -14,3 +14,12 @@ test('a URL is signed in to directly, a code goes through the platform HO', () =
   assert.equal(isPeerUrl('HO32'), false);
   assert.equal(isPeerUrl(''), false);
 });
+
+test('a peer session is signed in again once it is 10 hours old', async () => {
+  const { peerSessionFresh } = await import('./orderNoticeSender.js');
+  const now = Date.now();
+  assert.equal(peerSessionFresh({ savedAt: now - 60 * 1000 }, now), true);
+  assert.equal(peerSessionFresh({ savedAt: now - 11 * 60 * 60 * 1000 }, now), false);
+  assert.equal(peerSessionFresh({}, now), false);
+  assert.equal(peerSessionFresh(undefined, now), false);
+});

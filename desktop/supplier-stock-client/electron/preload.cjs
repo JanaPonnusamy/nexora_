@@ -56,6 +56,12 @@ contextBridge.exposeInMainWorld('nexoraDesktop', {
   setTheme: (preference, resolvedTheme, background) => ipcRenderer.invoke('theme:setPreference', { preference, resolvedTheme, background }),
   requestAttention: () => ipcRenderer.invoke('window:attention'),
   refocus: () => ipcRenderer.invoke('window:refocus'),
+  // Peer HO sign-in credentials, DPAPI-sealed in the main process.
+  peerCredentials: {
+    save: (credentials) => ipcRenderer.invoke('peer:saveCredentials', credentials),
+    load: () => ipcRenderer.invoke('peer:loadCredentials'),
+    clear: () => ipcRenderer.invoke('peer:clearCredentials')
+  },
   // UI session persistence (one JSON file per name, in userData). UI state only.
   readSession: (name) => ipcRenderer.invoke('session:read', name),
   writeSession: (name, data) => ipcRenderer.invoke('session:write', name, data),
