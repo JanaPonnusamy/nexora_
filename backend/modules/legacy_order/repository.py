@@ -1339,35 +1339,33 @@ _LAST_OFFER_PATTERN_APPLY = (
 
 
 def _last_offer_sql(last_offer):
-    """(extra select columns, OUTER APPLY) for a grid read. Always empty now:
-    the last offer comes from the store's in-memory offer snapshot
-    (_merge_offers), not a per-row PurchaseTrans APPLY."""
-    return "", ""
+    """(extra select columns, OUTER APPLY) adding the last offer to a grid
+    read. Read off the line itself (see _ensure_offers_filled); no APPLY."""
+    if not last_offer:
+        return "", ""
+    return ", om.LastOfferBaseQty, om.LastOfferFreeQty", ""
 
 
-# Store offer snapshot (owner 2026-12-10: "when the order completes, cache it
-# so the PM's screen loads at once"). Every grid read used to pay for
-# PurchaseTrans twice -- backfill_is_offer's EXISTS and the per-row last-offer
-# APPLY. On the .73 SQL Express buffer pool (page life ~40 s) those pages are
-# cold again minutes after the order-complete warm-up, so Qty Check took
-# 11-50 s. Now one set-based read per store builds {product: (base, free)}
-# for every product of its open order; it is built when the order completes
-# (service._prewarm_qty_check), kept in memory and refreshed in the
-# background when older than _OFFER_STALE. Grid reads only touch
-# OrderManagement. A product the snapshot has not seen (a new order) rebuilds
-# it once, inline.
+# Last offer per order line, kept ON the line (owner 2026-12-10: "add a
+# column in OrderManagement for the offer and scheme details, filled when the
+# order is generated, so reading never goes to PurchaseTrans"). Every grid
+# read used to pay for PurchaseTrans (backfill_is_offer's EXISTS + a per-row
+# last-offer APPLY); on the .73 SQL Express buffer pool (page life ~40 s)
+# those pages were cold whenever a PM opened the order, 7-50 s. Order Process
+# now fills LastOfferBaseQty/LastOfferFreeQty (+ IsOffer) in the same
+# transaction that writes the order; the grids read OrderManagement only. A
+# line not filled yet (an order generated before this, a line added later)
+# has LastOfferFreeQty NULL and is filled once by the next read.
 _log = logging.getLogger(__name__)
-_OFFER_STALE = 600
-_offer_cache = {}
+_OFFER_SCHEMA_READY = set()
+_offer_fill_locks = {}
 _offer_lock = threading.Lock()
-_offer_building = set()
-_offer_build_locks = {}
 
-_OFFER_SNAPSHOT_SQL = """
+_FILL_OFFERS_SQL = """
 SET NOCOUNT ON;
 SELECT DISTINCT CAST(ProductCode AS int) AS pc INTO #op FROM OrderManagement
-WHERE StoreName = ? AND ProductCode IS NOT NULL;
-SELECT x.pc, x.base_qty, x.free_qty FROM (
+WHERE StoreName = ? AND ProductCode IS NOT NULL AND LastOfferFreeQty IS NULL;
+SELECT x.pc, x.base_qty, x.free_qty INTO #lo FROM (
   SELECT g.pc, g.base_qty, g.free_qty, ROW_NUMBER() OVER (PARTITION BY g.pc ORDER BY g.grn_date DESC) AS rn
   FROM (
     SELECT pt.ProductCode AS pc, pt.Grnnumber, SUM(pt.StockReceived) AS base_qty,
@@ -1378,104 +1376,61 @@ SELECT x.pc, x.base_qty, x.free_qty FROM (
     HAVING SUM(pt.FreeQty) > 0
   ) g
 ) x WHERE x.rn = 1;
-SELECT pc FROM #op;
+UPDATE om SET om.LastOfferBaseQty = lo.base_qty, om.LastOfferFreeQty = ISNULL(lo.free_qty, 0),
+       om.IsOffer = CASE WHEN lo.pc IS NOT NULL THEN 1 ELSE om.IsOffer END
+FROM OrderManagement om
+JOIN #op ON #op.pc = CAST(om.ProductCode AS int)
+LEFT JOIN #lo lo ON lo.pc = #op.pc
+WHERE om.StoreName = ? AND om.LastOfferFreeQty IS NULL;
+DROP TABLE #lo;
 DROP TABLE #op;
 """
 
 
-def _offer_key(store_name):
-    return (database.active_database_name(), str(store_name).strip().upper())
+def _ensure_offer_schema():
+    """Apply sql/0019 once per database on its own connection (never inside
+    the caller's transaction)."""
+    db = database.active_database_name()
+    if db in _OFFER_SCHEMA_READY:
+        return
+    path = os.path.join(os.path.dirname(__file__), "sql", "0019_ordermanagement_last_offer_columns.sql")
+    with open(path, encoding="utf-8") as fh:
+        script = fh.read()
+    with database.get_central_connection() as conn:
+        ddl = conn.cursor()
+        for batch in [b.strip() for b in re.split(r"^\s*GO\s*$", script, flags=re.MULTILINE) if b.strip()]:
+            ddl.execute(batch)
+        conn.commit()
+    _OFFER_SCHEMA_READY.add(db)
 
 
-def build_offer_snapshot(store_name):
-    """Read the store's offer snapshot now (and set IsOffer for new offers)."""
-    key = _offer_key(store_name)
-    started = time.time()
-    with database.get_central_connection(timeout=120) as conn:
-        cur = conn.cursor()
-        cur.execute(_OFFER_SNAPSHOT_SQL, store_name, store_name)
-        offers = {int(r[0]): (r[1], r[2]) for r in cur.fetchall()}
-        cur.nextset()
-        codes = {int(r[0]) for r in cur.fetchall()}
-        if offers:
-            # IsOffer for the export and older clients; the grids read the snapshot.
-            for i in range(0, len(offers), 900):
-                chunk = list(offers)[i:i + 900]
-                cur.execute(
-                    "UPDATE OrderManagement SET IsOffer = 1 WHERE StoreName = ? AND IsOffer = 0 "
-                    f"AND CAST(ProductCode AS int) IN ({','.join('?' * len(chunk))})",
-                    store_name, *chunk,
-                )
-            conn.commit()
-    snap = {"at": time.time(), "codes": codes, "offers": offers}
-    with _offer_lock:
-        _offer_cache[key] = snap
-    _log.info("offer snapshot %s: %d products, %d offers, %.1fs", key, len(codes), len(offers), time.time() - started)
-    return snap
+def fill_offer_columns(cur, store_name):
+    """Fill the last offer on every unfilled line of the store (one set-based
+    PurchaseTrans read). Runs in the caller's transaction; no commit."""
+    cur.execute(_FILL_OFFERS_SQL, store_name, store_name, store_name)
 
 
-def _refresh_offers_later(store_name, key):
-    with _offer_lock:
-        if key in _offer_building:
+def _ensure_offers_filled(store_name):
+    """Before a grid read: fill lines that have no last offer yet. A cheap
+    OrderManagement-only check when everything is filled."""
+    _ensure_offer_schema()
+    probe = ("SELECT TOP 1 1 FROM OrderManagement WHERE StoreName = ? "
+             "AND ProductCode IS NOT NULL AND LastOfferFreeQty IS NULL")
+    with database.get_central_connection() as conn:
+        if not conn.cursor().execute(probe, store_name).fetchone():
             return
-        _offer_building.add(key)
-    tenant = database.active_tenant()
-
-    def run():
-        token = database.set_active_tenant(tenant)
-        try:
-            build_offer_snapshot(store_name)
-        except Exception:
-            _log.exception("offer snapshot refresh failed for %s", store_name)
-        finally:
-            database.reset_active_tenant(token)
-            with _offer_lock:
-                _offer_building.discard(key)
-
-    threading.Thread(target=run, name=f"offer-snapshot-{store_name}", daemon=True).start()
-
-
-def _store_offers(store_name, codes):
-    key = _offer_key(store_name)
+    key = (database.active_database_name(), str(store_name).strip().upper())
     with _offer_lock:
-        snap = _offer_cache.get(key)
-    if snap is None or not codes <= snap["codes"]:
-        with _offer_lock:
-            build_lock = _offer_build_locks.setdefault(key, threading.Lock())
-        with build_lock:  # one build per store; parallel grid reads wait for it
-            with _offer_lock:
-                snap = _offer_cache.get(key)
-            if snap is None or not codes <= snap["codes"]:
-                snap = build_offer_snapshot(store_name)
-    elif time.time() - snap["at"] > _OFFER_STALE:
-        _refresh_offers_later(store_name, key)
-    return snap["offers"]
-
-
-def _row_code(row):
-    v = row.get("ProductCode", row.get("productcode"))
-    try:
-        return int(float(v))
-    except (TypeError, ValueError):
-        return None
-
-
-def _merge_offers(store_name, rows, last_offer=True):
-    """Lay the store's offer snapshot over grid rows: IsOffer (ever had a
-    free-qty GRN) and, when asked, the last offer's base/free qty."""
-    if not rows:
-        return rows
-    codes = {c for c in (_row_code(r) for r in rows) if c is not None}
-    offers = _store_offers(store_name, codes)
-    for r in rows:
-        o = offers.get(_row_code(r))
-        if o is not None:
-            r["IsOffer"] = True
-        elif "IsOffer" in r:
-            r["IsOffer"] = bool(r["IsOffer"])
-        if last_offer:
-            r["LastOfferBaseQty"], r["LastOfferFreeQty"] = o if o is not None else (None, None)
-    return rows
+        lock = _offer_fill_locks.setdefault(key, threading.Lock())
+    with lock:  # one fill per store; parallel reads wait for it
+        started = time.time()
+        with database.get_central_connection(timeout=120) as conn:
+            cur = conn.cursor()
+            if not cur.execute(probe, store_name).fetchone():
+                return
+            fill_offer_columns(cur, store_name)
+            conn.commit()
+        _log.info("last offer filled for %s in %.1fs", key, time.time() - started)
 
 
 def _supplier_codes(supplier_code):
@@ -1561,6 +1516,7 @@ def orders_by_supplier(store_name, supplier_code, mode, last_offer=False):
     supplier's code).
 
     See qty_check_rows for why backfill_is_offer runs first."""
+    _ensure_offers_filled(store_name)
     codes = _supplier_codes(supplier_code)
     if not codes:
         return []
@@ -1626,7 +1582,7 @@ def orders_by_supplier(store_name, supplier_code, mode, last_offer=False):
         cols = [d[0] for d in cur.description]
         result = [dict(zip(cols, row)) for row in cur.fetchall()]
 
-    result = collapse_lines(_merge_offers(store_name, result, last_offer))
+    result = collapse_lines(result)
     if mode == "stock":
         # Flag rows sourced from the NMW/Ho_code pseudo-supplier (see
         # sync_supplier_product_match_from_mapping) so the UI can highlight
@@ -1652,6 +1608,7 @@ def all_open_orderables(store_name, last_offer=False):
     which don't exist for an unmatched product).
 
     See qty_check_rows for why backfill_is_offer runs first."""
+    _ensure_offers_filled(store_name)
     offer_cols, offer_apply = _last_offer_sql(last_offer)
     sql = (
         f"SELECT {_WORKSPACE_COLS}, om.IsOffer{offer_cols} "
@@ -1664,7 +1621,7 @@ def all_open_orderables(store_name, last_offer=False):
     with database.get_central_connection() as conn:
         cur = conn.cursor().execute(sql, store_name)
         cols = [d[0] for d in cur.description]
-        return collapse_lines(_merge_offers(store_name, [dict(zip(cols, row)) for row in cur.fetchall()], last_offer))
+        return collapse_lines([dict(zip(cols, row)) for row in cur.fetchall()])
 
 
 def order_line_states(store_name):
@@ -1780,6 +1737,7 @@ def assigned_orders(store_name, supplier_code, last_offer=False):
     with the most stock wins. A row assigned without a match still exports
     (the apply returns NULLs). Other mappings stay in SupplierProductMatch
     and in supplier_stock_compare."""
+    _ensure_offers_filled(store_name)
     assigned = _assigned_code_values(supplier_code)
     offer_cols, offer_apply = _last_offer_sql(last_offer)
     sql = (
@@ -1802,7 +1760,7 @@ def assigned_orders(store_name, supplier_code, last_offer=False):
     with database.get_central_connection() as conn:
         cur = conn.cursor().execute(sql, store_name, *assigned)
         cols = [d[0] for d in cur.description]
-        return collapse_lines(_merge_offers(store_name, [dict(zip(cols, row)) for row in cur.fetchall()], last_offer))
+        return collapse_lines([dict(zip(cols, row)) for row in cur.fetchall()])
 
 
 def all_assigned_orders(store_name, last_offer=False):
@@ -1815,6 +1773,7 @@ def all_assigned_orders(store_name, last_offer=False):
     picked supplier).
 
     See qty_check_rows for why backfill_is_offer runs first."""
+    _ensure_offers_filled(store_name)
     offer_cols, offer_apply = _last_offer_sql(last_offer)
     sql = (
         "SELECT om.ProductCode, om.ProductName, om.OrderQty, om.OrgOrderQty, om.SaleUnit, om.MRP, om.OrSupplier, "
@@ -1828,7 +1787,7 @@ def all_assigned_orders(store_name, last_offer=False):
         cur = conn.cursor().execute(sql, store_name)
         cols = [d[0] for d in cur.description]
         # Same product assigned to two suppliers stays two lines.
-        return collapse_lines(_merge_offers(store_name, [dict(zip(cols, row)) for row in cur.fetchall()], last_offer),
+        return collapse_lines([dict(zip(cols, row)) for row in cur.fetchall()],
             extra_fields=("OrSupplier",),
         )
 
@@ -2208,10 +2167,11 @@ def qty_check_rows(store_name):
     function's docstring) so a free-qty GRN posted after the order was last
     generated shows its 🎁 on this grid immediately, not just after the next
     order-generation run."""
+    _ensure_offers_filled(store_name)
     sql = (
         "SELECT om.productcode, om.productname, om.orderqty, om.orgorderqty, om.totalstock, om.saleunit, om.unitdescription, "
         "om.slsqty, om.mrp, om.lastreceiveddate, om.lastsaledate, om.maxsaleqty, om.Transactiondate, om.wantedtype, "
-        "om.producttypename, om.remarks, om.IsOffer, om.SkipReason, om.SkippedAt "
+        "om.producttypename, om.remarks, om.IsOffer, om.SkipReason, om.SkippedAt, om.LastOfferBaseQty, om.LastOfferFreeQty "
         "FROM ordermanagement om "
         "WHERE ISNULL(om.qtycheck, 0) = 0 AND om.status = 0 AND om.orderqty > 0 AND om.storename = ? "
         "ORDER BY om.productname"
@@ -2221,8 +2181,7 @@ def qty_check_rows(store_name):
         _ensure_skip_schema(cur)
         cur.execute(sql, store_name)
         cols = [d[0] for d in cur.description]
-        rows = [dict(zip(cols, row)) for row in cur.fetchall()]
-    return collapse_lines(_merge_offers(store_name, rows))
+        return collapse_lines([dict(zip(cols, row)) for row in cur.fetchall()])
 
 
 def pending_order_rows(store_name):
@@ -2235,10 +2194,11 @@ def pending_order_rows(store_name):
     so callers can apply the All/Pharma/Non Pharma filter client-side -- same
     pattern as qty_check_rows -- instead of a network round-trip per filter
     change. See qty_check_rows for why backfill_is_offer runs first."""
+    _ensure_offers_filled(store_name)
     sql = (
         "SELECT om.productcode, om.productname, om.orderqty, om.orgorderqty, om.totalstock, om.slsqty, om.unitdescription, "
         "om.saleunit, om.mrp, om.lastreceiveddate, om.lastsaledate, om.maxsaleqty, om.Transactiondate, om.wantedtype, "
-        "om.producttypename, om.remarks, om.IsOffer, om.SkipReason, om.SkippedAt "
+        "om.producttypename, om.remarks, om.IsOffer, om.SkipReason, om.SkippedAt, om.LastOfferBaseQty, om.LastOfferFreeQty "
         "FROM ordermanagement om "
         "WHERE om.qtycheck = 1 AND om.status = 0 AND om.storename = ? "
         "AND om.producttypename IN ('Pharma', 'Non Pharma') ORDER BY om.productname"
@@ -2248,8 +2208,7 @@ def pending_order_rows(store_name):
         _ensure_skip_schema(cur)
         cur.execute(sql, store_name)
         cols = [d[0] for d in cur.description]
-        rows = [dict(zip(cols, row)) for row in cur.fetchall()]
-    return collapse_lines(_merge_offers(store_name, rows))
+        return collapse_lines([dict(zip(cols, row)) for row in cur.fetchall()])
 
 
 def backfill_is_offer(store_name):

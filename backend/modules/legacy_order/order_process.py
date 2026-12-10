@@ -233,6 +233,7 @@ def insert_data_into_destination(columns, rows, store_name):
     # Skip-rule columns/table must exist BEFORE the transaction below: their
     # DDL runs on its own connection and would block on this run's locks.
     repository._ensure_skip_schema()
+    repository._ensure_offer_schema()
 
     # Multiple stores' one-click runs can land in this transaction at the same
     # time; all writes are scoped to StoreName so a deadlocked attempt is safe
@@ -348,6 +349,11 @@ def insert_data_into_destination(columns, rows, store_name):
                             "  AND pt.InvoiceSeries <> 'TI' AND pt.FreeQty > 0)",
                             store_name,
                         )
+                        # The last offer (scheme) on each new line, so the
+                        # order screens read it off OrderManagement instead
+                        # of PurchaseTrans (owner 2026-12-10); the pages are
+                        # hot from the IsOffer pass just above.
+                        repository.fill_offer_columns(cur, store_name)
                     # Skip rules: 'Until Next Sales/Demand' skips carry into
                     # this new order until the product sells again.
                     if payload:
