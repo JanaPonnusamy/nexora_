@@ -623,6 +623,13 @@ def upload_chunk(execution_id, table_name, chunk_no, rows,
             % (table_name, chunk_no, merged, inserted, updated),
             flush=True,
         )
+        # New purchase lines: fill their StockAtPurchase once the sync lands.
+        if inserted and table_name.lower() == "purchasetrans":
+            try:
+                from modules.sync import stock_at_purchase
+                stock_at_purchase.notify_purchase(store_id)
+            except Exception:
+                pass
         return {
             "chunk_execution_id": int(chunk_execution_id),
             "table_name": table_name,

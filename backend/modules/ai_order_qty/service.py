@@ -6,9 +6,16 @@ ceil(max(0, forecast - stock - pending) / pack). Results are kept per order
 line in the legacy order DB's dbo.AiOrderSuggestion; the Procurement screen
 reads them via GET /api/legacy-order/ai-qty/{store_name}.
 
+Owner rule (2026-12-09): AI Qty is shown only to a super admin, only in
+MediQ, only on the HO where it is switched on (.80). The API enforces it:
+super admin + the request's X-Nexora-Client listed in AI_ORDER_QTY_CLIENTS.
+
 A background loop scores new orders (and lines added to an order later) and,
-where lightgbm is installed, retrains weekly between 01:00 and 05:00.
+where lightgbm is installed, retrains weekly between 01:00 and 05:00. It only
+runs on an HO where the feature is switched on.
 Config (env):
+  AI_ORDER_QTY_CLIENTS        client apps that may see AI Qty, e.g. "mediq";
+                              unset = feature off on this HO
   AI_ORDER_QTY_LOOP           0 disables the loop (default on; idle without a model)
   AI_ORDER_QTY_MINUTES        interval, default 5
   AI_ORDER_QTY_RETRAIN_DAYS   retrain when the model is this old, default 7 (0 = never)
@@ -16,6 +23,7 @@ Config (env):
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import os
 import threading
@@ -47,7 +55,30 @@ CREATE TABLE dbo.AiOrderSuggestion (
     ModelVersion varchar(40) NULL,
     CreatedAt datetime NOT NULL DEFAULT GETDATE(),
     CONSTRAINT PK_AiOrderSuggestion PRIMARY KEY (StoreName, OrderId, ProductCode)
+);
+IF COL_LENGTH('dbo.AiOrderSuggestion', 'Detail') IS NULL
+ALTER TABLE dbo.AiOrderSuggestion ADD Detail nvarchar(max) NULL
+"""
+
+# What the model saw for a line, kept per row so the Procurement screen can
+# explain each AI qty ("why"): pack size and the sales signals in units.
+_DETAIL_FIELDS = ("s7", "s28", "s91", "ly_h", "b28", "mx28", "mx91", "oos28", "lsd_days", "hist_days")
+
+# The last received case per product (one GRN's base + free packs, a split
+# free-qty line summed per bill), non-transfer, within a year.
+_LAST_CASE_SQL = """
+WITH g AS (
+  SELECT pt.ProductCode, pt.Grnnumber, SUM(pt.StockReceived) AS base_qty,
+         SUM(pt.FreeQty) AS free_qty, MAX(pt.GRNDate) AS grn_date
+  FROM dbo.PurchaseTrans pt WITH (NOLOCK)
+  WHERE pt.StoreName = ? AND pt.InvoiceSeries <> 'TI' AND pt.GRNDate >= DATEADD(day, -365, GETDATE())
+    AND pt.ProductCode IN (SELECT CAST(om.ProductCode AS int) FROM dbo.OrderManagement om
+                           WHERE om.StoreName = ? AND om.OrderId = ? AND om.ProductCode IS NOT NULL)
+  GROUP BY pt.ProductCode, pt.Grnnumber
 )
+SELECT ProductCode, base_qty, free_qty FROM (
+  SELECT g.*, ROW_NUMBER() OVER (PARTITION BY ProductCode ORDER BY grn_date DESC, Grnnumber DESC) AS rn FROM g
+) x WHERE rn = 1 AND base_qty > 0
 """
 
 _model_cache = {"at": 0.0, "value": None}
@@ -64,6 +95,15 @@ try:
     _RETRAIN_DAYS = int(os.getenv("AI_ORDER_QTY_RETRAIN_DAYS", "7"))
 except ValueError:
     _RETRAIN_DAYS = 7
+
+
+def enabled_clients():
+    return {c.strip().lower() for c in os.getenv("AI_ORDER_QTY_CLIENTS", "").split(",") if c.strip()}
+
+
+def client_enabled(client):
+    """True when AI Qty is switched on here for this client app (X-Nexora-Client)."""
+    return (client or "").strip().lower() in enabled_clients()
 
 
 def active_model(max_age=600):
@@ -122,19 +162,34 @@ def score_order(store_name, order_id=None):
         rate = np.maximum(forest.predict(cur[meta["features"]].to_numpy(dtype=np.float32)), 0.0)
         h = cur["h"].to_numpy(dtype=np.float64)
         demand = rate * h
-        qty = M.ai_packs(demand, cur["stock"], cur["pending"], cur["line_su"])
+        raw = M.ai_packs(demand, cur["stock"], cur["pending"], cur["line_su"])
+        lcur.execute(_LAST_CASE_SQL, store_name, store_name, int(order_id))
+        cases = {int(r[0]): (float(r[1] or 0), float(r[2] or 0)) for r in lcur.fetchall()}
+        case_base = np.array([cases.get(int(pc), (0.0, 0.0))[0] for pc in cur["pc"]])
+        case_free = np.array([cases.get(int(pc), (0.0, 0.0))[1] for pc in cur["pc"]])
+        qty = M.case_round(raw, case_base, case_free)
+        # Owner rule (2026-12-10): a line with no stock and nothing on the way
+        # keeps at least 1 pack, even when the forecast says no sale.
+        empty = (cur["stock"].to_numpy(dtype=np.float64) + cur["pending"].to_numpy(dtype=np.float64)) <= 0
+        raw = np.where(empty, np.maximum(raw, 1.0), raw)
+        qty = np.where(empty, np.maximum(qty, 1.0), qty)
+        detail = cur[list(_DETAIL_FIELDS)].to_numpy(dtype=np.float64)
         rows = [
             (store_name, int(order_id), int(pc), float(q), round(float(d), 3), int(hh),
-             float(st), float(pe), float(s28), version)
-            for pc, q, d, hh, st, pe, s28 in zip(cur["pc"], qty, demand, h, cur["stock"],
-                                                  cur["pending"], cur["s28"])
+             float(st), float(pe), float(s28), version,
+             json.dumps({"su": float(su), "org_units": float(ou), "raw": float(rq),
+                         "case": float(cb), "case_free": float(cf), "min1": 1,
+                         **{k: round(float(v), 2) for k, v in zip(_DETAIL_FIELDS, dv)}}))
+            for pc, q, d, hh, st, pe, s28, su, ou, dv, rq, cb, cf in zip(
+                cur["pc"], qty, demand, h, cur["stock"], cur["pending"], cur["s28"],
+                cur["line_su"], cur["org_units"], detail, raw, case_base, case_free)
         ]
         lcur.execute("DELETE FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
                      store_name, int(order_id))
         lcur.fast_executemany = True
         lcur.executemany(
             "INSERT INTO dbo.AiOrderSuggestion (StoreName, OrderId, ProductCode, AiQty, AiDemand, "
-            "CoverDays, Stock, Pending, Sales28, ModelVersion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "CoverDays, Stock, Pending, Sales28, ModelVersion, Detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
         lcur.fast_executemany = False
@@ -157,24 +212,26 @@ def suggestions(store_name, order_id=None):
             order_id = row[0] if row else None
         if order_id is None:
             return {"order_id": None, "model_version": None, "items": {}}
-        cur.execute("SELECT COUNT(*) FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
+        # Rows scored before the Detail column / case rounding / min-1 rule are scored again once.
+        cur.execute("SELECT ISNULL(SUM(CASE WHEN Detail LIKE '%\"min1\"%' THEN 0 ELSE 1 END), 0) + CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END "
+                    "FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
                     store_name, int(order_id))
-        have = cur.fetchone()[0]
+        stale = cur.fetchone()[0]
     finally:
         lconn.close()
-    if not have and score_order(store_name, order_id) is None:
+    if stale and score_order(store_name, order_id) is None:
         return {"order_id": int(order_id), "model_version": None, "items": {}}
     lconn = T.legacy_connection()
     try:
         cur = lconn.cursor()
-        cur.execute("SELECT ProductCode, AiQty, AiDemand, CoverDays, Stock, Pending, Sales28, ModelVersion "
+        cur.execute("SELECT ProductCode, AiQty, AiDemand, CoverDays, Stock, Pending, Sales28, ModelVersion, Detail "
                     "FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
                     store_name, int(order_id))
         items, version = {}, None
-        for pc, q, d, h, st, pe, s28, ver in cur.fetchall():
+        for pc, q, d, h, st, pe, s28, ver, det in cur.fetchall():
             version = ver
             items[str(pc)] = {"qty": q, "demand": d, "cover_days": h, "stock": st,
-                              "pending": pe, "sales_28": s28}
+                              "pending": pe, "sales_28": s28, "detail": json.loads(det) if det else None}
         return {"order_id": int(order_id), "model_version": version, "items": items}
     finally:
         lconn.close()
@@ -262,7 +319,7 @@ def _loop():
 
 def start_background_loop():
     global _started
-    if not _ENABLED:
+    if not _ENABLED or not enabled_clients():
         return
     with _model_lock:
         if _started:

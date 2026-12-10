@@ -84,7 +84,20 @@ def matrix(frame):
 
 def ai_packs(demand, stock, pending, su):
     need = np.maximum(np.asarray(demand) - np.asarray(stock) - np.asarray(pending), 0.0)
-    return np.ceil(need / np.maximum(np.asarray(su), 1.0) - 1e-9)
+    return np.ceil(need / np.maximum(np.asarray(su), 1.0) - 1e-9) + 0.0  # + 0.0: no -0
+
+
+def case_round(packs, case_base, case_free):
+    """AI packs rounded to the product's last received case (owner 2026-12-10:
+    "rounded like Gaviscon, to the last received case qty"). A case of 22+2
+    delivers 24 packs, so 27 packs needed -> 1 case -> order 22. Needs under
+    half a case stay loose; a product never bought in cases is unchanged."""
+    q = np.asarray(packs, dtype=np.float64)
+    base = np.nan_to_num(np.asarray(case_base, dtype=np.float64))
+    per = base + np.nan_to_num(np.asarray(case_free, dtype=np.float64))
+    use = (base > 1) & (q > 0) & (q >= per * 0.5)
+    cases = np.maximum(1.0, np.floor(q / np.where(per > 0, per, 1.0) + 0.5))
+    return np.where(use, cases * base, q) + 0.0
 
 
 def fit(X, y, w, alpha, X_val=None, y_val=None, rounds=800, params=None):
