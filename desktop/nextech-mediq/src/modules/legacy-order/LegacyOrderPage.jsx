@@ -766,6 +766,8 @@ export function LegacyOrderPage() {
         compare_mode: compareRef.current[name] || null,
         notify_group: c.notify !== false,
         fast_rule: typeof c.fast === 'boolean' ? c.fast : null,
+        // The grid's Top N fast movers (untouched = the store's saved 100).
+        fast_top_n: positiveInt(c.fastTop),
       });
       patchRun(name, { state: 'running' });
       const job = await watch(jobId, name);
@@ -852,6 +854,7 @@ export function LegacyOrderPage() {
     const c = cfg[name];
     if (!c) return false;
     if (c.engine || typeof c.fast === 'boolean') return true;
+    if (c.fastTop && Number(c.fastTop) !== Number(fastRules[name]?.top_n ?? FAST_DEFAULT.top_n)) return true;
     const checks = [['minDays', minDefault(name)], ['maxDays', maxDefault(name)], ['recencyDays', recencyDefault(name)]];
     return checks.some(([field, effective]) => c[field] != null && c[field] !== '' && Number(c[field]) !== Number(effective));
   };
@@ -884,13 +887,19 @@ export function LegacyOrderPage() {
       max_days: c.maxDays !== undefined && c.maxDays !== '' ? Number(c.maxDays) : maxDefault(name),
       recency_days: c.recencyDays !== undefined && c.recencyDays !== '' ? Number(c.recencyDays) : recencyDefault(name),
     };
+    const fastNow = { ...FAST_DEFAULT, ...(fastRules[name] || {}) };
+    const fastNext = { ...fastNow, top_n: positiveInt(c.fastTop) ?? fastNow.top_n };
     try {
       await legacyApi.setOrderDefaults(name, payload);
       setSavedDefaults((cur) => ({ ...cur, [name]: payload }));
+      if (!isWarehouse(name) && fastChanged(fastNow, fastNext)) {
+        const saved = await legacyApi.setFastRule(name, fastNext);
+        setFastRules((cur) => ({ ...cur, [name]: saved || fastNext }));
+      }
       setCfg((cur) => {
         const next = { ...cur };
         if (next[name]) {
-          const { minDays, maxDays, recencyDays, ...rest } = next[name];
+          const { minDays, maxDays, recencyDays, fastTop, ...rest } = next[name];
           if (Object.keys(rest).length) next[name] = rest; else delete next[name];
         }
         return next;
@@ -1072,7 +1081,8 @@ export function LegacyOrderPage() {
               <th title="Min days of cover (blank = store/warehouse default)">Min</th>
               <th title="Max days of cover (blank = store/warehouse default)">Max</th>
               <th title="Only products sold in the last N days are ordered">Recency</th>
-              <th title="Fast-mover rule for this run: the top products by bills get the store's fast days plan (8/10) instead of Min/Max. Ticked = the store's saved setting; change it for this run only.">⚡ Fast</th>
+              <th title="Fast-mover rule for this run: the top products by bills get the store's fast days plan (8/10) instead of Min/Max. Ticked = the store's saved setting; change it for this run only. An HO order (Min days over 25) never uses it.">⚡ Fast</th>
+              <th title="How many top-selling products (by bills in 90 days) the fast rule covers. Default 100; change it for this run, or Save as default.">Top N</th>
               <th className="lgo-left">Current order</th>
               <th title="How Order Process compares the new order. Saved for the store.">Compare mode</th>
               <th className="lgo-left lgo-status-col">Status</th>
@@ -1089,7 +1099,7 @@ export function LegacyOrderPage() {
                   <td className="lgo-check-col">
                     <input type="checkbox" aria-label={`Select every store in ${g.name}`} checked={allOn} disabled={!idle.length} onChange={(e) => toggle(idle, e.target.checked)} />
                   </td>
-                  <td colSpan={11} className="lgo-left">
+                  <td colSpan={12} className="lgo-left">
                     {g.name} <span className="lgo-muted">· {g.stores.length} store{g.stores.length > 1 ? 's' : ''}</span>
                   </td>
                 </tr>,
@@ -1170,6 +1180,22 @@ export function LegacyOrderPage() {
                           );
                         })()}
                       </td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        {warehouse ? <span className="lgo-muted">—</span> : (() => {
+                          const f = fastRules[name];
+                          const saved = f?.top_n ?? FAST_DEFAULT.top_n;
+                          const on = typeof c.fast === 'boolean' ? c.fast : Boolean(f?.enabled);
+                          return (
+                            <input
+                              className={`lgo-num lgo-num-top${c.fastTop && Number(c.fastTop) !== Number(saved) ? ' lgo-num-override' : ''}`}
+                              inputMode="numeric" aria-label={`${name} fast top N products`} value={c.fastTop ?? String(saved)}
+                              disabled={busy || !on}
+                              title={`Top ${saved} products by bills (saved). Change for this run, or Save as default.`}
+                              onChange={(e) => patchCfg(name, { fastTop: e.target.value.replace(/D/g, '').slice(0, 4) })}
+                            />
+                          );
+                        })()}
+                      </td>
                       <td className="lgo-left">
                         {head?.order_id != null ? (
                           <span>
@@ -1218,7 +1244,7 @@ export function LegacyOrderPage() {
               ];
             })}
             {!loading && !visibleGroups.length && (
-              <tr><td colSpan={12} className="lgo-muted">No active OrderNMC stores.</td></tr>
+              <tr><td colSpan={13} className="lgo-muted">No active OrderNMC stores.</td></tr>
             )}
           </tbody>
         </table>

@@ -136,6 +136,30 @@ def test_run_override_carries_its_own_fast_days(monkeypatch):
         fast_mover.run_days(S, 9, 4)
 
 
+def test_run_override_carries_its_own_top_n(monkeypatch):
+    # Top 1 by bills is DOLO only (code 5 is an Additional Row, not in the top 1).
+    fast_mover.set_run_override("NMA", None, top_n=1)
+    with _fake_db(monkeypatch, dict(S, enabled=True, top_n=100), {}):
+        _, records, summary = fast_mover.apply_to_order("NMA", COLUMNS, _rows())
+    assert summary["active"] and summary["settings"]["top_n"] == 1
+    assert {r["product_code"] for r in records} == {1}
+    assert fast_mover.run_days(S, None, None, 99999)["top_n"] == fast_mover.TOP_N_LIMIT
+
+
+def test_ho_order_never_uses_the_fast_rule(monkeypatch):
+    # Owner 2026-12-10: regular orders (Min days up to 25) follow the fast rule,
+    # manual or automatic; an HO order (Min days over 25) never does.
+    for trigger in ("manual", "morning", "evening", "auto"):
+        fast_mover.set_run_override("NMA", True, 5, 7)
+        with _fake_db(monkeypatch, dict(S, enabled=True, auto_enabled=True), {4: "FAST"}):
+            rows, _, summary = fast_mover.apply_to_order("NMA", COLUMNS, _rows(), trigger=trigger, min_days=32)
+        assert summary["ho_order"] and not summary["active"], trigger
+        assert rows[0][8] == decimal.Decimal(10)  # untouched
+    with _fake_db(monkeypatch, dict(S, enabled=True, auto_enabled=True), {}):
+        _, _, regular = fast_mover.apply_to_order("NMA", COLUMNS, _rows(), trigger="morning", min_days=25)
+    assert regular["active"] and not regular["ho_order"]
+
+
 def test_run_override_is_used_once(monkeypatch):
     fast_mover.set_run_override("NMA", True)
     with _fake_db(monkeypatch, dict(S, enabled=False), {}):

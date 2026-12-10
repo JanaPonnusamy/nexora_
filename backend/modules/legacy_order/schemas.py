@@ -53,6 +53,8 @@ class OrderProcessRequest(BaseModel):
     # This run's fast min / max days (the grid's editable 8/10); None = saved.
     fast_min_days: Optional[int] = None
     fast_max_days: Optional[int] = None
+    # This run's fast top-N products (the grid's editable 100); None = saved.
+    fast_top_n: Optional[int] = None
     # The store's last sale bill (C01042645, or just 42645) and last GRN as
     # read off its POS. After the pre-order sync both must be in OrderNMC or
     # no order is generated; None = no check (service.start_order_process).

@@ -23,7 +23,7 @@ const COMPARE_MODE_LABEL: Record<CompareMode, string> = {
 // engine / fast / fastMin / fastMax / notify: this run only; unset = the store's saved setting.
 type StoreSettings = {
   minDays: number; maxDays: number; recencyDays: number; mode: OrderMode
-  engine?: OrderEngine | ''; fast?: boolean; fastMin?: string; fastMax?: string; notify?: boolean
+  engine?: OrderEngine | ''; fast?: boolean; fastMin?: string; fastMax?: string; fastTop?: string; notify?: boolean
 }
 const ENGINE_LABEL: Record<OrderEngine, string> = { LEGACY: 'Legacy', RULEBOOK: 'Rule book' }
 const FAST_DEFAULT: FastRule = { enabled: false, auto_enabled: false, min_days: 8, max_days: 10, top_n: 100 }
@@ -394,6 +394,23 @@ function FastControls({ storeName, config, saved, disabled, onChange }: {
         </span>
       ))}
     </span>
+  )
+}
+
+// Top N: how many top-selling products (by bills in 90 days) the fast rule
+// covers -- default 100, editable for this run (saved with "Save as default").
+function TopNControl({ storeName, config, saved, disabled, onChange }: {
+  storeName: string; config: StoreSettings; saved: FastRule | undefined; disabled: boolean
+  onChange: (patch: Partial<StoreSettings>) => void
+}) {
+  const rule = saved ?? FAST_DEFAULT
+  const on = typeof config.fast === 'boolean' ? config.fast : Boolean(rule.enabled)
+  return (
+    <input className={`lo-fast-num lo-top-num${config.fastTop && Number(config.fastTop) !== rule.top_n ? ' is-override' : ''}`}
+      inputMode="numeric" aria-label={`${storeName} fast top N products`}
+      title={`Top ${rule.top_n} products by bills (saved). Change for this run, or Save as default.`}
+      value={config.fastTop ?? String(rule.top_n)} disabled={disabled || !on}
+      onChange={(e) => onChange({ fastTop: e.target.value.replace(/D/g, '').slice(0, 4) })} />
   )
 }
 
@@ -775,6 +792,7 @@ export default function LegacyOrderPage() {
         fastRule: typeof config.fast === 'boolean' ? config.fast : null,
         fastMinDays: positiveIntOrNull(config.fastMin ?? ''),
         fastMaxDays: positiveIntOrNull(config.fastMax ?? ''),
+        fastTopN: positiveIntOrNull(config.fastTop ?? ''),
         notifyGroup: config.notify !== false,
       },
     )
@@ -973,14 +991,15 @@ export default function LegacyOrderPage() {
       ...now,
       min_days: positiveIntOrNull(config.fastMin ?? '') ?? now.min_days,
       max_days: positiveIntOrNull(config.fastMax ?? '') ?? now.max_days,
+      top_n: positiveIntOrNull(config.fastTop ?? '') ?? now.top_n,
     }
     Promise.all([
       legacyOrderService.setOrderDefaults(storeName, { min_days: config.minDays, max_days: config.maxDays, recency_days: config.recencyDays }),
-      fast.min_days !== now.min_days || fast.max_days !== now.max_days ? legacyOrderService.setFastRule(storeName, fast) : Promise.resolve(now),
+      fast.min_days !== now.min_days || fast.max_days !== now.max_days || fast.top_n !== now.top_n ? legacyOrderService.setFastRule(storeName, fast) : Promise.resolve(now),
     ])
       .then(([, savedFast]) => {
         setFastRules((cur) => ({ ...cur, [storeName]: savedFast }))
-        patchSettings(storeName, { fastMin: undefined, fastMax: undefined })
+        patchSettings(storeName, { fastMin: undefined, fastMax: undefined, fastTop: undefined })
         setError(null)
       })
       .catch((e: Error) => setError(e.message))
@@ -1124,14 +1143,15 @@ export default function LegacyOrderPage() {
                 <tr>
                   <th className="lo-left">Store</th><th>Type</th><th>Engine</th><th>Source</th>
                   <th>Min</th><th>Max</th><th>Recency</th>
-                  <th title="Fast-mover rule for this run: top products by bills get F-min / F-max days (default 8/10) instead of Min/Max; products whose stock already covers F-min days are left out of the order.">⚡ Fast (F-min / F-max)</th>
+                  <th title="Fast-mover rule for this run: top products by bills get F-min / F-max days (default 8/10) instead of Min/Max; products whose stock already covers F-min days are left out of the order. An HO order (Min days over 25) never uses it.">⚡ Fast (F-min / F-max)</th>
+                  <th title="How many top-selling products (by bills in 90 days) the fast rule covers. Default 100; change it for this run, or Save as default.">Top N</th>
                   <th className="lo-left">Current order</th><th>Compare mode</th><th className="lo-left">Status</th><th />
                 </tr>
               </thead>
               <tbody>
                 {storeGroups.map((group) => [
                   storeGroups.length > 1 && (
-                    <tr key={`g-${group.key}`} className="lo-grid-group"><td colSpan={12}>{group.name} <span className="lo-muted">· {group.stores.length} store{group.stores.length === 1 ? '' : 's'}</span></td></tr>
+                    <tr key={`g-${group.key}`} className="lo-grid-group"><td colSpan={13}>{group.name} <span className="lo-muted">· {group.stores.length} store{group.stores.length === 1 ? '' : 's'}</span></td></tr>
                   ),
                   ...group.stores.map((store) => {
                     const name = store.store_name
@@ -1172,6 +1192,9 @@ export default function LegacyOrderPage() {
                         <td>{num('minDays')}</td><td>{num('maxDays')}</td><td>{num('recencyDays')}</td>
                         <td>{warehouse ? <span className="lo-muted" title="Warehouses keep their own cover days">—</span> : (
                           <FastControls storeName={name} config={config} saved={fastRules[name]} disabled={busy} onChange={(patch) => patchSettings(name, patch)} />
+                        )}</td>
+                        <td>{warehouse ? <span className="lo-muted">—</span> : (
+                          <TopNControl storeName={name} config={config} saved={fastRules[name]} disabled={busy} onChange={(patch) => patchSettings(name, patch)} />
                         )}</td>
                         <td className="lo-left"><OrderMeta head={headers[name]} /></td>
                         <td>
@@ -1268,6 +1291,12 @@ export default function LegacyOrderPage() {
                       <label title="Fast-mover rule for this run: top products get F-min / F-max days; stock already covering F-min is left out of the order.">
                         <span>⚡ Fast (F-min / F-max)</span>
                         <FastControls storeName={store.store_name} config={config} saved={fastRules[store.store_name]} disabled={Boolean(running)} onChange={(patch) => patchSettings(store.store_name, patch)} />
+                      </label>
+                    )}
+                    {!(orderDefaults?.warehouse_stores?.includes(store.store_name.toUpperCase()) ?? false) && (
+                      <label title="How many top-selling products (by bills in 90 days) the fast rule covers. Default 100.">
+                        <span>Top N</span>
+                        <TopNControl storeName={store.store_name} config={config} saved={fastRules[store.store_name]} disabled={Boolean(running)} onChange={(patch) => patchSettings(store.store_name, patch)} />
                       </label>
                     )}
                     {invalid && <small className="lo-invalid">{config.recencyDays <= 0 ? 'Recency days must be positive' : 'Min must be ≤ max'}</small>}

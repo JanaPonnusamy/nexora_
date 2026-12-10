@@ -2146,6 +2146,7 @@ select.qc-col-filter--select { padding: 0 0.25rem; }
 .lo-fast-pair { display: inline-flex; align-items: center; gap: 3px; }
 .lo-fast-num { width: 34px; text-align: center; padding: 2px 3px; border: 1px solid var(--bs-border-color); border-radius: 6px; background: var(--bs-body-bg); color: var(--bs-body-color); }
 .lo-fast-num:disabled { opacity: 0.45; }
+.lo-fast-num.lo-top-num { width: 48px; }
 .lo-fast.is-override, .lo-fast-num.is-override { outline: 2px solid var(--bs-warning, #ffc107); outline-offset: 1px; border-radius: 6px; }
 .lo-chip-wh { border-color: var(--bs-info, #0dcaf0); }
 .lo-chip-agent { border-color: var(--bs-warning, #ffc107); }

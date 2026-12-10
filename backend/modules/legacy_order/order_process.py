@@ -861,10 +861,12 @@ def run_order_process(store, min_days, max_days, mode, on_progress=None,
             else:
                 normal_days = f"{min_days}/{max_days}"
             rows, fast_records, fast_summary = fast_mover.apply_to_order(
-                store["store_name"], columns, rows, trigger=trigger, normal_days=normal_days,
+                store["store_name"], columns, rows, trigger=trigger, normal_days=normal_days, min_days=min_days,
             )
             st = fast_summary["settings"]
-            if fast_summary["active"]:
+            if fast_summary.get("ho_order"):
+                report(f"Fast-mover rule not used: HO order (Min days {min_days} > {fast_mover.HO_ORDER_MIN_DAYS}).")
+            elif fast_summary["active"]:
                 report(f"Fast-mover rule {st['min_days']}/{st['max_days']} days on {fast_summary['fast_lines']} lines "
                        f"({fast_summary['packs_saved']} packs less; {fast_summary['excluded_lines']} products left out - "
                        f"stock already covers {st['min_days']} days).")

@@ -4,3 +4,5 @@
 .lgo-fast .lgo-num-fast { width: 34px; }
 .lgo-fast .lgo-num-fast:disabled { opacity: 0.45; }
 .lgo-order-meta { font-size: 11px; margin-top: 2px; white-space: nowrap; }
+.lgo-num.lgo-num-top { width: 46px; }
+.lgo-num.lgo-num-top:disabled { opacity: 0.45; }

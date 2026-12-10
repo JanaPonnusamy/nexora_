@@ -614,6 +614,7 @@ def start_order_process(
             fast_rule=payload.fast_rule,
             fast_min_days=payload.fast_min_days,
             fast_max_days=payload.fast_max_days,
+            fast_top_n=payload.fast_top_n,
         )
         return JobStarted(job_id=_tag_origin(job_id, request, current_user))
     except service.QtyCheckConfirmationRequired as exc:

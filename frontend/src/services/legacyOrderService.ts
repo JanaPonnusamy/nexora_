@@ -103,6 +103,7 @@ export interface RunOptions {
   fastRule?: boolean | null
   fastMinDays?: number | null
   fastMaxDays?: number | null
+  fastTopN?: number | null
   notifyGroup?: boolean
 }
 
@@ -229,6 +230,7 @@ export const legacyOrderService = {
       fast_rule: run?.fastRule ?? null,
       fast_min_days: run?.fastMinDays ?? null,
       fast_max_days: run?.fastMaxDays ?? null,
+      fast_top_n: run?.fastTopN ?? null,
       notify_group: run?.notifyGroup ?? true,
     }),
 

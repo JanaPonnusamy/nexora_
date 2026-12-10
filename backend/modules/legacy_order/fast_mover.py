@@ -47,6 +47,10 @@ PIN_FAST = "FAST"
 PIN_NEVER = "NEVER"
 DEFAULTS = {"enabled": False, "auto_enabled": False, "min_days": 8, "max_days": 10, "top_n": 100}
 MAX_DAYS_LIMIT = 60
+# An order with more than this many Min days is an HO order (owner ruling
+# 2026-12-03, same cut-off as OrderHeaderDetails.OrderType): the fast rule is
+# for regular store orders only, so an HO order never uses it (2026-12-10).
+HO_ORDER_MIN_DAYS = 25
 TOP_N_LIMIT = 2000
 
 # Lines the rule never touches: special legacy rows and rare movers.
@@ -225,25 +229,27 @@ def _pins(cur, store_name):
 
 # ---- per-run decision ---------------------------------------------------------
 
-def set_run_override(store_name, value, min_days=None, max_days=None):
+def set_run_override(store_name, value, min_days=None, max_days=None, top_n=None):
     """A manual run's one-off on/off (None = use the store setting), with the
-    fast min/max days typed on the Legacy Order grid (None = the saved days)."""
+    fast min/max days and top-N typed on the Legacy Order grid (None = saved)."""
     with _override_lock:
-        if value is None:
+        if value is None and min_days is None and max_days is None and top_n is None:
             _run_override.pop(store_name, None)
         else:
-            _run_override[store_name] = (bool(value), min_days, max_days)
+            _run_override[store_name] = (None if value is None else bool(value), min_days, max_days, top_n)
 
 
 def _take_run_override(store_name):
-    """(on/off, min_days, max_days) for this run, or None."""
+    """(on/off or None, min_days, max_days, top_n) for this run, or None."""
     with _override_lock:
         return _run_override.pop(store_name, None)
 
 
-def run_days(settings, min_days, max_days):
-    """The saved settings with a run's own fast days put in (checked like the saved ones)."""
+def run_days(settings, min_days, max_days, top_n=None):
+    """The saved settings with a run's own fast days / top-N put in (checked like the saved ones)."""
     out = dict(settings)
+    if top_n is not None:
+        out["top_n"] = max(1, min(int(top_n), TOP_N_LIMIT))
     if min_days is not None:
         out["min_days"] = max(1, min(int(min_days), MAX_DAYS_LIMIT))
     if max_days is not None:
@@ -314,7 +320,11 @@ def fast_line(sls_qty, stock, sale_unit, normal_min, normal_max, normal_qty, max
     return fast_min, fast_max, int(max(0, min(fast_qty, normal_qty)))
 
 
-def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, normal_days=None):
+def is_ho_order(min_days):
+    return min_days is not None and int(min_days) > HO_ORDER_MIN_DAYS
+
+
+def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, normal_days=None, min_days=None):
     """Work out every fast-mover line of a freshly calculated order and, when
     the rule is on for this run, put the 8/10 quantities into the rows.
     Returns (rows, records, summary); records go to save_cover() once the
@@ -323,8 +333,11 @@ def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, norm
     override = run[0] if run else None
     settings = get_settings(store_name)
     if run:
-        settings = run_days(settings, run[1], run[2])
-    active = is_active(settings, trigger, override)
+        settings = run_days(settings, run[1], run[2], run[3] if len(run) > 3 else None)
+    # A regular order (manual or automatic) follows the store's fast rule; an
+    # HO order (Min days over 25) never does, whatever the switches say.
+    ho_order = is_ho_order(min_days)
+    active = False if ho_order else is_active(settings, trigger, override)
     idx = {c.lower(): i for i, c in enumerate(columns)}
     need = ["productcode", "slsqty", "totalstock", "saleunit", "minqty", "maxqty", "orderqty", "wantedtype"]
     if any(k not in idx for k in need) or not rows:
@@ -387,7 +400,7 @@ def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, norm
             row[mx] = _like(row[mx], fast_max)
             row[wt] = wanted_fast
     summary = {
-        "active": active, "override": override, "trigger": trigger, "settings": settings,
+        "active": active, "override": override, "trigger": trigger, "settings": settings, "ho_order": ho_order,
         "lines": len(records), "fast_lines": len(records) if active else 0,
         "packs_saved": saved_packs if active else 0,
         "excluded_lines": excluded,

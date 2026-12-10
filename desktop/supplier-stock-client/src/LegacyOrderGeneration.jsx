@@ -641,6 +641,8 @@ export default function LegacyOrderGeneration({ session, hidden }) {
         // The grid's fast min / max days (untouched = the store's saved 8/10).
         fast_min_days: positiveInt(c.fastMin),
         fast_max_days: positiveInt(c.fastMax),
+        // The grid's Top N fast movers (untouched = the store's saved 100).
+        fast_top_n: positiveInt(c.fastTop),
       }, sessionRef.current);
       patchRun(name, { state: 'running' });
       const job = await watch(jobId, name);
@@ -728,6 +730,7 @@ export default function LegacyOrderGeneration({ session, hidden }) {
     if (c.engine || typeof c.fast === 'boolean') return true;
     const f = fastRules[name] || FAST_DEFAULT;
     if ((c.fastMin && Number(c.fastMin) !== Number(f.min_days)) || (c.fastMax && Number(c.fastMax) !== Number(f.max_days))) return true;
+    if (c.fastTop && Number(c.fastTop) !== Number(f.top_n ?? FAST_DEFAULT.top_n)) return true;
     const checks = [['minDays', minDefault(name)], ['maxDays', maxDefault(name)], ['recencyDays', recencyDefault(name)]];
     return checks.some(([field, effective]) => c[field] != null && c[field] !== '' && Number(c[field]) !== Number(effective));
   };
@@ -761,7 +764,12 @@ export default function LegacyOrderGeneration({ session, hidden }) {
       recency_days: c.recencyDays !== undefined && c.recencyDays !== '' ? Number(c.recencyDays) : recencyDefault(name),
     };
     const fastNow = { ...FAST_DEFAULT, ...(fastRules[name] || {}) };
-    const fastNext = { ...fastNow, min_days: positiveInt(c.fastMin) ?? fastNow.min_days, max_days: positiveInt(c.fastMax) ?? fastNow.max_days };
+    const fastNext = {
+      ...fastNow,
+      min_days: positiveInt(c.fastMin) ?? fastNow.min_days,
+      max_days: positiveInt(c.fastMax) ?? fastNow.max_days,
+      top_n: positiveInt(c.fastTop) ?? fastNow.top_n,
+    };
     try {
       await api.legacySetOrderDefaults(name, payload, sessionRef.current);
       setSavedDefaults((cur) => ({ ...cur, [name]: payload }));
@@ -772,7 +780,7 @@ export default function LegacyOrderGeneration({ session, hidden }) {
       setCfg((cur) => {
         const next = { ...cur };
         if (next[name]) {
-          const { minDays, maxDays, recencyDays, fastMin, fastMax, ...rest } = next[name];
+          const { minDays, maxDays, recencyDays, fastMin, fastMax, fastTop, ...rest } = next[name];
           if (Object.keys(rest).length) next[name] = rest; else delete next[name];
         }
         return next;
@@ -904,7 +912,8 @@ export default function LegacyOrderGeneration({ session, hidden }) {
               <th title="Min days of cover (blank = store/warehouse default)">Min</th>
               <th title="Max days of cover (blank = store/warehouse default)">Max</th>
               <th title="Only products sold in the last N days are ordered">Recency</th>
-              <th title="Fast-mover rule for this run: the top products by bills get the fast days plan (F-min / F-max, default 8/10) instead of Min/Max, and products whose stock already covers F-min days are left out of the order. Ticked = the store's saved setting; change the tick or the days for this run, or Save them as the store default.">⚡ Fast (F-min / F-max)</th>
+              <th title="Fast-mover rule for this run: the top products by bills get the fast days plan (F-min / F-max, default 8/10) instead of Min/Max, and products whose stock already covers F-min days are left out of the order. Ticked = the store's saved setting; change the tick or the days for this run, or Save them as the store default. An HO order (Min days over 25) never uses it.">⚡ Fast (F-min / F-max)</th>
+              <th title="How many top-selling products (by bills in 90 days) the fast rule covers. Default 100; change it for this run, or Save as default.">Top N</th>
               <th className="trp-left">Current order</th>
               <th title="How Order Process compares the new order. Saved for the store.">Compare mode</th>
               <th className="trp-left lgo-status-col">Status</th>
@@ -921,7 +930,7 @@ export default function LegacyOrderGeneration({ session, hidden }) {
                   <td className="lgo-check-col">
                     <input type="checkbox" aria-label={`Select every store in ${g.name}`} checked={allOn} disabled={!idle.length} onChange={(e) => toggle(idle, e.target.checked)} />
                   </td>
-                  <td colSpan={12} className="trp-left">
+                  <td colSpan={13} className="trp-left">
                     {g.name} <span className="lgo-muted">· {g.stores.length} store{g.stores.length > 1 ? 's' : ''}</span>
                   </td>
                 </tr>,
@@ -1013,6 +1022,22 @@ export default function LegacyOrderGeneration({ session, hidden }) {
                           );
                         })()}
                       </td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        {warehouse ? <span className="lgo-muted">—</span> : (() => {
+                          const f = fastRules[name];
+                          const saved = f?.top_n ?? FAST_DEFAULT.top_n;
+                          const on = typeof c.fast === 'boolean' ? c.fast : Boolean(f?.enabled);
+                          return (
+                            <input
+                              className={`lgo-num lgo-num-top${c.fastTop && Number(c.fastTop) !== Number(saved) ? ' lgo-num-override' : ''}`}
+                              inputMode="numeric" aria-label={`${name} fast top N products`} value={c.fastTop ?? String(saved)}
+                              disabled={busy || !on}
+                              title={`Top ${saved} products by bills (saved). Change for this run, or Save as default.`}
+                              onChange={(e) => patchCfg(name, { fastTop: e.target.value.replace(/D/g, '').slice(0, 4) })}
+                            />
+                          );
+                        })()}
+                      </td>
                       <td className="trp-left">
                         {head?.order_id != null ? (
                           <span>
@@ -1060,7 +1085,7 @@ export default function LegacyOrderGeneration({ session, hidden }) {
               ];
             })}
             {!loading && !visibleGroups.length && (
-              <tr><td colSpan={11} className="lgo-muted">No active OrderNMC stores.</td></tr>
+              <tr><td colSpan={12} className="lgo-muted">No active OrderNMC stores.</td></tr>
             )}
           </tbody>
         </table>
