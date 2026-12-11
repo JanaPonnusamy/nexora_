@@ -81,6 +81,18 @@ SELECT ProductCode, base_qty, free_qty FROM (
 ) x WHERE rn = 1 AND base_qty > 0
 """
 
+# A year of receipts per product (one GRN's base packs; supplier bills and
+# NMW transfers) -- what M.buy_units learns the billing unit / usual box from.
+_BUY_UNITS_SQL = """
+SELECT pt.ProductCode, SUM(pt.StockReceived) AS base_qty
+FROM dbo.PurchaseTrans pt WITH (NOLOCK)
+WHERE pt.StoreName = ? AND pt.GRNDate >= DATEADD(day, -365, GETDATE())
+  AND pt.ProductCode IN (SELECT CAST(om.ProductCode AS int) FROM dbo.OrderManagement om
+                         WHERE om.StoreName = ? AND om.OrderId = ? AND om.ProductCode IS NOT NULL)
+GROUP BY pt.ProductCode, pt.InvoiceSeries, pt.Grnnumber
+HAVING SUM(pt.StockReceived) > 0
+"""
+
 _model_cache = {}            # tenant_id (None = HO-wide) -> (loaded at, model)
 _model_lock = threading.Lock()
 _run_lock = threading.Lock()
@@ -182,22 +194,34 @@ def score_order(store_name, order_id=None):
         cases = {int(r[0]): (float(r[1] or 0), float(r[2] or 0)) for r in lcur.fetchall()}
         case_base = np.array([cases.get(int(pc), (0.0, 0.0))[0] for pc in cur["pc"]])
         case_free = np.array([cases.get(int(pc), (0.0, 0.0))[1] for pc in cur["pc"]])
-        qty = M.case_round(raw, case_base, case_free)
+        lcur.execute(_BUY_UNITS_SQL, store_name, store_name, int(order_id))
+        grns = {}
+        for r in lcur.fetchall():
+            grns.setdefault(int(r[0]), []).append(float(r[1] or 0))
+        units = {pc: M.buy_units(b) for pc, b in grns.items()}
+        mult = np.array([units.get(int(pc), (1.0, 0.0))[0] for pc in cur["pc"]])
+        box = np.array([units.get(int(pc), (1.0, 0.0))[1] for pc in cur["pc"]])
+        # Owner rule (2026-12-11): billing unit + one usual box; a scheme case
+        # (last GRN with free) still rounds to that case.
+        bu_q, bu_step = M.buy_unit_round(raw, rate, cur["stock"], cur["pending"], cur["line_su"], mult, box)
+        scheme = case_free > 0
+        qty = np.where(scheme, M.case_round(bu_q, case_base, case_free), bu_q)
         # Owner rule (2026-12-10): a line with no stock and nothing on the way
         # keeps at least 1 pack, even when the forecast says no sale.
         empty = (cur["stock"].to_numpy(dtype=np.float64) + cur["pending"].to_numpy(dtype=np.float64)) <= 0
         raw = np.where(empty, np.maximum(raw, 1.0), raw)
-        qty = np.where(empty, np.maximum(qty, 1.0), qty)
+        qty = np.where(empty, np.maximum(qty, np.where(scheme, 1.0, mult)), qty)
         detail = cur[list(_DETAIL_FIELDS)].to_numpy(dtype=np.float64)
         rows = [
             (store_name, int(order_id), int(pc), float(q), round(float(d), 3), int(hh),
              float(st), float(pe), float(s28), version,
              json.dumps({"su": float(su), "org_units": float(ou), "raw": float(rq),
                          "case": float(cb), "case_free": float(cf), "min1": 1,
+                         "bu": int(bs), "bu_q": float(bq), "mult": float(mu), "box": float(bo),
                          **{k: round(float(v), 2) for k, v in zip(_DETAIL_FIELDS, dv)}}))
-            for pc, q, d, hh, st, pe, s28, su, ou, dv, rq, cb, cf in zip(
+            for pc, q, d, hh, st, pe, s28, su, ou, dv, rq, cb, cf, bs, bq, mu, bo in zip(
                 cur["pc"], qty, demand, h, cur["stock"], cur["pending"], cur["s28"],
-                cur["line_su"], cur["org_units"], detail, raw, case_base, case_free)
+                cur["line_su"], cur["org_units"], detail, raw, case_base, case_free, bu_step, bu_q, mult, box)
         ]
         lcur.execute("DELETE FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
                      store_name, int(order_id))
@@ -227,8 +251,8 @@ def suggestions(store_name, order_id=None):
             order_id = row[0] if row else None
         if order_id is None:
             return {"order_id": None, "model_version": None, "items": {}}
-        # Rows scored before the Detail column / case rounding / min-1 rule are scored again once.
-        cur.execute("SELECT ISNULL(SUM(CASE WHEN Detail LIKE '%\"min1\"%' THEN 0 ELSE 1 END), 0) + CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END "
+        # Rows scored before the Detail column / case rounding / min-1 / billing-unit rule are scored again once.
+        cur.execute("SELECT ISNULL(SUM(CASE WHEN Detail LIKE '%\"bu\"%' THEN 0 ELSE 1 END), 0) + CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END "
                     "FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
                     store_name, int(order_id))
         stale = cur.fetchone()[0]

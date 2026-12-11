@@ -100,6 +100,57 @@ def case_round(packs, case_base, case_free):
     return np.where(use, cases * base, q) + 0.0
 
 
+BUY_UNIT_SHARE = 0.75   # share of a year's GRNs that must be whole multiples of the billing unit
+BOX_SHARE = 0.35        # the usual box = the most common GRN qty, at least this share of GRNs
+BOX_DAYS = 3.0          # more than one box only when this many days' need is above a box
+
+
+def buy_units(base_qtys):
+    """(billing unit, usual box) in packs, learned from one product's GRN qtys
+    at one store over a year (owner 2026-12-11: Levolin respules billed in 6,
+    Budecort 5, Zenegra 100 in 3, Hansaplast from NMW by the jar of 100,
+    Dolo one box of 30/32). Billing unit = the biggest qty that 75% of the
+    GRNs are whole multiples of; usual box = the most common GRN qty. Fewer
+    than 3 GRNs learn nothing: (1, 0)."""
+    b = np.asarray(base_qtys, dtype=np.float64)
+    b = b[b > 0]
+    if len(b) < 3:
+        return 1.0, 0.0
+    mult = 1.0
+    for m in sorted({float(x) for x in b if x >= 2 and float(x).is_integer()}, reverse=True):
+        if (np.mod(b, m) == 0).mean() >= BUY_UNIT_SHARE:
+            mult = m
+            break
+    v, n = np.unique(b, return_counts=True)
+    k = int(n.argmax())
+    box = float(v[k]) if v[k] > 1 and n[k] >= 3 and n[k] / len(b) >= BOX_SHARE else 0.0
+    return mult, box
+
+
+def buy_unit_round(packs, rate, stock, pending, su, mult, box, days=BOX_DAYS):
+    """Order the way the product is bought. The store orders every day, so a
+    product bought in a usual box gets whole boxes, one unless the next `days`
+    need more -- not the whole cover ("Dolo: don't dump 30 days, order the box
+    of 30/32"); under half a box stays loose. Then whole billing units
+    (nearest, at least one).
+    Returns (packs, step): step 1 = box rule, 2 = billing unit, 3 = both."""
+    q = np.asarray(packs, dtype=np.float64)
+    rate = np.asarray(rate, dtype=np.float64)
+    have = np.asarray(stock, dtype=np.float64) + np.asarray(pending, dtype=np.float64)
+    su = np.maximum(np.asarray(su, dtype=np.float64), 1.0)
+    mult = np.maximum(np.nan_to_num(np.asarray(mult, dtype=np.float64)), 1.0)
+    box = np.nan_to_num(np.asarray(box, dtype=np.float64))
+    soon = np.ceil(np.maximum(rate * days - have, 0.0) / su - 1e-9)
+    cap_to = np.maximum(1.0, np.ceil(soon / np.where(box > 0, box, 1.0) - 1e-9)) * box
+    boxes = np.floor(q / np.where(box > 0, box, 1.0) + 0.5) * box
+    capped = (box > 1) & (q >= box * 0.5)
+    q1 = np.where(capped, np.minimum(np.maximum(boxes, box), cap_to), q)
+    use = (mult > 1) & (q1 > 0)
+    q2 = np.where(use, np.maximum(mult, np.floor(q1 / mult + 0.5) * mult), q1)
+    step = np.where(capped & (q1 != q), 1, 0) + np.where(use & (q2 != q1), 2, 0)
+    return q2 + 0.0, step
+
+
 def fit(X, y, w, alpha, X_val=None, y_val=None, rounds=800, params=None):
     import lightgbm as lgb
 
