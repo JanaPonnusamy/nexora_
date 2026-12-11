@@ -85,7 +85,7 @@ WHERE p.store_id = ?
 
 _LINES_SQL = """
 SELECT CAST(b.ProductCode AS int) AS pc, b.OrderId, b.TotalStock, b.SaleUnit, b.PurchasePrice,
-       b.OrderQty, b.OrgOrderQty, b.Status, b.SkipReason, h.MinDays, h.MaxDays
+       b.OrderQty, b.OrgOrderQty, b.Status, b.SkipReason, b.WantedType, h.MinDays, h.MaxDays
 FROM dbo.{table} b
 LEFT JOIN dbo.OrderHeaderDetails h ON h.StoreName = b.StoreName AND h.OrderId = b.OrderId
 WHERE b.StoreName = ? AND b.OrderId >= ? AND b.ProductCode IS NOT NULL{extra}
@@ -364,6 +364,9 @@ def line_frame(hist, lines, store_idx, unit_map, is_wh):
     t = (ts.dt.normalize() - pd.Timestamp(hist.d0)).dt.days.to_numpy(dtype=np.int64)
     max_d = _num(lines["MaxDays"], np.nan)
     h = np.where(np.isnan(max_d) | (max_d <= 0), DEFAULT_DAYS[bool(is_wh)][1], max_d)
+    # Fast-mover lines ("Fast Mover 7/11 Days") cover their own max days, not the order's.
+    fast_d = _num(lines["WantedType"].astype(str).str.extract(r"Fast Mover\s*\d+\s*/\s*(\d+)", expand=False), np.nan)
+    h = np.where(fast_d > 0, fast_d, h)
     h = np.clip(h, 1, 60).astype(np.int64)
     f = hist.features(i, t, h, store_idx, unit_map, ts.dt.weekday.to_numpy(np.float64),
                       ts.dt.month.to_numpy(np.float64), ts.dt.day.to_numpy(np.float64))
