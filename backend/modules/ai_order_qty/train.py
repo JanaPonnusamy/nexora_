@@ -235,6 +235,7 @@ def main(argv=None):
     ap.add_argument("--stores", default="")
     ap.add_argument("--save", action="store_true")
     ap.add_argument("--alphas", default="")
+    ap.add_argument("--tenant", default="", help="save as this tenant's own model (train on its stores only)")
     args = ap.parse_args(argv)
     stores = [s.strip() for s in args.stores.split(",") if s.strip()] or None
     alphas = tuple(float(a) for a in args.alphas.split(",") if a.strip()) or ALPHAS
@@ -249,10 +250,10 @@ def main(argv=None):
     print("numpy/LightGBM parity (max abs diff):", parity(booster, te))
     meta = {"features": F.FEATURES, "units": units, "store_index": store_index, "alpha": alpha,
             "rounds": rounds, "rows": len(snaps), "trained_until": str(today_midnight().date()),
-            "backtest": report}
+            "backtest": report, "tenant_id": args.tenant.upper() or None, "stores": list(store_index)}
     conn = get_connection()
     try:
-        version = M.save(conn, M.to_compact(booster), alpha, meta)
+        version = M.save(conn, M.to_compact(booster), alpha, meta, tenant_id=args.tenant.upper() or None)
     finally:
         conn.close()
     print("saved + activated", version)

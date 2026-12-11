@@ -81,7 +81,7 @@ SELECT ProductCode, base_qty, free_qty FROM (
 ) x WHERE rn = 1 AND base_qty > 0
 """
 
-_model_cache = {"at": 0.0, "value": None}
+_model_cache = {}            # tenant_id (None = HO-wide) -> (loaded at, model)
 _model_lock = threading.Lock()
 _run_lock = threading.Lock()
 _retry_after = {}           # order key -> time; orders that could not be scored
@@ -106,16 +106,31 @@ def client_enabled(client):
     return (client or "").strip().lower() in enabled_clients()
 
 
-def active_model(max_age=600):
+def active_model(max_age=600, tenant_id=None):
+    """The tenant's own model, else the HO-wide one (None when neither)."""
+    key = (tenant_id or "").upper() or None
     with _model_lock:
-        if time.time() - _model_cache["at"] > max_age:
+        at, value = _model_cache.get(key, (0.0, None))
+        if time.time() - at > max_age:
             conn = get_connection()
             try:
-                _model_cache["value"] = M.load_active(conn)
+                value = M.load_active(conn, key)
             finally:
                 conn.close()
-            _model_cache["at"] = time.time()
-        return _model_cache["value"]
+            _model_cache[key] = (time.time(), value)
+        return value
+
+
+def _any_model():
+    """True when any model (HO-wide or a tenant's own) is active here."""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("IF OBJECT_ID('dbo.ai_order_qty_models') IS NULL SELECT 0 "
+                    "ELSE SELECT COUNT(*) FROM dbo.ai_order_qty_models WHERE is_active = 1")
+        return cur.fetchone()[0] > 0
+    finally:
+        conn.close()
 
 
 def _ensure_table(cur):
@@ -126,10 +141,6 @@ def _ensure_table(cur):
 def score_order(store_name, order_id=None):
     """Score one order (default: the store's current one) and store the rows.
     Returns {'order_id', 'model_version', 'lines'} or None without a model."""
-    loaded = active_model()
-    if loaded is None:
-        return None
-    version, _alpha, meta, forest = loaded
     lconn = T.legacy_connection()
     pconn = get_connection()
     pconn.timeout = 0
@@ -141,11 +152,15 @@ def score_order(store_name, order_id=None):
             row = lcur.fetchone()
             order_id = row[0] if row else None
             if order_id is None:
-                return {"order_id": None, "model_version": version, "lines": 0}
+                return {"order_id": None, "model_version": None, "lines": 0}
         store = T.store_meta(pcur, store_name)
         if store is None:
-            return {"order_id": int(order_id), "model_version": version, "lines": 0}
+            return {"order_id": int(order_id), "model_version": None, "lines": 0}
         store_id, tenant_id, is_wh = store
+        loaded = active_model(tenant_id=tenant_id)
+        if loaded is None:
+            return None
+        version, _alpha, meta, forest = loaded
         today = T.today_midnight()
         lines = T.F.load_lines(lcur, store_name, today - dt.timedelta(days=HISTORY_LINES_DAYS),
                                current_order_id=order_id)
@@ -241,7 +256,7 @@ def run_once():
     """Score every current order that has lines without an AI row."""
     from modules.legacy_order import database
 
-    if active_model() is None:
+    if not _any_model():
         return {}
     done = {}
     with _run_lock:
@@ -300,7 +315,7 @@ def maybe_retrain(now=None):
             return False
     logger.info("AI order qty: weekly retrain starting")
     T.main(["--save"])
-    _model_cache["at"] = 0.0
+    _model_cache.clear()
     return True
 
 

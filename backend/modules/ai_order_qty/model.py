@@ -125,32 +125,46 @@ CREATE TABLE dbo.ai_order_qty_models (
     alpha float NOT NULL,
     meta nvarchar(max) NULL,
     model varbinary(max) NOT NULL
-)
+);
+IF COL_LENGTH('dbo.ai_order_qty_models', 'tenant_id') IS NULL
+ALTER TABLE dbo.ai_order_qty_models ADD tenant_id varchar(40) NULL
 """
 
 
-def save(conn, compact, alpha, meta, activate=True):
-    """Store a model in NEXORA_PLATFORM (zlib JSON); returns its version."""
+def save(conn, compact, alpha, meta, activate=True, tenant_id=None):
+    """Store a model in NEXORA_PLATFORM (zlib JSON); returns its version.
+    tenant_id = a tenant's own model (trained on its stores only); None = the
+    HO-wide model every tenant without its own one uses."""
     cur = conn.cursor()
     cur.execute(_TABLE_SQL)
     version = dt.datetime.now().strftime("ai-%Y%m%d-%H%M")
     blob = zlib.compress(json.dumps(compact, separators=(",", ":")).encode("utf-8"), 9)
     if activate:
-        cur.execute("UPDATE dbo.ai_order_qty_models SET is_active = 0 WHERE is_active = 1")
-    cur.execute("INSERT INTO dbo.ai_order_qty_models (version, is_active, alpha, meta, model) VALUES (?, ?, ?, ?, ?)",
-                version, 1 if activate else 0, float(alpha), json.dumps(meta, default=str), blob)
+        cur.execute("UPDATE dbo.ai_order_qty_models SET is_active = 0 "
+                    "WHERE is_active = 1 AND ISNULL(tenant_id, '') = ISNULL(?, '')", tenant_id)
+    cur.execute("INSERT INTO dbo.ai_order_qty_models (version, is_active, alpha, meta, model, tenant_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                version, 1 if activate else 0, float(alpha), json.dumps(meta, default=str), blob, tenant_id)
     conn.commit()
     return version
 
 
-def load_active(conn):
-    """(version, alpha, meta, Forest) of the active model, or None."""
+def load_active(conn, tenant_id=None):
+    """(version, alpha, meta, Forest) of the active model, or None: the
+    tenant's own model when it has one, else the HO-wide one."""
     cur = conn.cursor()
-    cur.execute("SELECT OBJECT_ID('dbo.ai_order_qty_models')")
-    if cur.fetchone()[0] is None:
+    cur.execute("SELECT OBJECT_ID('dbo.ai_order_qty_models'), COL_LENGTH('dbo.ai_order_qty_models', 'tenant_id')")
+    table, has_tenant = cur.fetchone()
+    if table is None:
         return None
-    cur.execute("SELECT TOP 1 version, alpha, meta, model FROM dbo.ai_order_qty_models "
-                "WHERE is_active = 1 ORDER BY model_id DESC")
+    if has_tenant is None:
+        cur.execute("SELECT TOP 1 version, alpha, meta, model FROM dbo.ai_order_qty_models "
+                    "WHERE is_active = 1 ORDER BY model_id DESC")
+    else:
+        cur.execute("SELECT TOP 1 version, alpha, meta, model FROM dbo.ai_order_qty_models "
+                    "WHERE is_active = 1 AND (tenant_id IS NULL OR tenant_id = ?) "
+                    "ORDER BY CASE WHEN tenant_id IS NULL THEN 1 ELSE 0 END, model_id DESC",
+                    (tenant_id or "").upper() or None)
     row = cur.fetchone()
     if not row:
         return None
