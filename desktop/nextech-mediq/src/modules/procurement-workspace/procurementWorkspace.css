@@ -2314,3 +2314,9 @@ html[data-density="compact"] .pw-stat--value > b { font-size: 14px; }
 .pw-screenfit-row, .pw-screenfit-keep { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .pw-screenfit-keep { padding: 4px 6px; border: 1px solid var(--nx-warning, #d97706); border-radius: 6px; font-size: 12px; font-weight: 700; }
 .pw-screenfit-msg { color: var(--nx-warning-ink, #b45309); }
+/* Row 2 never draws over itself at any width (2026-12-11: Esc / Skip sat on
+   the Normal / AI order switch). A nowrap row with a flex-end group spills
+   that group LEFT over the controls before it, so the row wraps instead and
+   the right-hand group never shrinks below its own widest piece. */
+.pw-screen .pw-filterbar { flex-wrap: wrap; }
+.pw-screen .pw-filter-end { flex-wrap: wrap; row-gap: 6px; min-width: min-content; }
