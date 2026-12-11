@@ -270,10 +270,14 @@ export function OwSupplierPicker({ suppliers, value, onChange, loadError = '', l
   const inputRef = useRef(null);
   const listRef = useRef(null);
 
+  // Capture phase: runs before React's own handlers re-render. In the bubble
+  // phase the ▼ switch button had already unmounted (it shows only while the
+  // list is closed), so its click counted as "outside" and closed the list it
+  // had just opened -- picking another supplier did nothing (2026-12-11).
   useEffect(() => {
     function onDoc(e) { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false); }
-    document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
+    document.addEventListener('mousedown', onDoc, true);
+    return () => document.removeEventListener('mousedown', onDoc, true);
   }, []);
 
   // Name OR code, substring, case-insensitive on BOTH sides -- supplier codes
