@@ -44,6 +44,13 @@ def test_empty_read_never_pushes(monkeypatch):
     assert sps.push_tenant(None) == []
 
 
+def test_only_listed_warehouses_are_pushed(monkeypatch):
+    monkeypatch.setenv("LEGACY_STOCK_PUSH_SOURCES", "shp")
+    assert sps._source_allowed("SHP") and not sps._source_allowed("MWH")
+    monkeypatch.delenv("LEGACY_STOCK_PUSH_SOURCES")
+    assert sps._source_allowed("MWH")
+
+
 def test_loop_is_off_unless_enabled(monkeypatch):
     monkeypatch.delenv("LEGACY_STOCK_PUSH_ENABLED", raising=False)
     monkeypatch.setattr(sps, "_started", False)

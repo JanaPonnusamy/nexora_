@@ -21,7 +21,10 @@ has it.
 
 Env: LEGACY_STOCK_PUSH_ENABLED=1 turns it on (off by default, so a release
 never starts pushing on an HO that did not ask for it),
-LEGACY_STOCK_PUSH_CHECK_MINUTES (default 5).
+LEGACY_STOCK_PUSH_SOURCES (comma list of warehouse store names, e.g. SHP;
+empty = every tenant's warehouse -- .32 serves SUCCESS/MWH too, which must
+not be pushed or mailed to SMS's address), LEGACY_STOCK_PUSH_CHECK_MINUTES
+(default 5).
 """
 from __future__ import annotations
 
@@ -65,6 +68,11 @@ def _int_env(name, default):
 
 def _enabled():
     return os.getenv("LEGACY_STOCK_PUSH_ENABLED", "").strip().lower() in ("1", "true", "yes")
+
+
+def _source_allowed(name):
+    allowed = {s.strip().upper() for s in os.getenv("LEGACY_STOCK_PUSH_SOURCES", "").split(",") if s.strip()}
+    return not allowed or (name or "").strip().upper() in allowed
 
 
 def changes(previous, rows):
@@ -204,7 +212,7 @@ def push_tenant(tenant_id):
 
     stores = repository.list_stores(active_only=True)
     warehouses = [s for s in stores if service.is_warehouse_store(s["store_name"])]
-    if not warehouses:
+    if not warehouses or not _source_allowed(warehouses[0]["store_name"]):
         return []
     source = repository.get_store(warehouses[0]["store_name"]) or warehouses[0]
     name = source["store_name"]
