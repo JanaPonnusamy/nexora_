@@ -2264,3 +2264,10 @@ button.pw-price:focus-visible { outline: 2px solid var(--nx-accent); outline-off
 .sg-net-class--slow, .sg-net-class--new, .sg-net-class--ok { background: var(--nx-surface-sunk); color: var(--nx-text-soft); }
 .sg-net-near { color: var(--nx-danger); font-weight: 700; }
 .sg-net-assign { width: auto; min-width: 44px; min-height: 22px; padding: 2px 8px; font-size: 11px; }
+
+/* Row 2 never draws over itself at any width (2026-12-11: Esc / Skip sat on
+   the Normal / AI order switch). A nowrap row with a flex-end group spills
+   that group LEFT over the controls before it, so the row wraps instead and
+   the right-hand group never shrinks below its own widest piece. */
+.pw-screen .pw-filterbar { flex-wrap: wrap; }
+.pw-screen .pw-filter-end { flex-wrap: wrap; row-gap: 6px; min-width: min-content; }
