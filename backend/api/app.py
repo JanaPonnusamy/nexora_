@@ -597,6 +597,17 @@ def _start_legacy_saturday_order_on_startup():
         print("[SATURDAY_ORDER] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_legacy_stock_push_on_startup():
+    # Re-pushes the warehouse's current stock to every store's SupplierStock hourly
+    # so it is never the previous order's list. See legacy_order/stock_push_scheduler.py.
+    try:
+        from modules.legacy_order import stock_push_scheduler
+        stock_push_scheduler.start_background_loop()
+    except Exception:
+        import traceback
+        print("[STOCK_PUSH] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_legacy_morning_order_on_startup():
     # Morning auto order: one order per store per day once its agent is online
     # and today's bills are synced (off until enabled per tenant in Legacy

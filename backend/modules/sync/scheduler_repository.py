@@ -169,6 +169,31 @@ def count_active_syncs(cur):
     return cur.fetchone()[0]
 
 
+AGENT_OFFLINE_SECONDS = 90  # same silence that _reap_stale_executions treats as a dead agent
+
+
+def failed_and_offline(cur, store_id):
+    """(last_sync_failed, agent_offline) for one store. The last FINISHED sync
+    (COMPLETED/FAILED) decides the first; the agent is offline when its
+    heartbeat (dbo.store_agent_registry) is missing or older than
+    AGENT_OFFLINE_SECONDS, by the DB clock that writes both."""
+    cur.execute(
+        "SELECT TOP 1 execution_status FROM dbo.sync_execution "
+        "WHERE store_id = ? AND execution_status IN ('COMPLETED','FAILED') "
+        "ORDER BY COALESCE(completed_at, started_at) DESC",
+        (store_id,),
+    )
+    row = cur.fetchone()
+    failed = bool(row) and row[0] == "FAILED"
+    cur.execute(
+        "SELECT DATEDIFF(SECOND, MAX(last_heartbeat), GETDATE()) FROM dbo.store_agent_registry "
+        "WHERE store_id = ? AND is_active = 1",
+        (store_id,),
+    )
+    age = cur.fetchone()[0]
+    return failed, age is None or age > AGENT_OFFLINE_SECONDS
+
+
 def mark_schedule_fired(cur, schedule_id):
     cur.execute(
         "UPDATE dbo.sync_schedule SET last_run_at = GETDATE() WHERE schedule_id = ?",

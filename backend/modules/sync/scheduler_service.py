@@ -24,6 +24,13 @@ MAX_CONCURRENT_SYNCS = int(os.getenv("NEXORA_SYNC_MAX_CONCURRENT", "2"))
 TICK_SECONDS = int(os.getenv("NEXORA_SYNC_TICK_SECONDS", "30"))
 
 _last_tick = {"at": None, "summary": None, "error": None}
+
+# Owner rule 2026-12-11, all tenants and stores: once a store's sync fails
+# while its agent is offline, stop creating scheduled syncs for it (SHP's agent
+# was off 22:30-07:30 and every 30-minute slot still made a sync that failed)
+# and start one as soon as the agent's heartbeat is back, not at the next slot.
+# Store ids held this way; a restart re-derives the hold from the DB.
+_held = set()
 _stop_event = threading.Event()
 _thread = None
 
@@ -122,16 +129,29 @@ def _run_tick_locked(conn):
     remaining_slots = max(0, MAX_CONCURRENT_SYNCS - active)
     now = _dt.datetime.now()
 
-    claimed = queued = skipped = 0
+    claimed = queued = skipped = held = 0
+    resumed = set()
     for schedule in schedules:
         slot = current_grid_slot(schedule["interval_minutes"], now)
         if slot is None:
             continue
         stores = repo.resolve_stores(cur, schedule["tenant_id"], schedule["store_id"])
         for store in stores:
+            store_slot = slot
+            action = _hold_action(cur, store)
+            if action == "HOLD":
+                held += 1
+                continue
+            if action == "RESUME":
+                resumed.add(store["store_id"])
+            if store["store_id"] in resumed and repo.get_slot_execution(
+                    cur, store["store_id"], schedule["schedule_id"], slot) is not None:
+                # back online after a held failure and this slot is used up:
+                # sync now, not at the next slot
+                store_slot = now.replace(second=0, microsecond=0)
             has_slot = remaining_slots > 0
             try:
-                result = repo.dispatch(schedule, store, slot, has_slot)
+                result = repo.dispatch(schedule, store, store_slot, has_slot)
             except Exception:
                 _log("[SYNC] Dispatch failed | Store: %s | Schedule: %s\n%s"
                      % (store["store_code"], schedule["schedule_name"], _safe_tb()))
@@ -164,7 +184,25 @@ def _run_tick_locked(conn):
 
     conn.commit()
     return {"ran": True, "schedules": len(schedules), "claimed": claimed,
-            "queued": queued, "skipped": skipped}
+            "queued": queued, "skipped": skipped, "held": held}
+
+
+def _hold_action(cur, store):
+    """HOLD: the last sync failed and the agent is offline -- create nothing.
+    RESUME: the agent is back after a hold. None: dispatch as usual."""
+    store_id = store["store_id"]
+    failed, offline = repo.failed_and_offline(cur, store_id)
+    if failed and offline:
+        if store_id not in _held:
+            _held.add(store_id)
+            _log("[SYNC] Held - last sync failed and agent is offline; waiting for its heartbeat | Store: %s"
+                 % store["store_code"])
+        return "HOLD"
+    if store_id in _held:
+        _held.discard(store_id)
+        _log("[SYNC] Agent heartbeat back - starting sync now | Store: %s" % store["store_code"])
+        return "RESUME"
+    return None
 
 
 def _loop():
