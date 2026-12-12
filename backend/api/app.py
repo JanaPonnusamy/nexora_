@@ -8,8 +8,12 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from api import accept_guard
 from config.database import get_connection
 from config.security import decode_access_token, decode_setup_token
+
+# Before uvicorn opens :8000 - one client's failed connect must not close it.
+accept_guard.install()
 
 # Force correct static MIME types at startup. StaticFiles resolves Content-Type
 # via mimetypes.guess_type, which on Windows reads the registry where .js is

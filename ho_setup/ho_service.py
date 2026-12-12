@@ -11,8 +11,10 @@ Also runnable from source for development:
     python -m ho_setup.ho_service start|stop|remove|selftest
 """
 import os
+import socket
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -30,6 +32,11 @@ from . import (
     SERVICE_DISPLAY_NAME,
     SERVICE_NAME,
 )
+
+
+# Listener watchdog: probe every 30s, exit after 4 straight misses (~2 min).
+_WATCH_INTERVAL = 30
+_WATCH_MISSES = 4
 
 
 def _install_root():
@@ -106,12 +113,44 @@ class HoBackendService(win32serviceutil.ServiceFramework):
         _prepare_environment()
         self.worker = threading.Thread(target=self._guarded_run, daemon=True)
         self.worker.start()
+        threading.Thread(target=self._listener_watchdog, daemon=True).start()
         # Tell the SCM startup is complete -- without this the service sits in
         # START_PENDING (sc query shows STATE: 2) until the SCM's wait-hint
         # timeout kills it, which looks like a working service that simply
         # never opens its port (connection refused on /health).
         self.ReportServiceStatus(win32service.SERVICE_RUNNING)
         win32event.WaitForSingleObject(self.stop_event, win32event.INFINITE)
+
+    def _listener_watchdog(self):
+        """Exit the process if :port stops accepting while the service runs.
+
+        2026-12-12 on .32: asyncio closed the listening socket after one bad
+        accept, but the process (and its schedulers) kept running, so the
+        service stayed "Running" and nothing restarted it. A plain TCP connect
+        only fails when nothing is listening -- a busy backend still accepts
+        into the backlog -- so this never kills a slow-but-alive server.
+        Exiting non-zero lets SCM recovery / the Device Controller restart it.
+        """
+        port = int(os.environ.get("UNINEX_PORT", DEFAULT_PORT))
+        misses = 0
+        while True:
+            time.sleep(_WATCH_INTERVAL)
+            server = self.server
+            if server is None or not server.started or server.should_exit:
+                misses = 0  # still starting up, or stopping on purpose
+                continue
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=5).close()
+                misses = 0
+            except OSError as ex:
+                misses += 1
+                print(f"[HO] listener check {misses}/{_WATCH_MISSES} failed: {ex}")
+                if misses >= _WATCH_MISSES:
+                    servicemanager.LogErrorMsg(
+                        f"UniNexHO: port {port} stopped accepting connections; exiting for restart")
+                    print(f"[HO] port {port} not accepting -- exiting so the service restarts")
+                    sys.stdout.flush()
+                    os._exit(1)
 
     def _guarded_run(self):
         try:
