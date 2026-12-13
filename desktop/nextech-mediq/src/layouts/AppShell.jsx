@@ -10,6 +10,7 @@ import { isCompactView } from '../ui/viewFit.js';
 import { useOrderCacheSync } from '../modules/procurement-workspace/orderCacheSync.js';
 import { useOrderReadyWatch } from '../modules/procurement-workspace/orderReadyWatch.js';
 import { useDailySummarySender } from '../modules/procurement-workspace/dailySummarySender.js';
+import { useHoOutboxSender } from '../modules/procurement-workspace/hoOutboxSender.js';
 import { userPrefsMe } from '../services/legacyOrderService.js';
 import { canViewPurchase, isSuperAdmin } from '../navigation/access.js';
 
@@ -63,6 +64,8 @@ export function AppShell() {
     .filter((r) => String(r?.role_name || r?.role || '').toLowerCase().includes('purchase'))
     .map((r) => String(r?.store_code || '').trim().toUpperCase()).filter(Boolean))].slice(0, 4);
   useDailySummarySender({ storeCodes: pmStores, enabled: Boolean(waUser) && prefs?.default_product_type === 'Pharma' });
+  // Sends HO could not make with its own (logged-out) WhatsApp go out from the super admin's.
+  useHoOutboxSender({ enabled: Boolean(waUser) && isSuperAdmin(user) });
 
   function toggleCollapsed() {
     setCollapsed((value) => {
