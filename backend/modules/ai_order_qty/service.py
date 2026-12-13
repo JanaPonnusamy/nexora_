@@ -99,6 +99,7 @@ HAVING SUM(pt.StockReceived) > 0
 _model_cache = {}            # tenant_id (None = HO-wide) -> (loaded at, model)
 _model_lock = threading.Lock()
 _run_lock = threading.Lock()
+_order_locks = {}           # (store, order) -> lock: one scoring of an order at a time
 _retry_after = {}           # order key -> time; orders that could not be scored
 _started = False
 _ENABLED = os.getenv("AI_ORDER_QTY_LOOP", "1") != "0"
@@ -263,6 +264,28 @@ def score_order(store_name, order_id=None):
         pconn.close()
 
 
+def _order_lock(store_name, order_id):
+    """Scoring deletes and re-inserts an order's rows; two at once (the loop
+    and the screen, or two screen requests) collide on the primary key."""
+    with _model_lock:
+        return _order_locks.setdefault((str(store_name).upper(), int(order_id)), threading.Lock())
+
+
+def _stale(store_name, order_id):
+    """True when the order has no rows, or rows scored before the current
+    Detail fields (case rounding / min-1 / top-up / billing unit / monthly
+    customers) -- those are scored again once."""
+    lconn = T.legacy_connection()
+    try:
+        cur = lconn.cursor()
+        cur.execute("SELECT ISNULL(SUM(CASE WHEN Detail LIKE '%\"mc\"%' THEN 0 ELSE 1 END), 0) + CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END "
+                    "FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
+                    store_name, int(order_id))
+        return bool(cur.fetchone()[0])
+    finally:
+        lconn.close()
+
+
 def suggestions(store_name, order_id=None):
     """AI qty map for an order, scoring it first when it has no rows yet."""
     lconn = T.legacy_connection()
@@ -275,15 +298,11 @@ def suggestions(store_name, order_id=None):
             order_id = row[0] if row else None
         if order_id is None:
             return {"order_id": None, "model_version": None, "items": {}}
-        # Rows scored before the Detail column / case rounding / min-1 / top-up rule are scored again once.
-        cur.execute("SELECT ISNULL(SUM(CASE WHEN Detail LIKE '%\"mc\"%' THEN 0 ELSE 1 END), 0) + CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END "
-                    "FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
-                    store_name, int(order_id))
-        stale = cur.fetchone()[0]
     finally:
         lconn.close()
-    if stale and score_order(store_name, order_id) is None:
-        return {"order_id": int(order_id), "model_version": None, "items": {}}
+    with _order_lock(store_name, order_id):
+        if _stale(store_name, order_id) and score_order(store_name, order_id) is None:
+            return {"order_id": int(order_id), "model_version": None, "items": {}}
     lconn = T.legacy_connection()
     try:
         cur = lconn.cursor()
@@ -333,7 +352,8 @@ def run_once():
                     if _retry_after.get(key, 0) > time.time():
                         continue
                     try:
-                        done[key] = score_order(store_name, order_id)
+                        with _order_lock(store_name, order_id):
+                            done[key] = score_order(store_name, order_id)
                         if not (done[key] or {}).get("lines"):
                             _retry_after[key] = time.time() + 3600
                     except Exception:
