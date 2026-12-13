@@ -151,6 +151,62 @@ def buy_unit_round(packs, rate, stock, pending, su, mult, box, days=BOX_DAYS):
     return q2 + 0.0, step
 
 
+def monthly_need(mc_due, stock, pending, su, mult):
+    """Packs needed so stock + pending covers what the monthly customers are
+    due to buy in the window (owner 2026-12-11: "keep stock for monthly
+    customer bills"), in whole billing units."""
+    short = np.maximum(np.nan_to_num(np.asarray(mc_due, dtype=np.float64))
+                       - np.asarray(stock, dtype=np.float64) - np.asarray(pending, dtype=np.float64), 0.0)
+    packs = np.ceil(short / np.maximum(np.asarray(su, dtype=np.float64), 1.0) - 1e-9)
+    mult = np.maximum(np.asarray(mult, dtype=np.float64), 1.0)
+    return np.ceil(packs / mult - 1e-9) * mult + 0.0
+
+
+def unit_after_topup(qty, rule, mult):
+    """A top-up / cap (stock_topup) still has to be whole billing units: a
+    top-up under half a unit is not ordered yet (stock lasts a week; 10
+    plasters can't be bought when NMW bills the jar of 100)."""
+    q = np.asarray(qty, dtype=np.float64)
+    mult = np.maximum(np.nan_to_num(np.asarray(mult, dtype=np.float64)), 1.0)
+    use = (np.asarray(rule) > 0) & (mult > 1) & (q > 0)
+    whole = np.floor(q / mult + 0.5) * mult
+    return np.where(use, np.where(np.asarray(rule) == 1, whole, np.maximum(whole, mult)), q) + 0.0
+
+
+TOPUP_DAYS = 7.0                    # stock (+ pending) lasting this long = no rush
+TOPUP_SLOW, TOPUP_FAST = 5.0, 10.0  # top-up units: selling under / from 1 a day
+
+
+def stock_topup(qty, rate, stock, pending, su, case_base, buy_med, buy_max, days=TOPUP_DAYS):
+    """Single-unit lines (soaps, syrups, food; owner 2026-12-11: "Tedibar has
+    60+ and AI adds 20 -- send 5 or 10"). The store orders every day, so when
+    stock already lasts `days` the AI only tops up: 5 units for a product
+    selling under one a day, else 10, never above the usual purchase (median
+    of the last 5 GRNs), in whole cases when a case fits. Lower stock keeps
+    the forecast qty, capped at the biggest of the last 5 purchases (or a
+    week's need, if more).
+    Returns (qty, rule): rule 1 = top-up, 2 = purchase cap, 0 = unchanged."""
+    q = np.asarray(qty, dtype=np.float64)
+    rate = np.asarray(rate, dtype=np.float64)
+    have = np.asarray(stock, dtype=np.float64) + np.asarray(pending, dtype=np.float64)
+    single = np.asarray(su, dtype=np.float64) <= 1
+    med = np.nan_to_num(np.asarray(buy_med, dtype=np.float64))
+    mx = np.nan_to_num(np.asarray(buy_max, dtype=np.float64))
+    base = np.nan_to_num(np.asarray(case_base, dtype=np.float64))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        days_left = np.where(have <= 0, 0.0, np.where(rate > 0, have / np.where(rate > 0, rate, 1.0), np.inf))
+    top = np.where(rate < 1, TOPUP_SLOW, TOPUP_FAST)
+    top = np.where(med > 0, np.minimum(top, med), top)
+    top = np.where((base > 1) & (base <= top), np.floor(top / np.where(base > 0, base, 1.0)) * base, top)
+    top = np.maximum(top, 1.0)
+    topup = single & (days_left >= days) & (q > top)
+    # The cap never leaves less than `days` of stock.
+    mx = np.maximum(mx, np.ceil(rate * days - have - 1e-9))
+    cap = single & ~topup & (days_left < days) & (mx > 0) & (q > mx)
+    out = np.where(topup, top, np.where(cap, mx, q))
+    return out + 0.0, np.where(topup, 1, np.where(cap, 2, 0)), days_left
+
+
 def fit(X, y, w, alpha, X_val=None, y_val=None, rounds=800, params=None):
     import lightgbm as lgb
 

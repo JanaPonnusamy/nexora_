@@ -15,6 +15,12 @@ Per store, StoreHistory holds day-by-product matrices:
      (the same mapping as StockAtPurchase); used for out-of-stock days and to
      flag training windows where the shelf ran empty (sales under-state demand)
 
+Monthly customers (owner 2026-12-11): a named customer (bill CustomerCode,
+not walk-in 0) who bought the product on 3+ days in the year before, about
+monthly (median gap 20-45 days over the last 6 buys). mc_cust / mc_units =
+such customers and their usual units a month; mc_due = what they are due to
+buy in the order's window (last buy + their gap, from day t up to t+h).
+
 Features never use stock itself (low stock would teach "low sales"), only the
 out-of-stock day counts. Everything before day t is history; the target is
 sales on days [t+1, t+1+h).
@@ -43,7 +49,12 @@ FEATURES = [
     "s1", "s3", "s7", "s14", "s28", "s56", "s91", "s182", "s364",
     "b7", "b28", "b91", "ad28", "ad91", "mx28", "mx91", "ly_h", "ly_28", "lsd_days",
     "p28", "p91", "grn_days", "grn_units", "grn_sap", "oos28", "oos91", "hist_days",
+    "mc_cust", "mc_units", "mc_due",
 ]
+MC_GAP = (20.0, 45.0)       # median days between a monthly customer's buys
+MC_MIN_BUYS = 3             # buy days within the year before
+MC_RECENT = 6               # gaps / qtys looked at (the latest ones)
+MC_LATE = 15                # a due buy this many days late still counts as due
 
 _PSI_SQL = """
 SET NOCOUNT ON;
@@ -67,6 +78,24 @@ SELECT p.ProductCode, DATEDIFF(day, ?, p.grndate) AS di, p.ID, RTRIM(p.InvoiceSe
 FROM sync.PurchaseTrans p
 {join}
 WHERE p.store_id = ? AND p.grndate >= ?
+"""
+
+# Named-customer sales per product and day (walk-in bills carry CustomerCode 0).
+_CUST_SQL = """
+SET NOCOUNT ON;
+DECLARE @d0 datetime = ?;
+SELECT s.ProductCode, DATEDIFF(day, @d0, s.TransactionDate) AS di, LTRIM(RTRIM(h.CustomerCode)) AS cust,
+       SUM(s.Quantity) AS units
+FROM sync.SaleInformation h WITH (NOLOCK)
+JOIN sync.ProductSaleInformation s WITH (NOLOCK)
+  ON s.tenant_id = h.tenant_id AND s.store_id = h.store_id AND s.Bnumber = h.BNumber
+ AND s.TransactionDate >= h.BillDate AND s.TransactionDate < DATEADD(day, 1, h.BillDate)
+{join}
+WHERE h.tenant_id = ? AND h.store_id = ? AND h.BillDate >= @d0
+  AND h.CustomerCode IS NOT NULL AND LTRIM(RTRIM(h.CustomerCode)) NOT IN ('', '0')
+  AND ISNULL(s.TransactionValidity, 0) = 0 AND RTRIM(s.SeriesName) IN ({sale})
+GROUP BY s.ProductCode, DATEDIFF(day, @d0, s.TransactionDate), LTRIM(RTRIM(h.CustomerCode))
+HAVING SUM(s.Quantity) > 0
 """
 
 _PT_SQL = """
@@ -140,6 +169,7 @@ class StoreHistory:
         self.Z = np.zeros(shape, dtype=np.float32)
         self.attrs = None
         self.grn = None
+        self.mc = {}            # product row -> monthly-customer tables (see _fill_customers)
 
     @staticmethod
     def load_raw(cur, tenant_id, store_id, today, codes=None, history_days=HISTORY_DAYS):
@@ -158,7 +188,10 @@ class StoreHistory:
         join = _codes_join(cur, "p", codes)
         cur.execute(_PRODUCTS_SQL.format(join=join), store_id)
         prod = _rows(cur, ["pc", "su", "ptype", "unit", "mrp", "price"])
-        return {"d0": d0, "psi": psi, "pur": pur, "pt": pt, "prod": prod}
+        join = _codes_join(cur, "s", codes)
+        cur.execute(_CUST_SQL.format(join=join, sale=_in(SALE_SERIES)), d0, tenant_id, store_id)
+        cust = _rows(cur, ["pc", "di", "cust", "units"])
+        return {"d0": d0, "psi": psi, "pur": pur, "pt": pt, "prod": prod, "cust": cust}
 
     @staticmethod
     def raw_codes(raw):
@@ -171,6 +204,9 @@ class StoreHistory:
         h = cls(codes, raw["d0"], today, is_wh)
         part = {k: raw[k][raw[k]["pc"].isin(h.codes)].copy() for k in ("psi", "pur", "pt", "prod")}
         h._fill(part["psi"], part["pur"], part["pt"], part["prod"])
+        cust = raw.get("cust")
+        if cust is not None and len(cust):
+            h._fill_customers(cust[cust["pc"].isin(h.codes)])
         return h
 
     @classmethod
@@ -252,6 +288,65 @@ class StoreHistory:
         g["di"] = g["di"].astype("int64")
         self.grn = g.sort_values("di")
 
+    def _fill_customers(self, cust):
+        """Per (product, customer) with 3+ buy days: for k = buys before day t,
+        whether the customer is monthly then, their gap, usual units and last buy."""
+        cust = cust.assign(units=pd.to_numeric(cust["units"], errors="coerce").fillna(0))
+        cust = cust[cust["units"] > 0]
+        for (pc, _c), g in cust.groupby(["pc", "cust"], sort=False):
+            if len(g) < MC_MIN_BUYS:
+                continue
+            row = self.codes.get_loc(int(pc)) if int(pc) in self.codes else -1
+            if row < 0:
+                continue
+            g = g.sort_values("di")
+            e = g["di"].to_numpy(dtype=np.int64)
+            q = g["units"].to_numpy(dtype=np.float64)
+            n = len(e)
+            reg = np.zeros(n + 1, dtype=bool)
+            gap = np.zeros(n + 1)
+            qty = np.zeros(n + 1)
+            last = np.full(n + 1, -10 ** 6, dtype=np.int64)
+            for k in range(MC_MIN_BUYS, n + 1):
+                lo = max(0, k - MC_RECENT - 1)
+                days = e[lo:k]
+                days = days[days >= e[k - 1] - 365]
+                if len(days) < MC_MIN_BUYS:
+                    continue
+                gm = float(np.median(np.diff(days)))
+                if MC_GAP[0] <= gm <= MC_GAP[1]:
+                    reg[k], gap[k] = True, gm
+                    qty[k] = float(np.median(q[max(0, k - MC_RECENT):k]))
+                    last[k] = e[k - 1]
+            if reg.any():
+                self.mc.setdefault(row, []).append((e, reg, gap, qty, last))
+
+    def _customers(self, i, t, h):
+        """(mc_cust, mc_units, mc_due) for queries (i, t, h); buys before day t only."""
+        n = len(i)
+        cnt, units, due = np.zeros(n), np.zeros(n), np.zeros(n)
+        if not self.mc:
+            return cnt, units, due
+        order = np.argsort(i, kind="mergesort")
+        si = i[order]
+        starts = np.searchsorted(si, list(self.mc.keys()), side="left")
+        ends = np.searchsorted(si, list(self.mc.keys()), side="right")
+        for (row, pairs), a, b in zip(self.mc.items(), starts, ends):
+            if a == b:
+                continue
+            rows = order[a:b]
+            tt, hh = t[rows], h[rows]
+            for e, reg, gap, qty, last in pairs:
+                k = np.searchsorted(e, tt, side="left")
+                g = gap[k]
+                # A customer twice their gap late has stopped coming.
+                on = reg[k] & (tt - last[k] <= 2 * g)
+                nxt = last[k] + g
+                cnt[rows] += on
+                units[rows] += np.where(on, qty[k] * 30.0 / np.where(g > 0, g, 30.0), 0.0)
+                due[rows] += np.where(on & (nxt >= tt - MC_LATE) & (nxt < tt + 1 + hh), qty[k], 0.0)
+        return cnt, units, due
+
     # -- features ---------------------------------------------------------
     def _w(self, cs, i, t, w):
         return cs[i, t] - cs[i, np.maximum(t - w, 0)]
@@ -304,6 +399,7 @@ class StoreHistory:
         f["oos28"] = self._w(self.co, i, t, 28)
         f["oos91"] = self._w(self.co, i, t, 91)
         f["hist_days"] = np.clip(t - self.first_day[i], 0, 400).astype(np.float64)
+        f["mc_cust"], f["mc_units"], f["mc_due"] = self._customers(i, t, h)
         return pd.DataFrame(f)[FEATURES]
 
     def label(self, i, t, h):
