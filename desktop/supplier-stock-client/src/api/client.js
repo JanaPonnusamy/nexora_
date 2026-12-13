@@ -1584,6 +1584,27 @@ export const api = {
     return request(`/api/legacy-order/schedule/morning/${encodeURIComponent(tenantKey)}/alerts/${encodeURIComponent(alertId)}/result`, { ...peerOptions(peer, session), method: 'POST', body: JSON.stringify(result || {}) });
   },
 
+  // Sends HO could not make because its own WhatsApp is logged out
+  // (backend/modules/whatsapp/desktop_outbox.py); the super admin's app sends them.
+  hoWaOutboxPending(session, peer) {
+    return request('/api/whatsapp/desktop-outbox/pending', peerOptions(peer, session));
+  },
+  hoWaOutboxClaim(outboxId, session, peer) {
+    return request(`/api/whatsapp/desktop-outbox/${encodeURIComponent(outboxId)}/claim`, { ...peerOptions(peer, session), method: 'POST', body: '{}' });
+  },
+  async hoWaOutboxFile(outboxId, fileNo, session, peer) {
+    const settings = loadSettings();
+    const opts = peerOptions(peer, session);
+    const response = await fetch(joinUrl(opts.baseUrl || settings.apiBaseUrl, `/api/whatsapp/desktop-outbox/${encodeURIComponent(outboxId)}/files/${encodeURIComponent(fileNo)}`), {
+      headers: { ...authHeaders(opts.session), ...(opts.headers || {}) }
+    });
+    if (!response.ok) throw new Error(`Could not load the file (${response.status}).`);
+    return response.blob();
+  },
+  hoWaOutboxResult(outboxId, result, session, peer) {
+    return request(`/api/whatsapp/desktop-outbox/${encodeURIComponent(outboxId)}/result`, { ...peerOptions(peer, session), method: 'POST', body: JSON.stringify(result || {}) });
+  },
+
   // This app's WhatsApp profile + send log, reported to HO (waReporter.js).
   waClientHeartbeat(body, session) {
     return request('/api/wa-clients/heartbeat', { method: 'POST', session, body: JSON.stringify(body || {}) });

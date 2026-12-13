@@ -116,6 +116,31 @@ async function sendMorningAlert(wa, session, ho) {
   return true;
 }
 
+// Owner request 2026-12-13: when HO's own WhatsApp is logged out, its
+// distribution Excel / RG sheet / manual sends wait in HO's desktop outbox
+// (backend/modules/whatsapp/desktop_outbox.py) and go out from this WhatsApp.
+async function sendHoOutbox(wa, session, ho) {
+  let item;
+  try { item = (await api.hoWaOutboxPending(session, ho))?.pending; } catch { return false; }
+  if (!item?.chat) return false;
+  let claimed;
+  try { claimed = await api.hoWaOutboxClaim(item.outbox_id, session, ho); } catch { return false; }
+  let res;
+  try {
+    const files = [];
+    for (const f of claimed.files || []) {
+      files.push({ name: f.name, base64: await blobToBase64(await api.hoWaOutboxFile(item.outbox_id, f.file_no, session, ho)) });
+    }
+    res = await wa.send({ chat: claimed.chat, text: claimed.text || '', source: `ho-${claimed.source || 'send'}`, files });
+  } catch (err) {
+    res = { status: 'failed', error: err?.message || String(err) };
+  }
+  await api.hoWaOutboxResult(item.outbox_id, res?.status === 'sent'
+    ? { status: 'sent' }
+    : { status: 'failed', error: res?.error || 'not sent' }, session, ho).catch(() => {});
+  return true;
+}
+
 export function useOrderNoticeSender({ session, enabled }) {
   const busy = useRef(false);
 
@@ -133,6 +158,7 @@ export function useOrderNoticeSender({ session, enabled }) {
           if (isPeerUrl(ho) && !(await ensurePeerSession(ho))) continue;
           if (await sendOrderImage(wa, session, ho)) return;
           if (await sendMorningAlert(wa, session, ho)) return;
+          if (await sendHoOutbox(wa, session, ho)) return;
         }
       } finally {
         busy.current = false;

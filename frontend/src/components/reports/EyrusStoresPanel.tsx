@@ -63,7 +63,10 @@ export function EyrusStoresPanel({ tenantId, onClose }: { tenantId: string; onCl
       const blob = await reportsService.eyrusImage(tenantId, s.store_id)
       const file = new File([blob], eyrusFileName(s.store_code), { type: 'image/png' })
       const r = await whatsappService.sendChatFile(profileId, s.group_name, eyrusCaption(s.store_name), file)
-      mark(s.store_id, { state: 'done', text: r.message || `Sent to ${s.group_name}` })
+      // A failed send also comes back as 200 -- only "sent" is done.
+      if (r.status === 'sent') mark(s.store_id, { state: 'done', text: `Sent to ${s.group_name}` })
+      else if (r.status === 'queued_desktop') mark(s.store_id, { state: 'done', text: 'Queued: your Stock Client WhatsApp sends it' })
+      else mark(s.store_id, { state: 'error', text: r.message || 'Send failed' })
     } catch (err) {
       mark(s.store_id, { state: 'error', text: message(err, 'Send failed') })
     }

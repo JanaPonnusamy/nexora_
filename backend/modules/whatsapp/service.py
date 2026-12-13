@@ -898,6 +898,26 @@ def _dismiss_startup_dialogs(page: Any) -> None:
             pass
 
 
+class NotLinkedError(RuntimeError):
+    """HO's WhatsApp Web shows the QR page: the device is unlinked."""
+
+
+def _queue_for_desktop(chat: str, message: str, files: "list[tuple[str, bytes]]", source: str,
+                       ref: "tuple[str, str] | None") -> dict[str, Any]:
+    """HO's session is logged out: hand the message to the super admin's
+    desktop app instead of failing it (see desktop_outbox.py)."""
+    from . import desktop_outbox
+
+    ref_kind, ref_id = ref if ref else (None, None)
+    outbox_id = desktop_outbox.queue(chat, message, files, source, ref_kind, ref_id)
+    return {
+        "status": "queued_desktop",
+        "outbox_id": outbox_id,
+        "message": (f"HO WhatsApp is logged out -- queued for {chat}; the super admin's "
+                    "Stock Client WhatsApp sends it within a minute while it is open."),
+    }
+
+
 def _ensure_logged_in(page: Any, settings: dict[str, Any]) -> None:
     wait_seconds = max(int(settings.get("launch_wait_seconds", 15) or 15), 10)
     # A send?phone= link reloads the whole app; give that boot time to finish
@@ -913,7 +933,7 @@ def _ensure_logged_in(page: Any, settings: dict[str, Any]) -> None:
             "WhatsApp Web is still loading chats (the session is linked, no QR scan needed). "
             "Retry in a minute."
         )
-    raise RuntimeError(
+    raise NotLinkedError(
         "WhatsApp Web is not logged in for this profile. "
         "Open the profile and scan the QR code once (Launch WhatsApp), then retry."
     )
@@ -1486,11 +1506,17 @@ def _list_chats_impl(profile_id: str) -> dict[str, Any]:
 
 # --- Ad-hoc send to any chat by name (no saved target needed) ---------------
 
-def send_to_chat(profile_id: str, chat_name: str, message: str, attachment_name: str | None = None, attachment_content: bytes | None = None, attachments: "list[tuple[str, bytes]] | None" = None) -> dict[str, Any]:
-    return _run_on_driver_thread(_send_to_chat_impl, profile_id, chat_name, message, attachment_name, attachment_content, attachments)
+def send_to_chat(profile_id: str, chat_name: str, message: str, attachment_name: str | None = None, attachment_content: bytes | None = None, attachments: "list[tuple[str, bytes]] | None" = None,
+                 desktop_fallback: bool = False, source: str = "chat") -> dict[str, Any]:
+    """desktop_fallback: if HO's session is logged out, queue the message for
+    the super admin's desktop app instead of failing (user-started sends only;
+    background alerts must not pile up there)."""
+    return _run_on_driver_thread(_send_to_chat_impl, profile_id, chat_name, message, attachment_name, attachment_content, attachments,
+                                 desktop_fallback, source)
 
 
-def _send_to_chat_impl(profile_id: str, chat_name: str, message: str, attachment_name: str | None = None, attachment_content: bytes | None = None, attachments: "list[tuple[str, bytes]] | None" = None) -> dict[str, Any]:
+def _send_to_chat_impl(profile_id: str, chat_name: str, message: str, attachment_name: str | None = None, attachment_content: bytes | None = None, attachments: "list[tuple[str, bytes]] | None" = None,
+                       desktop_fallback: bool = False, source: str = "chat") -> dict[str, Any]:
     settings = _load_settings()
     profiles = _load_profiles()
     profile = _resolve_profile(profile_id, profiles)
@@ -1525,6 +1551,9 @@ def _send_to_chat_impl(profile_id: str, chat_name: str, message: str, attachment
     except Exception as exc:
         snapshot = _latest_debug_snapshot()
         _record_send(profile, chat_name, "chat", "failed", message, str(exc), snapshot)
+        if desktop_fallback and isinstance(exc, NotLinkedError):
+            files = [(attachment_name, attachment_content)] if attachment_name and attachment_content is not None else list(attachments or [])
+            return _queue_for_desktop(chat_name, message, files, source, None)
         return _headless_failure(exc, staged_attachment, chat_name)
 
 
@@ -2200,11 +2229,16 @@ def delete_target(target_id: str) -> dict[str, Any]:
     }
 
 
-def send_target_message(target_id: str, message: str, attachment_name: str | None = None, attachment_content: bytes | None = None) -> dict[str, Any]:
-    return _run_on_driver_thread(_send_target_message_impl, target_id, message, attachment_name, attachment_content)
+def send_target_message(target_id: str, message: str, attachment_name: str | None = None, attachment_content: bytes | None = None,
+                        desktop_fallback: bool = False, source: str = "target", ref: "tuple[str, str] | None" = None) -> dict[str, Any]:
+    """desktop_fallback / ref: see send_to_chat; `ref` links the queued message
+    to the record its result updates (e.g. a distribution run item)."""
+    return _run_on_driver_thread(_send_target_message_impl, target_id, message, attachment_name, attachment_content,
+                                 desktop_fallback, source, ref)
 
 
-def _send_target_message_impl(target_id: str, message: str, attachment_name: str | None = None, attachment_content: bytes | None = None) -> dict[str, Any]:
+def _send_target_message_impl(target_id: str, message: str, attachment_name: str | None = None, attachment_content: bytes | None = None,
+                              desktop_fallback: bool = False, source: str = "target", ref: "tuple[str, str] | None" = None) -> dict[str, Any]:
     profiles = _load_profiles()
     settings = _load_settings()
     target = _resolve_target(target_id)
@@ -2225,6 +2259,9 @@ def _send_target_message_impl(target_id: str, message: str, attachment_name: str
             return result
         except Exception as exc:
             _record_send(profile, label, target["target_kind"], "failed", message, str(exc), _latest_debug_snapshot())
+            if desktop_fallback and isinstance(exc, NotLinkedError):
+                files = [(attachment_name, attachment_content)] if attachment_name and attachment_content is not None else []
+                return _queue_for_desktop(label, message, files, source, ref)
             if not bool(settings.get("manual_fallback", False)):
                 return _headless_failure(exc, staged_attachment, target["target_name"] or target["target_ref"])
             fallback_url = "https://web.whatsapp.com/" if target["target_kind"] == "group" else _whatsapp_url(_sanitize_phone(target["target_ref"]), message)

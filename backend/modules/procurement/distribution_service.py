@@ -366,9 +366,8 @@ def _whatsapp_login_error():
         if status.get("state") == "loading":
             return ("WhatsApp Web is still loading chats (session is linked, no QR scan needed) "
                     "-- re-run the distribution in a minute.")
-        if not status.get("logged_in"):
-            return ("WhatsApp is not logged in -- open 'Link WhatsApp' and scan the QR code "
-                    "once, then re-run the distribution.")
+        # Logged out: each group send queues itself for the super admin's
+        # Stock Client (desktop_outbox.py), so there is nothing to stop here.
     except Exception as exc:
         return f"Could not verify WhatsApp login before sending: {str(exc)[:300]}"
     return None
@@ -438,14 +437,22 @@ def _send_whatsapp(conn, run_item_id, tenant_id, target_store_id, excel_path, me
                     "can_send": True,
                 })
                 target = created["target"]
-            result = wa.send_target_message(target["target_id"], message, attachment_name, attachment_content)
+            # Logged-out HO session: queue it for the super admin's Stock
+            # Client; its result updates this run item (desktop_outbox.report).
+            result = wa.send_target_message(target["target_id"], message, attachment_name, attachment_content,
+                                            desktop_fallback=True, source="distribution",
+                                            ref=("distribution_item", run_item_id))
         else:
             result = wa.send_message(profile["profile_id"], phone_number, message, attachment_name, attachment_content)
 
-        status = "sent" if result.get("status") in ("sent",) else (
-            "queued" if result.get("status") in ("manual", "manual-fallback", "launched") else "failed"
-        )
-        error = None if status != "failed" else result.get("message")
+        if result.get("status") == "queued_desktop":
+            from modules.whatsapp.desktop_outbox import DESKTOP_PENDING
+            status = DESKTOP_PENDING
+        else:
+            status = "sent" if result.get("status") in ("sent",) else (
+                "queued" if result.get("status") in ("manual", "manual-fallback", "launched") else "failed"
+            )
+        error = result.get("message") if status in ("failed", "desktop_pending") else None
         cur.execute(
             "UPDATE procurement.distribution_queue SET status = ?, sent_at = CASE WHEN ? = 'sent' THEN GETDATE() ELSE sent_at END, "
             "error_message = ? WHERE run_item_id = ?",

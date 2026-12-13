@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from dependencies.store_scope import require_super_admin
+from . import desktop_outbox
 from .home_proxy import forward_to_home
 from .service import (
     check_status,
@@ -158,7 +159,8 @@ async def read_whatsapp_chats(profile_id: str):
 
 @router.post("/send/chat")
 async def send_whatsapp_chat(payload: WhatsAppChatSendPayload):
-    return await run_in_threadpool(send_to_chat, payload.profile_id, payload.chat_name, payload.message)
+    return await run_in_threadpool(send_to_chat, payload.profile_id, payload.chat_name, payload.message,
+                                   desktop_fallback=True)
 
 
 @router.post("/send/chat-file")
@@ -169,7 +171,8 @@ async def send_whatsapp_chat_file(
     file: UploadFile = File(...),
 ):
     content = await file.read()
-    return await run_in_threadpool(send_to_chat, profile_id, chat_name, message, file.filename, content)
+    return await run_in_threadpool(send_to_chat, profile_id, chat_name, message, file.filename, content,
+                                   desktop_fallback=True)
 
 
 class WhatsAppChatFile(BaseModel):
@@ -194,8 +197,54 @@ async def send_whatsapp_chat_files(payload: WhatsAppChatFilesPayload):
         raise HTTPException(status_code=400, detail="Zip files are not sent on WhatsApp -- send the files inside it.")
     files = [(f.name, base64.b64decode(f.base64)) for f in payload.files]
     if len(files) == 1:
-        return await run_in_threadpool(send_to_chat, payload.profile_id, payload.chat_name, payload.message, files[0][0], files[0][1])
-    return await run_in_threadpool(send_to_chat, payload.profile_id, payload.chat_name, payload.message, None, None, files or None)
+        return await run_in_threadpool(send_to_chat, payload.profile_id, payload.chat_name, payload.message, files[0][0], files[0][1],
+                                       desktop_fallback=True)
+    return await run_in_threadpool(send_to_chat, payload.profile_id, payload.chat_name, payload.message, None, None, files or None,
+                                   desktop_fallback=True)
+
+
+# ---- desktop outbox: sends HO's logged-out session handed to the super
+# admin's Stock Client (desktop_outbox.py) ------------------------------------
+
+class DesktopOutboxResult(BaseModel):
+    status: str
+    error: str | None = None
+
+
+@router.get("/desktop-outbox/pending")
+def desktop_outbox_pending(_: dict = Depends(require_super_admin)):
+    return {"pending": desktop_outbox.pending()}
+
+
+@router.post("/desktop-outbox/{outbox_id}/claim")
+def desktop_outbox_claim(outbox_id: int, user: dict = Depends(require_super_admin)):
+    item = desktop_outbox.claim(outbox_id, user.get("username") or "super admin")
+    if item is None:
+        raise HTTPException(status_code=409, detail="Already taken by another app.")
+    return item
+
+
+@router.get("/desktop-outbox/{outbox_id}/files/{file_no}")
+def desktop_outbox_file(outbox_id: int, file_no: int, _: dict = Depends(require_super_admin)):
+    found = desktop_outbox.file_content(outbox_id, file_no)
+    if not found:
+        raise HTTPException(status_code=404, detail="File not found.")
+    name, content = found
+    return Response(content, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.post("/desktop-outbox/{outbox_id}/result")
+def desktop_outbox_result(outbox_id: int, payload: DesktopOutboxResult, user: dict = Depends(require_super_admin)):
+    done = desktop_outbox.report(outbox_id, payload.status == "sent", payload.error, user.get("username") or "super admin")
+    if done is None:
+        raise HTTPException(status_code=404, detail="Outbox message not found.")
+    return done
+
+
+@router.get("/desktop-outbox")
+def desktop_outbox_recent(days: int = 3, _: dict = Depends(require_super_admin)):
+    return desktop_outbox.recent(days)
 
 
 @router.get("/send-log")
