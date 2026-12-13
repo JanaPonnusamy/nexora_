@@ -477,6 +477,8 @@ def _acquire_context(profile: dict[str, Any], settings: dict[str, Any], want_hea
     profile_id = profile["profile_id"]
     entry = _CONTEXTS.get(profile_id)
     if entry and entry["headless"] == want_headless and _context_alive(entry):
+        if want_headless:
+            _recover_if_hung(profile, entry)
         return entry["page"]
     if entry is not None:
         try:
@@ -494,7 +496,8 @@ def _acquire_context(profile: dict[str, Any], settings: dict[str, Any], want_hea
 
 def _open_fresh_context(profile: dict[str, Any], settings: dict[str, Any], want_headless: bool) -> Any:
     context, page = _build_context(profile, want_headless)
-    _CONTEXTS[profile["profile_id"]] = {"context": context, "page": page, "headless": want_headless}
+    _CONTEXTS[profile["profile_id"]] = {"context": context, "page": page, "headless": want_headless,
+                                        "loading_since": None}
     wait_seconds = max(int(settings.get("launch_wait_seconds", 15) or 15), 10)
     try:
         page.goto("https://web.whatsapp.com/", timeout=wait_seconds * 1000)
@@ -532,43 +535,55 @@ def _wait_for_state(page: Any, seconds: float) -> str:
     return state
 
 
-def _settle_session(profile: dict[str, Any], settings: dict[str, Any], page: Any) -> Any:
-    """Make sure a (possibly long-lived, reused) headless page is not hung on
-    WhatsApp Web's loading splash.
+# How long a send waits for WhatsApp Web to finish booting. A boot after a
+# reload or a cold start can take well over a minute on this account.
+_BOOT_WAIT_SECONDS = 90
 
-    2026-10-24/25 outage: the cached page sat on "Loading your chats [100%]"
-    for over a day while the session was still linked. _is_logged_in saw no
-    chat list, so every status check / distribution pre-flight reported
-    "not logged in -- scan QR" and every store send failed, and because the
-    same hung page was reused, it never recovered until a backend restart.
-    Recovery ladder: wait -> reload the page -> recycle the whole browser
-    context. Returns the (possibly new) page; never raises."""
-    state = _wait_for_state(page, _LOADING_STUCK_SECONDS)
-    if state != "loading":
-        return page
-    _warmup_log(f"'{profile.get('profile_name')}' stuck loading WhatsApp Web -- reloading page")
+# A page still on the loading splash after this long is genuinely hung (the
+# 2026-10-24 "Loading your chats [100%]" for a day) and gets one reload.
+_HUNG_LOADING_SECONDS = 20 * 60
+
+
+def _settle_session(profile: dict[str, Any], settings: dict[str, Any], page: Any) -> Any:
+    """Give a freshly opened headless page time to finish booting.
+
+    It used to reload after 60s and then force-close Firefox after another
+    60s. Interrupting WhatsApp Web's first sync like that unlinks the device:
+    every logout from 11-14 to 12-10 came right after such a reload/recycle,
+    and every send then failed until someone re-scanned the QR. Now a slow
+    boot is left alone; a page that never finishes is handled by
+    _recover_if_hung. Returns the page; never raises."""
+    state = _wait_for_state(page, _BOOT_WAIT_SECONDS)
+    entry = _CONTEXTS.get(profile["profile_id"])
+    if entry is not None:
+        entry["loading_since"] = time.time() if state == "loading" else None
+    if state == "loading":
+        _warmup_log(f"'{profile.get('profile_name')}' still booting WhatsApp Web after "
+                    f"{_BOOT_WAIT_SECONDS}s -- letting it finish")
+    return page
+
+
+def _recover_if_hung(profile: dict[str, Any], entry: dict[str, Any]) -> None:
+    """Reload a cached page only if it has been on the loading splash for
+    _HUNG_LOADING_SECONDS -- never a page that is merely slow to boot."""
+    page = entry["page"]
+    if _page_state(page) != "loading":
+        entry["loading_since"] = None
+        return
+    since = entry.get("loading_since")
+    if since is None:
+        entry["loading_since"] = time.time()
+        return
+    if time.time() - since < _HUNG_LOADING_SECONDS:
+        return
+    _warmup_log(f"'{profile.get('profile_name')}' on the loading splash for "
+                f"{int((time.time() - since) // 60)} min -- reloading page")
+    _capture_debug(page, "stuck-loading")
+    entry["loading_since"] = time.time()
     try:
         page.goto("https://web.whatsapp.com/", timeout=60000)
     except Exception:
         pass
-    state = _wait_for_state(page, _LOADING_STUCK_SECONDS)
-    if state != "loading":
-        return page
-    _warmup_log(f"'{profile.get('profile_name')}' still stuck after reload -- recycling browser context")
-    _capture_debug(page, "stuck-loading")
-    entry = _CONTEXTS.pop(profile["profile_id"], None)
-    if entry is not None:
-        try:
-            entry["context"].close()
-        except Exception:
-            pass
-    try:
-        page = _open_fresh_context(profile, settings, want_headless=True)
-    except Exception as exc:
-        _warmup_log(f"'{profile.get('profile_name')}' context recycle failed: {exc}")
-        return page
-    _wait_for_state(page, _LOADING_STUCK_SECONDS * 1.5)
-    return page
 
 
 def _shutdown_context(profile_id: str) -> None:
@@ -885,7 +900,9 @@ def _dismiss_startup_dialogs(page: Any) -> None:
 
 def _ensure_logged_in(page: Any, settings: dict[str, Any]) -> None:
     wait_seconds = max(int(settings.get("launch_wait_seconds", 15) or 15), 10)
-    state = _wait_for_state(page, wait_seconds)
+    # A send?phone= link reloads the whole app; give that boot time to finish
+    # instead of failing the send after 15s.
+    state = _wait_for_state(page, max(wait_seconds, _BOOT_WAIT_SECONDS))
     if state == "ready":
         _dismiss_startup_dialogs(page)
         return
