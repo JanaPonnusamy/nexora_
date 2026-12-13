@@ -506,6 +506,11 @@ export function hoWhatsAppStatus(profileId) {
   return apiGet(`/api/whatsapp/profiles/${encodeURIComponent(profileId)}/status`, { timeoutMs: 90000 });
 }
 
+// The HO profile's login QR while it is logged out (scan it to link HO's WhatsApp).
+export function hoWhatsAppQr(profileId) {
+  return apiGet(`/api/whatsapp/profiles/${encodeURIComponent(profileId)}/qr`, { timeoutMs: 90000 });
+}
+
 export function hoWhatsAppChats(profileId) {
   return apiGet(`/api/whatsapp/profiles/${encodeURIComponent(profileId)}/chats`, { timeoutMs: 120000 });
 }

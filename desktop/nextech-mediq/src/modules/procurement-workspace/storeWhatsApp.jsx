@@ -15,6 +15,7 @@ import { unzipSync } from 'fflate';
 import {
   hoWhatsAppState,
   hoWhatsAppStatus,
+  hoWhatsAppQr,
   hoWhatsAppSendFiles,
   hoWhatsAppSendText,
   hoWhatsAppChats,
@@ -52,11 +53,19 @@ async function hoProfileId() {
 
 const hoBridge = {
   async status() {
-    if (!hoSession) return { state: 'off', engine: 'ho' };
+    // MediQ never set hoSession, so this always read "Sign in to use the HO
+    // WhatsApp"; the calls below use the signed-in session themselves.
     try {
       const id = await hoProfileId();
       const st = await hoWhatsAppStatus(id);
-      return { state: st.state === 'ready' || st.logged_in ? 'ready' : st.state || 'loading', engine: 'ho', profileName: hoProfile?.profile_name || '' };
+      const profileName = hoProfile?.profile_name || '';
+      if (st.state === 'qr' && !st.logged_in) {
+        // Logged out: show HO's own QR here so it can be linked from this PC.
+        const q = await hoWhatsAppQr(id).catch(() => null);
+        if (q?.logged_in) return { state: 'ready', engine: 'ho', profileName };
+        return { state: 'qr', engine: 'ho', profileName, qr: q?.qr_data_uri || '' };
+      }
+      return { state: st.state === 'ready' || st.logged_in ? 'ready' : st.state || 'loading', engine: 'ho', profileName };
     } catch (e) {
       return { state: 'error', engine: 'ho', error: e.message };
     }
@@ -141,12 +150,13 @@ const STATE_TEXT = {
 const HO_STATE_TEXT = {
   off: 'Sign in to use the HO WhatsApp.',
   loading: 'HO WhatsApp is loading…',
-  qr: 'HO WhatsApp is logged out — scan its QR on the HO WhatsApp page.',
+  qr: 'HO WhatsApp is logged out — scan this QR with the HO phone (WhatsApp → Linked devices → Link a device).',
   ready: 'Ready — sending through the HO WhatsApp.',
 };
 
 export function useStoreWhatsAppStatus(pollMs = 3000, engine = whatsAppEngine()) {
   const [status, setStatus] = useState({ state: engine === 'ho' ? 'loading' : 'off' });
+  const showingQr = status.state === 'qr';
   const refresh = useCallback(async () => {
     if (!wa()) return;
     try { setStatus(await wa().status()); } catch { /* main process busy */ }
@@ -154,9 +164,12 @@ export function useStoreWhatsAppStatus(pollMs = 3000, engine = whatsAppEngine())
   useEffect(() => {
     if (!wa()) return undefined;
     refresh();
-    const timer = setInterval(refresh, engine === 'ho' ? Math.max(pollMs, 30000) : pollMs);
+    // HO status is a server call: every 30 s, but every 4 s while its QR is
+    // shown (the code changes about every 20 s and the scan should show at once).
+    const every = engine === 'ho' ? (showingQr ? 4000 : Math.max(pollMs, 30000)) : pollMs;
+    const timer = setInterval(refresh, every);
     return () => clearInterval(timer);
-  }, [refresh, pollMs, engine]);
+  }, [refresh, pollMs, engine, showingQr]);
   return [status, refresh];
 }
 
@@ -444,13 +457,13 @@ export function StoreWhatsAppScreen({ outbox }) {
             </label>
             <label className="swa-check">
               <input type="radio" name="swa-engine" checked={engine === 'ho'} onChange={() => switchEngine('ho')} />
-              HO WhatsApp profile{engine === 'ho' && status.profileName ? ` (${status.profileName})` : ''} — already logged in on the HO server
+              HO WhatsApp profile{engine === 'ho' && status.profileName ? ` (${status.profileName})` : ''} — the HO server&apos;s own login
             </label>
           </div>
           <div className={`status-line ${ready ? 'ok' : status.state === 'qr' || status.state === 'error' ? 'error' : 'loading'}`}>
             {engine === 'ho' ? (status.error || HO_STATE_TEXT[status.state] || status.state) : STATE_TEXT[status.state] || status.state}{status.sending ? ' Sending…' : ''}
           </div>
-          {engine === 'local' && status.state === 'qr' && status.qr && (
+          {status.state === 'qr' && status.qr && (
             <div className="swa-qr">
               <img src={status.qr} alt="WhatsApp login QR code" />
               <p className="swa-muted">On the store phone: WhatsApp → Settings → Linked devices → Link a device.</p>
