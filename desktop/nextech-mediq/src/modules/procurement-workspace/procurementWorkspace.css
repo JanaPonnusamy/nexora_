@@ -2320,3 +2320,33 @@ html[data-density="compact"] .pw-stat--value > b { font-size: 14px; }
    the right-hand group never shrinks below its own widest piece. */
 .pw-screen .pw-filterbar { flex-wrap: wrap; }
 .pw-screen .pw-filter-end { flex-wrap: wrap; row-gap: 6px; min-width: min-content; }
+/* Toolbar alignment (owner 2026-12-14): every control on the title and filter
+   rows is one 30px box with the same 8px corner, centred on the row, so no
+   button, tab group, chip or picker sits higher, lower or rounder than the
+   ones beside it. Last in the file: it wins over the earlier size patches. */
+.pw-screen .pw-topbar, .pw-screen .pw-filterbar,
+.pw-screen .pw-topbar-end, .pw-screen .pw-filter-end, .pw-screen .pw-filter-actions { align-items: center; }
+.pw-screen .pw-topbar .pw-seg, .pw-screen .pw-filterbar .pw-seg {
+  box-sizing: border-box; height: 30px; flex-wrap: nowrap; align-items: center; border-radius: 8px;
+}
+/* 30 = 1px border + 2px padding + 24px tab + 2px + 1px */
+.pw-screen .pw-topbar .pw-seg > button, .pw-screen .pw-filterbar .pw-seg > button { height: 24px; font-size: 12px; }
+.pw-screen .pw-seg-stack { height: 30px; }
+.pw-screen .pw-filterbar .pw-mode-tabs { box-sizing: border-box; height: 30px; border-radius: 8px; }
+.pw-screen .pw-filterbar .pw-mode-tabs button { padding: 0 12px; }
+.pw-screen .pw-cache-chip,
+.pw-screen .pw-order-cache-chip,
+.pw-screen .pw-abn-chip,
+.pw-screen .pw-unsaved-chip {
+  box-sizing: border-box; display: inline-flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 8px;
+}
+/* block text, so a long order line still ends in "…" */
+.pw-screen .pw-order-chip { box-sizing: border-box; display: inline-block; height: 30px; padding: 0 10px; line-height: 28px; border-radius: 8px; }
+/* OrderCacheChip (shared with the Stock Client) styles itself inline. */
+.pw-screen .pw-order-cache-chip { padding: 0 10px !important; border-radius: 8px !important; }
+.pw-screen .pw-topbar .pw-select, .pw-screen .pw-filterbar .pw-select,
+.pw-screen .pw-search--top input, .pw-screen .pw-supplier-pick input,
+.pw-screen .pw-filter-actions .ow-btn { box-sizing: border-box; height: 30px; border-radius: 8px; }
+/* the × clear button sits inside the picker: long supplier names stop short of it */
+.pw-screen .pw-supplier-pick input { padding-right: 28px; text-overflow: ellipsis; }
+.pw-screen .pw-esc-skip .pw-skip-mode { box-sizing: border-box; height: 30px; padding: 0 6px; border-radius: 8px; font-size: 12px; }

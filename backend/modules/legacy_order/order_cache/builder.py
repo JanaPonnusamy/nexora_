@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import sqlite3
+import contextvars
 import tempfile
 import threading
 
@@ -216,6 +217,16 @@ def supplier_stock_signature(central_cur, store_name):
     return f"{row[0]}|{_json_value(row[1])}"
 
 
+def order_signature(central_cur, store_name):
+    """Changes when HO has a new order for the store (or lines were added or
+    removed): the order process may run on another HO node sharing this
+    database, so the file can't rely on its own Order Process to rebuild."""
+    row = central_cur.execute(
+        "SELECT COUNT(*), MAX(OrderId) FROM OrderManagement WHERE StoreName = ?", store_name
+    ).fetchone()
+    return f"{row[0]}|{_json_value(row[1])}"
+
+
 def _fetch_supplier_stock(central_cur, store_name):
     lines = []
     for r in central_cur.execute(_SUPPLIER_STOCK_SQL, store_name, store_name).fetchall():
@@ -359,6 +370,7 @@ def _write_cache_file(path, store_name, order_lines, history_by_product, extras=
             _write_supplier_stock(cur, extras["supplier_stock"], extras["supplier_stock_sig"])
             if extras.get("ho_code"):
                 _stamp(cur, "ho_code", extras["ho_code"])
+            _stamp(cur, "order_sig", extras["order_sig"])
         conn.commit()
     finally:
         conn.close()
@@ -381,6 +393,7 @@ def build_cache_for_store(store_name):
 
     with database.get_central_connection() as conn:
         cur = conn.cursor()
+        order_sig = order_signature(cur, store_name)
         order_lines = _fetch_current_order(cur, store_name)
         product_codes = [row["ProductCode"] for row in order_lines]
         history_by_product = _fetch_product_history(cur, store_name, product_codes)
@@ -390,6 +403,7 @@ def build_cache_for_store(store_name):
             "supplier_stock_sig": supplier_stock_signature(cur, store_name),
             "supplier_stock": _fetch_supplier_stock(cur, store_name),
             "ho_code": _ho_code(cur, store_name),
+            "order_sig": order_sig,
         }
 
     fd, tmp_path = tempfile.mkstemp(suffix=".sqlite", dir=os.path.dirname(final_path) or ".")
@@ -408,3 +422,47 @@ def build_cache_for_store(store_name):
         raise
 
     return final_path
+
+
+def order_outdated(store_name):
+    """True when the cache file was built for an older order than HO's
+    current one (or before order_sig was stamped). False with no file."""
+    path = cache_path(store_name)
+    if not os.path.exists(path):
+        return False
+    conn = sqlite3.connect(path, timeout=10)
+    try:
+        row = conn.execute("SELECT value FROM cache_meta WHERE key = 'order_sig'").fetchone()
+    finally:
+        conn.close()
+    with database.get_central_connection() as central:
+        return (row[0] if row else None) != order_signature(central.cursor(), store_name)
+
+
+_REBUILDING = set()
+
+
+def rebuilding(store_name):
+    return str(store_name).upper() in _REBUILDING
+
+
+def rebuild_in_background(store_name):
+    """Rebuilds the cache for HO's new order off the request thread (about
+    20 s); the view answers "rebuilding" meanwhile and the PC reads live SQL."""
+    key = str(store_name).upper()
+    with _STORE_LOCKS_GUARD:
+        if key in _REBUILDING:
+            return
+        _REBUILDING.add(key)
+
+    def work():
+        try:
+            build_cache_for_store(store_name)
+        except Exception:
+            logger.exception("order cache rebuild for the new order failed for %s", store_name)
+        finally:
+            with _STORE_LOCKS_GUARD:
+                _REBUILDING.discard(key)
+
+    ctx = contextvars.copy_context()  # keeps the request's tenant database
+    threading.Thread(target=ctx.run, args=(work,), name=f"order-cache-{key}", daemon=True).start()

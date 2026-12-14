@@ -14,6 +14,8 @@ import { useEffect, useState } from 'react';
 
 const SOURCE_KEY = 'nexora.orderCache.source';
 const RESYNC_MS = 60 * 1000;
+// HO is rebuilding the store's cache for a new order (about 20 s): look again soon.
+const REBUILD_RECHECK_MS = 15 * 1000;
 const HISTORY_TYPES = new Set(['Pharma', 'Non Pharma']);
 
 const storeKey = (store) => String(store || '').trim().toUpperCase();
@@ -110,6 +112,7 @@ export function createOrderCache({ fetchView, fetchStates }) {
   const mem = new Map();
   const checkedAt = new Map();
   const inflight = new Map();
+  const rebuilding = new Set();
   const status = new Map();
   const listeners = new Set();
   const emit = () => listeners.forEach((fn) => { try { fn(); } catch { /* listener gone */ } });
@@ -140,7 +143,12 @@ export function createOrderCache({ fetchView, fetchStates }) {
       try {
         const remote = await fetchView(key, local?.stamp);
         checkedAt.set(key, Date.now());
-        if (!remote?.available) { mem.delete(key); return null; }
+        if (remote?.rebuilding) rebuilding.add(key); else rebuilding.delete(key);
+        if (!remote?.available) {
+          mem.delete(key);
+          if (remote?.rebuilding) checkedAt.set(key, Date.now() - RESYNC_MS + REBUILD_RECHECK_MS);
+          return null;
+        }
         if (remote.unchanged && local) return local;
         const data = { ...remote, received_at: new Date().toISOString() };
         mem.set(key, data);
@@ -170,7 +178,8 @@ export function createOrderCache({ fetchView, fetchStates }) {
     try {
       const cache = await sync(store);
       if (!cacheUsable(cache)) {
-        setStatus(store, { source: 'sql', reason: cache ? 'Cache is an older format; the next order rebuilds it' : 'No cache for this store yet' });
+        setStatus(store, { source: 'sql', reason: cache ? 'Cache is an older format; the next order rebuilds it'
+          : rebuilding.has(storeKey(store)) ? 'HO has a new order; its cache is being built (about 20 s)' : 'No cache for this store yet' });
         return live();
       }
       const states = await fetchStates(store);
@@ -224,6 +233,7 @@ export function OrderCacheChip({ cache, store, onChange }) {
   return (
     <button
       type="button"
+      className="pw-order-cache-chip"
       title={title}
       onClick={() => { cache.setSource(on ? 'sql' : 'cache'); onChange?.(); }}
       style={{

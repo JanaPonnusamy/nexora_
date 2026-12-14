@@ -365,6 +365,16 @@ def order_cache_view(store_name: str, have: Optional[str] = None):
         builder.refresh_supplier_stock(store_name)
     except Exception:
         logging.getLogger(__name__).exception("order cache supplier-stock refresh failed for %s", store_name)
+    # The order may be made by another HO node on the same database, so the
+    # file is checked against HO's current order, not only rebuilt by this
+    # node's Order Process. A stale copy is never served: the PC would find
+    # the new lines missing and fall back to live SQL on every load.
+    try:
+        if builder.rebuilding(store_name) or builder.order_outdated(store_name):
+            builder.rebuild_in_background(store_name)
+            return {"available": False, "rebuilding": True}
+    except Exception:
+        logging.getLogger(__name__).exception("order cache order check failed for %s", store_name)
     if have:
         # have = the stamp the PC already holds: answer with meta only when
         # nothing changed, so the 2-minute poll doesn't re-send megabytes.
