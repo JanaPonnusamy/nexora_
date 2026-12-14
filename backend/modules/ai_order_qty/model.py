@@ -173,15 +173,36 @@ def unit_after_topup(qty, rule, mult):
     return np.where(use, np.where(np.asarray(rule) == 1, whole, np.maximum(whole, mult)), q) + 0.0
 
 
+BULK_TIMES, BULK_MIN = 10.0, 10.0  # a bill this many times the usual bill (and this many units) is bulk
+BULK_SHARE = 0.25                   # bulk bills this share of 91 days' sales = the forecast follows them
+BULK_SAFETY = 1.3                   # headroom over the normal (non-bulk) rate
+
+
+def bulk_cap(rate, reg28, reg91, bulk91, tot91):
+    """One-off big bills (owner 2026-12-14: "one month high sales, next month
+    low -- Placentrex amp, Evion 400 at NMA") are not ordered for again: when
+    bulk bills make BULK_SHARE of the last 91 days' sales, the daily rate is
+    held to the normal sales without them (the higher of 28 / 91 days) plus
+    BULK_SAFETY. Returns (rate, capped)."""
+    rate = np.asarray(rate, dtype=np.float64)
+    reg = np.maximum(np.asarray(reg28, dtype=np.float64) / 28.0, np.asarray(reg91, dtype=np.float64) / 91.0)
+    tot = np.asarray(tot91, dtype=np.float64)
+    use = (tot > 0) & (np.asarray(bulk91, dtype=np.float64) >= BULK_SHARE * tot)
+    capped = use & (rate > reg * BULK_SAFETY)
+    return np.where(capped, reg * BULK_SAFETY, rate), capped
+
+
 FAST_DAYS = (8, 10)                 # fast-mover cover (min, max) when the store has no setting
 
 
-def fast_cover(qty, rate, stock, pending, su, fast, min_days, max_days, mult):
+def fast_cover(qty, rate, stock, pending, su, fast, min_days, max_days, mult, box=0.0):
     """Fast movers keep low stock (owner 2026-12-14: "Amlong has 1k+ in stock
     and still orders 5 -- fast moving products maintain low stock"). The store
     orders every day, so stock + pending lasting `min_days` orders nothing, and
     a fast mover never gets more than tops it up to `max_days` (whole billing
-    units). Returns (qty, cut): cut 1 = stock lasts, 2 = capped."""
+    units). One usually bought in a box gets exactly one box once stock runs
+    under `min_days` ("Dolo under 1000: order 1 box").
+    Returns (qty, cut): cut 1 = stock lasts, 2 = capped, 3 = one box."""
     q = np.asarray(qty, dtype=np.float64)
     rate = np.asarray(rate, dtype=np.float64)
     have = np.asarray(stock, dtype=np.float64) + np.asarray(pending, dtype=np.float64)
@@ -191,9 +212,11 @@ def fast_cover(qty, rate, stock, pending, su, fast, min_days, max_days, mult):
     lasts = fast & (have >= rate * min_days)
     cap = np.ceil(np.maximum(rate * max_days - have, 0.0) / su - 1e-9)
     cap = np.ceil(cap / mult - 1e-9) * mult
-    capped = fast & ~lasts & (q > cap)
-    out = np.where(lasts, 0.0, np.where(capped, cap, q))
-    return out + 0.0, np.where(lasts, 1, np.where(capped, 2, 0))
+    box = np.nan_to_num(np.asarray(box, dtype=np.float64))
+    one_box = fast & ~lasts & (box > 1) & (q != box)
+    capped = fast & ~lasts & (box <= 1) & (q > cap)
+    out = np.where(lasts, 0.0, np.where(one_box, box, np.where(capped, cap, q)))
+    return out + 0.0, np.where(lasts, 1, np.where(one_box, 3, np.where(capped, 2, 0)))
 
 
 TOPUP_DAYS = 7.0                    # stock (+ pending) lasting this long = no rush

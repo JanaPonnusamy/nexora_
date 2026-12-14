@@ -96,6 +96,37 @@ GROUP BY pt.ProductCode, pt.InvoiceSeries, pt.Grnnumber
 HAVING SUM(pt.StockReceived) > 0
 """
 
+# A year of the order's products' sale bills (one bill's units per product),
+# split into usual and bulk bills (M.BULK_TIMES x the product's median bill):
+# per month for the month-wise view, and the last 28 / 91 days for M.bulk_cap.
+_BULK_SQL = """
+SET NOCOUNT ON;
+DECLARE @d0 date = ?, @t date = ?;
+IF OBJECT_ID('tempdb..#ai_bills') IS NOT NULL DROP TABLE #ai_bills;
+SELECT s.ProductCode AS pc, CAST(s.TransactionDate AS date) AS dd, SUM(s.Quantity) AS q
+INTO #ai_bills
+FROM sync.ProductSaleInformation s WITH (NOLOCK)
+{join}
+WHERE s.tenant_id = ? AND s.store_id = ? AND s.TransactionDate >= @d0 AND s.TransactionDate < @t
+  AND ISNULL(s.TransactionValidity, 0) = 0 AND RTRIM(s.SeriesName) IN ({sale})
+GROUP BY s.ProductCode, CAST(s.TransactionDate AS date), s.Bnumber
+HAVING SUM(s.Quantity) > 0;
+WITH m AS (
+    SELECT pc, dd, q, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY q) OVER (PARTITION BY pc) AS med FROM #ai_bills
+), f AS (
+    SELECT pc, dd, q, med, CASE WHEN q > ? * med AND q >= ? THEN 1 ELSE 0 END AS isbulk FROM m
+)
+SELECT pc, YEAR(dd) * 100 + MONTH(dd) AS ym, SUM(q), COUNT(*), SUM(isbulk * q), SUM(isbulk), MAX(med),
+       SUM(CASE WHEN dd >= DATEADD(day, -28, @t) THEN q ELSE 0 END),
+       SUM(CASE WHEN dd >= DATEADD(day, -28, @t) THEN isbulk * q ELSE 0 END),
+       SUM(CASE WHEN dd >= DATEADD(day, -91, @t) THEN q ELSE 0 END),
+       SUM(CASE WHEN dd >= DATEADD(day, -91, @t) THEN isbulk * q ELSE 0 END),
+       SUM(CASE WHEN dd >= DATEADD(day, -91, @t) THEN isbulk ELSE 0 END)
+FROM f GROUP BY pc, YEAR(dd) * 100 + MONTH(dd);
+DROP TABLE #ai_bills;
+"""
+BULK_MONTHS = 6             # months shown in the month-wise view
+
 _model_cache = {}            # tenant_id (None = HO-wide) -> (loaded at, model)
 _model_lock = threading.Lock()
 _run_lock = threading.Lock()
@@ -173,6 +204,37 @@ def _fast_movers(lcur, store_name):
     return codes, int(days[0]), int(days[1])
 
 
+def _bulk_bills(pcur, tenant_id, store_id, today, codes):
+    """pc -> {tot28, reg28, tot91, reg91, bulk91, bills91, med, mon}: sales with
+    and without bulk bills; `mon` = the last BULK_MONTHS months as [yyyymm,
+    units, bills, bulk units, bulk bills]."""
+    join = T.F._codes_join(pcur, "s", codes)
+    pcur.execute(_BULK_SQL.format(join=join, sale=T.F._in(T.F.SALE_SERIES)),
+                 (today - dt.timedelta(days=365)).date(), (today + dt.timedelta(days=1)).date(),
+                 tenant_id, store_id, M.BULK_TIMES, M.BULK_MIN)
+    while pcur.description is None and pcur.nextset():
+        pass
+    rows = pcur.fetchall() if pcur.description else []
+    first = today.year * 100 + today.month
+    for _ in range(BULK_MONTHS - 1):
+        first = first - 1 if first % 100 > 1 else first - 89
+    out = {}
+    for pc, ym, q, n, bq, bn, med, t28, b28, t91, b91, n91 in rows:
+        o = out.setdefault(int(pc), {"tot28": 0.0, "reg28": 0.0, "tot91": 0.0, "reg91": 0.0,
+                                     "bulk91": 0.0, "bills91": 0, "med": float(med or 0), "mon": []})
+        o["tot28"] += float(t28 or 0)
+        o["reg28"] += float(t28 or 0) - float(b28 or 0)
+        o["tot91"] += float(t91 or 0)
+        o["reg91"] += float(t91 or 0) - float(b91 or 0)
+        o["bulk91"] += float(b91 or 0)
+        o["bills91"] += int(n91 or 0)
+        if int(ym) >= first:
+            o["mon"].append([int(ym), round(float(q or 0), 1), int(n or 0), round(float(bq or 0), 1), int(bn or 0)])
+    for o in out.values():
+        o["mon"].sort()
+    return out
+
+
 def score_order(store_name, order_id=None):
     """Score one order (default: the store's current one) and store the rows.
     Returns {'order_id', 'model_version', 'lines'} or None without a model."""
@@ -214,6 +276,13 @@ def score_order(store_name, order_id=None):
         # ordered again. (Procurement's pending card still shows them.)
         cur = cur.assign(pending=0.0)
         rate = np.maximum(forest.predict(cur[meta["features"]].to_numpy(dtype=np.float32)), 0.0)
+        # Owner rule (2026-12-14): a month lifted by a few big bills is not
+        # ordered for again -- the rate keeps to the normal (non-bulk) sales.
+        bulk = {} if is_wh else _bulk_bills(pcur, tenant_id, store_id, today, np.unique(cur["pc"].to_numpy()))
+        bk = [bulk.get(int(pc), {}) for pc in cur["pc"]]
+        rate0 = rate
+        rate, bulk_cut = M.bulk_cap(rate, [b.get("reg28", 0.0) for b in bk], [b.get("reg91", 0.0) for b in bk],
+                                    [b.get("bulk91", 0.0) for b in bk], [b.get("tot91", 0.0) for b in bk])
         h = cur["h"].to_numpy(dtype=np.float64)
         demand = rate * h
         raw = M.ai_packs(demand, cur["stock"], cur["pending"], cur["line_su"])
@@ -250,7 +319,8 @@ def score_order(store_name, order_id=None):
         fast_codes, fast_min, fast_max = (set(), 0, 0) if is_wh else _fast_movers(lcur, store_name)
         fast = np.array([int(pc) in fast_codes for pc in cur["pc"]], dtype=bool)
         qty, fast_cut = M.fast_cover(qty, rate, cur["stock"], cur["pending"], cur["line_su"], fast,
-                                     fast_min, fast_max, np.where(scheme, np.maximum(case_base, 1.0), mult))
+                                     fast_min, fast_max, np.where(scheme, np.maximum(case_base, 1.0), mult),
+                                     np.where(scheme, 0.0, box))
         # Owner rule (2026-12-11): keep stock for the monthly customers due in
         # the cover window, whatever the forecast / top-up / cap says.
         mc_need = M.monthly_need(cur["mc_due"], cur["stock"], cur["pending"], cur["line_su"],
@@ -272,11 +342,17 @@ def score_order(store_name, order_id=None):
                          "pre": float(pq), "rule": int(ru), "buy_med": float(bm), "buy_max": float(bx),
                          "days_left": round(float(dl), 1) if np.isfinite(dl) else 999.0,
                          "fast": int(fs), "fast_cut": int(fc), "fast_days": [fast_min, fast_max],
+                         "bulk": int(bc), "rate0": round(float(r0), 3),
+                         **({"bulk91": round(b.get("bulk91", 0.0), 1), "bulk_bills91": b.get("bills91", 0),
+                             "reg28": round(b.get("reg28", 0.0), 1), "reg91": round(b.get("reg91", 0.0), 1),
+                             "bill_med": round(b.get("med", 0.0), 1), "bulk_min": round(max(M.BULK_TIMES * b.get("med", 0.0), M.BULK_MIN), 1),
+                             "mon": b.get("mon", [])}
+                            if any(m[4] for m in b.get("mon", [])) else {}),
                          **{k: round(float(v), 2) for k, v in zip(_DETAIL_FIELDS, dv)}}))
-            for pc, q, d, hh, st, pe, s28, su, ou, dv, rq, cb, cf, pq, ru, bm, bx, dl, bs, bq, mu, bo, mu_up, fs, fc in zip(
+            for pc, q, d, hh, st, pe, s28, su, ou, dv, rq, cb, cf, pq, ru, bm, bx, dl, bs, bq, mu, bo, mu_up, fs, fc, bc, r0, b in zip(
                 cur["pc"], qty, demand, h, cur["stock"], cur["pending"], cur["s28"],
                 cur["line_su"], cur["org_units"], detail, raw, case_base, case_free,
-                pre, rule, buy_med, buy_max, days_left, bu_step, bu_q, mult, box, mc_up, fast, fast_cut)
+                pre, rule, buy_med, buy_max, days_left, bu_step, bu_q, mult, box, mc_up, fast, fast_cut, bulk_cut, rate0, bk)
         ]
         lcur.execute("DELETE FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
                      store_name, int(order_id))
@@ -302,18 +378,36 @@ def _order_lock(store_name, order_id):
 
 
 def _stale(store_name, order_id):
-    """True when the order has no rows, or rows scored before the current
-    Detail fields (case rounding / min-1 / top-up / billing unit / monthly
-    customers / fast-mover cover) -- those are scored again once."""
+    """(rows, old): the order's AI rows, and how many were scored before the
+    current Detail fields (case rounding / min-1 / top-up / billing unit /
+    monthly customers / fast-mover cover / bulk bills) -- scored again once."""
     lconn = T.legacy_connection()
     try:
         cur = lconn.cursor()
-        cur.execute("SELECT ISNULL(SUM(CASE WHEN Detail LIKE '%\"fast_cut\"%' THEN 0 ELSE 1 END), 0) + CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END "
+        cur.execute("SELECT COUNT(*), ISNULL(SUM(CASE WHEN Detail LIKE '%\"rate0\"%' THEN 0 ELSE 1 END), 0) "
                     "FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
                     store_name, int(order_id))
-        return bool(cur.fetchone()[0])
+        n, old = cur.fetchone()
+        return int(n), int(old)
     finally:
         lconn.close()
+
+
+def _rescore_later(store_name, order_id):
+    """Score an order with old-format rows in the background; the screen keeps
+    showing the old rows meanwhile instead of waiting minutes for the new ones."""
+    def work():
+        lock = _order_lock(store_name, order_id)
+        if not lock.acquire(blocking=False):
+            return
+        try:
+            if _stale(store_name, order_id)[1]:
+                score_order(store_name, order_id)
+        except Exception:
+            logger.exception("AI order qty: rescoring %s/%s failed", store_name, order_id)
+        finally:
+            lock.release()
+    threading.Thread(target=work, name=f"ai-rescore-{store_name}", daemon=True).start()
 
 
 def suggestions(store_name, order_id=None):
@@ -330,9 +424,13 @@ def suggestions(store_name, order_id=None):
             return {"order_id": None, "model_version": None, "items": {}}
     finally:
         lconn.close()
-    with _order_lock(store_name, order_id):
-        if _stale(store_name, order_id) and score_order(store_name, order_id) is None:
-            return {"order_id": int(order_id), "model_version": None, "items": {}}
+    rows, old = _stale(store_name, order_id)
+    if not rows:
+        with _order_lock(store_name, order_id):
+            if not _stale(store_name, order_id)[0] and score_order(store_name, order_id) is None:
+                return {"order_id": int(order_id), "model_version": None, "items": {}}
+    elif old:
+        _rescore_later(store_name, order_id)
     lconn = T.legacy_connection()
     try:
         cur = lconn.cursor()
