@@ -209,6 +209,10 @@ def score_order(store_name, order_id=None):
             return {"order_id": int(order_id), "model_version": version, "lines": 0}
         cur = frame[frame["is_current"]]
         cur = cur.drop_duplicates("pc", keep="last")
+        # Owner rule (2026-12-14): earlier orders still pending are mostly never
+        # billed by the supplier, so they are not taken off -- a raised need is
+        # ordered again. (Procurement's pending card still shows them.)
+        cur = cur.assign(pending=0.0)
         rate = np.maximum(forest.predict(cur[meta["features"]].to_numpy(dtype=np.float32)), 0.0)
         h = cur["h"].to_numpy(dtype=np.float64)
         demand = rate * h
