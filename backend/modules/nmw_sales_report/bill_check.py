@@ -429,6 +429,22 @@ def record_reply(notice_id, text, by, via, bills=None):
         conn.close()
 
 
+def reply_states(notice_id):
+    """The notice's dispatched bills with the store's answer so far:
+    [{bill_no, kind: ok|shortage|None, note}]."""
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        ensure_schema(cur)
+        rows = cur.execute(
+            "SELECT bnumber, store_reply, store_reply_note FROM dbo.nmw_sales_dispatch_approval "
+            "WHERE notice_id = ? AND status = 'approved'", (notice_id,)).fetchall()
+        return [{"bill_no": r[0], "kind": r[1], "note": r[2]} for r in rows]
+    finally:
+        cur.close()
+        conn.close()
+
+
 def refresh_corrections(tenant_id, nmw_store_id):
     """Shortage bills NMW has since modified (their lines changed) open up."""
     conn = get_connection()

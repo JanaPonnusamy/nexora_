@@ -368,24 +368,37 @@ def send(store_name, job=None, force=False):
     order_id = info.get("order_id")
     name = f"order_{store_name}_{order_id}.png" if order_id else f"order_{store_name}_{datetime.datetime.now():%Y%m%d%H%M}.png"
     queued = bool(order_id) and queue(store_name, order_id, setting["targets"], png, force=force)
+    if order_id and not queued:
+        # This order's image is already in the outbox (sent, or waiting for a
+        # PC): announcing it again would post a second copy.
+        return {"sent": [], "failed": [], "skipped": f"order {order_id} image already queued/sent", "queued": False}
     if not ho_can_send():
         logger.info("[ORDER_NOTICE] %s order %s queued for the store's WhatsApp (HO cannot send)", store_name, order_id)
         return {"sent": [], "failed": [], "skipped": None, "queued": queued}
+    # HO holds the image while it sends; a PC polling the outbox used to send
+    # the same image in parallel (two copies in the group).
+    if queued and not claim(store_name, order_id, "HO"):
+        return {"sent": [], "failed": [], "skipped": None, "queued": True}
     profile_id = _ho_profile_id()
-    sent, failed = [], []
+    sent, failed, left = [], [], []
     for target in setting["targets"]:
         try:
             r = wa.send_to_chat(profile_id, target["name"], "", attachment_name=name, attachment_content=png)
-            (sent if (r or {}).get("status") == "sent" else failed).append(target["name"])
+            ok = (r or {}).get("status") == "sent"
+            (sent if ok else failed).append(target["name"])
         except Exception as exc:
             logger.exception("[ORDER_NOTICE] send failed %s -> %s", store_name, target)
             failed.append(f"{target['name']}: {exc}")
+            ok = False
+        if not ok:
+            left.append(target)
     logger.info("[ORDER_NOTICE] %s order %s: sent=%s failed=%s", store_name, order_id, sent, failed)
-    if queued and sent and not failed:
+    if queued and not failed:
         report(store_name, order_id, "sent", by="HO", via="HO", sent_to=", ".join(sent))
-    elif queued and failed:
-        _note_error(store_name, order_id, "; ".join(failed))
-    return {"sent": sent, "failed": failed, "skipped": None, "queued": queued and not (sent and not failed)}
+    elif queued:
+        # Only the groups HO could not reach go back to the outbox.
+        _requeue_targets(store_name, order_id, left, "; ".join(failed))
+    return {"sent": sent, "failed": failed, "skipped": None, "queued": queued and bool(failed)}
 
 
 # ---- outbox: the store's own WhatsApp sends what HO cannot --------------------
@@ -470,6 +483,20 @@ def _note_error(store_name, order_id, error):
         cur.execute(_OUTBOX_SQL)
         cur.execute("UPDATE dbo.OrderNoticeOutbox SET LastError = ? WHERE StoreName = ? AND OrderId = ?",
                     str(error)[:400], store_name, int(order_id))
+        conn.commit()
+
+
+def _requeue_targets(store_name, order_id, targets, error):
+    """HO's send missed some groups: hand just those back to the outbox."""
+    import json
+
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(_OUTBOX_SQL)
+        cur.execute(
+            "UPDATE dbo.OrderNoticeOutbox SET Status = 'PENDING', TargetsJson = ?, ClaimedAt = NULL, LastError = ? "
+            "WHERE StoreName = ? AND OrderId = ? AND Status = 'CLAIMED'",
+            json.dumps(targets or []), str(f"HO: {error}")[:400], store_name, int(order_id))
         conn.commit()
 
 

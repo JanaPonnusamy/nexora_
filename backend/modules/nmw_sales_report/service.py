@@ -389,9 +389,24 @@ def store_reply(user, req):
     if any(b["kind"] == "shortage" and not b["note"] for b in bills):
         raise HTTPException(status_code=400, detail="Write what is short for each shortage bill.")
     by = _actor(user)
+    waiting_before = [b for b in bill_check.reply_states(req.notice_id) if not b["kind"]]
     text = bill_check.reply_text(notice["dest_store_code"], notice["ref_code"], bills, by)
     row = bill_check.record_reply(req.notice_id, text, by, "APP", bills=bills)
-    return {"notice": row, "message_text": text, "targets": notice["targets"]}
+    return {"notice": row, "message_text": _group_post(notice, bills, by, waiting_before), "targets": notice["targets"]}
+
+
+def _group_post(notice, bills, by, waiting_before):
+    """ONE group message per notice. Ticking bills one by one posted
+    "WB40 Received OK" once per bill (7 copies to NMG GROUP, 2026-12-13). A
+    shortage still posts at once; a clean Received OK posts only when it
+    answers the notice's last waiting bill, as one line for the whole notice.
+    None = nothing to post (the app then sends nothing)."""
+    if any(b["kind"] == "shortage" for b in bills):
+        return bill_check.reply_text(notice["dest_store_code"], notice["ref_code"], bills, by)
+    states = bill_check.reply_states(notice["notice_id"])
+    if not waiting_before or any(not b["kind"] for b in states):
+        return None
+    return bill_check.reply_text(notice["dest_store_code"], notice["ref_code"], states, by)
 
 
 def resend_notice(user, notice_id):
