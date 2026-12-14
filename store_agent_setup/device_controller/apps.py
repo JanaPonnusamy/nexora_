@@ -585,7 +585,13 @@ class HoBackendGitApp(App):
         import re
 
         m = re.search(r"<Command>(.*?)</Command>", out, re.S)
-        return Path(m.group(1).strip().strip('"')) if m else None
+        if not m:
+            return None
+        # The action is wrapped (`conhost.exe --headless cmd.exe /c <bat>` so no
+        # window pops up), so the .bat lives in <Arguments>, not <Command>.
+        a = re.search(r"<Arguments>(.*?)</Arguments>", out, re.S)
+        bat = re.search(r'([A-Za-z]:\\[^"<>|]*?\.bat)', (a.group(1) if a else "") + " " + m.group(1), re.I)
+        return Path(bat.group(1)) if bat else Path(m.group(1).strip().strip('"'))
 
     def installed(self):
         return self._task_command() is not None
