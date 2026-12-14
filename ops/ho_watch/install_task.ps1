@@ -6,8 +6,10 @@
   Remove with:  Unregister-ScheduledTask -TaskName NexoraHoWatch -Confirm:$false
 #>
 $script = Join-Path $PSScriptRoot 'run_watch.ps1'
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-  -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+# conhost --headless: with Windows Terminal as the default console, -WindowStyle
+# Hidden alone still pops a terminal window on every run.
+$action = New-ScheduledTaskAction -Execute 'conhost.exe' `
+  -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
 $logon  = New-ScheduledTaskTrigger -AtLogOn
 $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 5)
 $set    = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable `
