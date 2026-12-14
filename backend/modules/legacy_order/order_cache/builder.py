@@ -209,11 +209,16 @@ def _fetch_product_suppliers(central_cur, store_name):
 def supplier_stock_signature(central_cur, store_name):
     """Changes whenever an import replaces this store's SupplierStock: every
     writer (Excel/mail import, website harvest, legacy import) stamps
-    transactiondate = GETDATE() on the rows it inserts."""
+    transactiondate = GETDATE() on the rows it inserts. The checksum catches
+    a product mapped after the import (backfill_store_product_codes only
+    re-stamps StoreProductCode), which would otherwise stay out of Live Stock
+    until the next import."""
     row = central_cur.execute(
-        "SELECT COUNT(*), MAX(transactiondate) FROM SupplierStock WHERE storename = ?", store_name
+        "SELECT COUNT(*), MAX(transactiondate), "
+        "CHECKSUM_AGG(CHECKSUM(suppliercode, supplierproductcode, StoreProductCode)) "
+        "FROM SupplierStock WHERE storename = ?", store_name
     ).fetchone()
-    return f"{row[0]}|{_json_value(row[1])}"
+    return f"{row[0]}|{_json_value(row[1])}|{row[2]}"
 
 
 def _fetch_supplier_stock(central_cur, store_name):
