@@ -670,3 +670,97 @@ def send_async(store_name, job_id=None):
             database.reset_active_tenant(token)
 
     threading.Thread(target=run, name=f"order-notice-{store_name}", daemon=True).start()
+
+
+# ---- drain: this HO's WhatsApp sends images another HO queued -------------------
+# 2026-12-14: orders run from MediQ on .73, which cannot send WhatsApp and only
+# queues the image, and MediQ has no order-image sender, so NMG/NMA/NMS/NMC
+# waited unsent for up to an hour. .80 reads the same OrderNMC outbox and has a
+# linked WhatsApp, so it sends them -- once: the claim keeps any Stock Client
+# off the same image. Opt-in per HO: ORDER_NOTICE_DRAIN_TENANTS=<tenant id>,...
+
+DRAIN_SECONDS = 30
+_drain_started = False
+
+
+def _drain_tenants():
+    raw = os.getenv("ORDER_NOTICE_DRAIN_TENANTS", "")
+    return [t.strip() for t in raw.replace(";", ",").split(",") if t.strip()]
+
+
+def _drain_item(wa, profile_id, item):
+    store_name, order_id = item["store_name"], item["order_id"]
+    row = claim(store_name, order_id, "HO")
+    if not row:
+        return False
+    png = image(store_name, order_id)
+    sent, failed, left = [], [], []
+    for target in row["targets"]:
+        try:
+            r = wa.send_to_chat(profile_id, target["name"], "", attachment_name=f"order_{store_name}_{order_id}.png",
+                                attachment_content=png)
+            ok = (r or {}).get("status") == "sent"
+            (sent if ok else failed).append(target["name"] if ok else f"{target['name']}: {(r or {}).get('message')}")
+        except Exception as exc:
+            logger.exception("[ORDER_NOTICE] drain send failed %s -> %s", store_name, target)
+            failed.append(f"{target['name']}: {exc}")
+            ok = False
+        if not ok:
+            left.append(target)
+    logger.info("[ORDER_NOTICE] drained %s order %s: sent=%s failed=%s", store_name, order_id, sent, failed)
+    if not failed:
+        report(store_name, order_id, "sent", by="HO", via="HO", sent_to=", ".join(sent))
+    else:
+        _requeue_targets(store_name, order_id, left, "; ".join(failed))
+    return True
+
+
+def drain_once():
+    """Send every image waiting today (drain tenants) from HO's WhatsApp.
+    Returns how many were taken."""
+    from modules.whatsapp import service as wa
+
+    tenants = _drain_tenants()
+    if not tenants or not ho_can_send():
+        return 0
+    profile_id = _ho_profile_id()
+    done = 0
+    for tenant in tenants:
+        token = database.set_active_tenant(tenant)
+        try:
+            seen = set()
+            for _ in range(10):
+                item = pending_any()
+                # A group that failed waits for the next round, not 5 tries now.
+                if not item or not item.get("targets") or (item["store_name"], item["order_id"]) in seen:
+                    break
+                seen.add((item["store_name"], item["order_id"]))
+                # Not linked / still loading: leave it waiting, try next round.
+                if wa.check_status(profile_id).get("state") != "ready":
+                    return done
+                if not _drain_item(wa, profile_id, item):
+                    break
+                done += 1
+        except Exception:
+            logger.exception("[ORDER_NOTICE] drain failed for tenant %s", tenant)
+        finally:
+            database.reset_active_tenant(token)
+    return done
+
+
+def start_drain_loop():
+    global _drain_started
+    if _drain_started or not _drain_tenants():
+        return
+    _drain_started = True
+
+    def loop():
+        while True:
+            try:
+                drain_once()
+            except Exception:
+                logger.exception("[ORDER_NOTICE] drain loop error")
+            time.sleep(DRAIN_SECONDS)
+
+    threading.Thread(target=loop, name="order-notice-drain", daemon=True).start()
+    print(f"[ORDER_NOTICE] drain started: this HO's WhatsApp sends queued order images ({', '.join(_drain_tenants())})")

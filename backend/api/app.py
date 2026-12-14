@@ -612,6 +612,18 @@ def _start_legacy_stock_push_on_startup():
         print("[STOCK_PUSH] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_order_notice_drain_on_startup():
+    # Sends order images other HOs queued (.73 cannot send) from this HO's
+    # WhatsApp; only where ORDER_NOTICE_DRAIN_TENANTS is set. See
+    # legacy_order/order_notice.py.
+    try:
+        from modules.legacy_order import order_notice
+        order_notice.start_drain_loop()
+    except Exception:
+        import traceback
+        print("[ORDER_NOTICE] drain failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_legacy_morning_order_on_startup():
     # Morning auto order: one order per store per day once its agent is online
     # and today's bills are synced (off until enabled per tenant in Legacy
