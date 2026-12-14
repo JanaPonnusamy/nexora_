@@ -173,6 +173,29 @@ def unit_after_topup(qty, rule, mult):
     return np.where(use, np.where(np.asarray(rule) == 1, whole, np.maximum(whole, mult)), q) + 0.0
 
 
+FAST_DAYS = (8, 10)                 # fast-mover cover (min, max) when the store has no setting
+
+
+def fast_cover(qty, rate, stock, pending, su, fast, min_days, max_days, mult):
+    """Fast movers keep low stock (owner 2026-12-14: "Amlong has 1k+ in stock
+    and still orders 5 -- fast moving products maintain low stock"). The store
+    orders every day, so stock + pending lasting `min_days` orders nothing, and
+    a fast mover never gets more than tops it up to `max_days` (whole billing
+    units). Returns (qty, cut): cut 1 = stock lasts, 2 = capped."""
+    q = np.asarray(qty, dtype=np.float64)
+    rate = np.asarray(rate, dtype=np.float64)
+    have = np.asarray(stock, dtype=np.float64) + np.asarray(pending, dtype=np.float64)
+    su = np.maximum(np.asarray(su, dtype=np.float64), 1.0)
+    mult = np.maximum(np.nan_to_num(np.asarray(mult, dtype=np.float64)), 1.0)
+    fast = np.asarray(fast, dtype=bool) & (q > 0)
+    lasts = fast & (have >= rate * min_days)
+    cap = np.ceil(np.maximum(rate * max_days - have, 0.0) / su - 1e-9)
+    cap = np.ceil(cap / mult - 1e-9) * mult
+    capped = fast & ~lasts & (q > cap)
+    out = np.where(lasts, 0.0, np.where(capped, cap, q))
+    return out + 0.0, np.where(lasts, 1, np.where(capped, 2, 0))
+
+
 TOPUP_DAYS = 7.0                    # stock (+ pending) lasting this long = no rush
 TOPUP_SLOW, TOPUP_FAST = 5.0, 10.0  # top-up units: selling under / from 1 a day
 

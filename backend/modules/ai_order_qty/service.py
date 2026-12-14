@@ -154,6 +154,25 @@ def _ensure_table(cur):
     cur.connection.commit()
 
 
+def _fast_movers(lcur, store_name):
+    """(codes, min_days, max_days): the store's fast movers as Order Process
+    picks them -- top N by bills in 90 days plus FAST pins, never NEVER pins --
+    and its fast cover days. Empty on any failure (the rule is then skipped)."""
+    from modules.legacy_order import fast_mover as FM
+    try:
+        settings = FM.get_settings(store_name)
+        since = (dt.datetime.now() - dt.timedelta(days=FM.WINDOW_DAYS)).strftime("%Y-%m-%d")
+        rank = FM._sales_rank(lcur, store_name, since)
+        pins = FM._pins(lcur, store_name)
+    except Exception:
+        logger.exception("AI order qty: fast movers of %s", store_name)
+        return set(), 0, 0
+    top = sorted(rank, key=lambda c: (-rank[c]["bills"], c))[: settings["top_n"]]
+    codes = {c for c in top if pins.get(c) != FM.PIN_NEVER} | {c for c, p in pins.items() if p == FM.PIN_FAST}
+    days = (settings["min_days"], settings["max_days"]) if settings.get("saved") else M.FAST_DAYS
+    return codes, int(days[0]), int(days[1])
+
+
 def score_order(store_name, order_id=None):
     """Score one order (default: the store's current one) and store the rows.
     Returns {'order_id', 'model_version', 'lines'} or None without a model."""
@@ -222,6 +241,12 @@ def score_order(store_name, order_id=None):
         qty, rule, days_left = M.stock_topup(qty, rate, cur["stock"], cur["pending"], cur["line_su"],
                                              case_base, buy_med, buy_max)
         qty = np.where(scheme, qty, M.unit_after_topup(qty, rule, mult))
+        # Owner rule (2026-12-14): fast movers keep low stock -- nothing while
+        # stock + pending lasts the fast min days, at most up to the fast max.
+        fast_codes, fast_min, fast_max = (set(), 0, 0) if is_wh else _fast_movers(lcur, store_name)
+        fast = np.array([int(pc) in fast_codes for pc in cur["pc"]], dtype=bool)
+        qty, fast_cut = M.fast_cover(qty, rate, cur["stock"], cur["pending"], cur["line_su"], fast,
+                                     fast_min, fast_max, np.where(scheme, np.maximum(case_base, 1.0), mult))
         # Owner rule (2026-12-11): keep stock for the monthly customers due in
         # the cover window, whatever the forecast / top-up / cap says.
         mc_need = M.monthly_need(cur["mc_due"], cur["stock"], cur["pending"], cur["line_su"],
@@ -242,11 +267,12 @@ def score_order(store_name, order_id=None):
                          "t1": 1, "mc": int(mu_up), "bu": int(bs), "bu_q": float(bq), "mult": float(mu), "box": float(bo),
                          "pre": float(pq), "rule": int(ru), "buy_med": float(bm), "buy_max": float(bx),
                          "days_left": round(float(dl), 1) if np.isfinite(dl) else 999.0,
+                         "fast": int(fs), "fast_cut": int(fc), "fast_days": [fast_min, fast_max],
                          **{k: round(float(v), 2) for k, v in zip(_DETAIL_FIELDS, dv)}}))
-            for pc, q, d, hh, st, pe, s28, su, ou, dv, rq, cb, cf, pq, ru, bm, bx, dl, bs, bq, mu, bo, mu_up in zip(
+            for pc, q, d, hh, st, pe, s28, su, ou, dv, rq, cb, cf, pq, ru, bm, bx, dl, bs, bq, mu, bo, mu_up, fs, fc in zip(
                 cur["pc"], qty, demand, h, cur["stock"], cur["pending"], cur["s28"],
                 cur["line_su"], cur["org_units"], detail, raw, case_base, case_free,
-                pre, rule, buy_med, buy_max, days_left, bu_step, bu_q, mult, box, mc_up)
+                pre, rule, buy_med, buy_max, days_left, bu_step, bu_q, mult, box, mc_up, fast, fast_cut)
         ]
         lcur.execute("DELETE FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
                      store_name, int(order_id))
@@ -274,11 +300,11 @@ def _order_lock(store_name, order_id):
 def _stale(store_name, order_id):
     """True when the order has no rows, or rows scored before the current
     Detail fields (case rounding / min-1 / top-up / billing unit / monthly
-    customers) -- those are scored again once."""
+    customers / fast-mover cover) -- those are scored again once."""
     lconn = T.legacy_connection()
     try:
         cur = lconn.cursor()
-        cur.execute("SELECT ISNULL(SUM(CASE WHEN Detail LIKE '%\"mc\"%' THEN 0 ELSE 1 END), 0) + CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END "
+        cur.execute("SELECT ISNULL(SUM(CASE WHEN Detail LIKE '%\"fast_cut\"%' THEN 0 ELSE 1 END), 0) + CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END "
                     "FROM dbo.AiOrderSuggestion WHERE StoreName = ? AND OrderId = ?",
                     store_name, int(order_id))
         return bool(cur.fetchone()[0])

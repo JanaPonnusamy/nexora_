@@ -38,7 +38,7 @@ import numpy as np
 import pandas as pd
 
 HISTORY_DAYS = 400
-PENDING_MAX_DAYS = 7
+PENDING_MAX_DAYS = 5        # an order older than this and still not received is not coming
 SALE_SERIES = ("C", "M", "W", "X", "CR", "D", "R")
 ADJ_SERIES = ("SA", "ER", "SEA")
 DEFAULT_DAYS = {False: (13, 18), True: (32, 35)}   # (min, max) when no header
@@ -114,7 +114,8 @@ WHERE p.store_id = ?
 
 _LINES_SQL = """
 SELECT CAST(b.ProductCode AS int) AS pc, b.OrderId, b.TotalStock, b.SaleUnit, b.PurchasePrice,
-       b.OrderQty, b.OrgOrderQty, b.Status, b.SkipReason, b.WantedType, h.MinDays, h.MaxDays
+       b.OrderQty, b.OrgOrderQty, b.OrQty, b.OrSupplier, b.Status, b.SkipReason, b.WantedType,
+       h.MinDays, h.MaxDays
 FROM dbo.{table} b
 LEFT JOIN dbo.OrderHeaderDetails h ON h.StoreName = b.StoreName AND h.OrderId = b.OrderId
 WHERE b.StoreName = ? AND b.OrderId >= ? AND b.ProductCode IS NOT NULL{extra}
@@ -450,6 +451,44 @@ def _num(s, default=0.0):
     return pd.to_numeric(s, errors="coerce").fillna(default).to_numpy(dtype=np.float64)
 
 
+def _pending(hist, i, t, sent, units):
+    """Units ordered but not received yet, per line: the receipts from each
+    order's day on are matched to the open orders oldest first (as the
+    Procurement pending panel does); an order older than PENDING_MAX_DAYS is
+    not coming any more and takes no receipt. Stores order the same shortage
+    again each day the supplier doesn't send it (NMS ordered Dolo 9 times in a
+    week, got 2 boxes), so only the biggest open order counts as on the way.
+    Lines must be sorted by product, then time."""
+    out = np.zeros(len(i))
+    last_day = hist.P.shape[1] - 1
+    bounds = np.flatnonzero(np.diff(i)) + 1
+    for a, b in zip(np.r_[0, bounds], np.r_[bounds, len(i)]):
+        if not sent[a:b].any():
+            continue
+        p, open_, d = hist.P[i[a]], [], None
+        for r in range(a, b):
+            day = int(t[r])
+            if open_:
+                # Receipts up to and including the order day (stock on the line has them).
+                while d <= min(day, last_day):
+                    got = float(p[d])
+                    for o in open_:
+                        if got <= 0:
+                            break
+                        if o[0] <= d <= o[0] + PENDING_MAX_DAYS and o[1] > 0:
+                            take = min(got, o[1])
+                            o[1] -= take
+                            got -= take
+                    d += 1
+                open_ = [o for o in open_ if o[1] > 0 and day - o[0] <= PENDING_MAX_DAYS]
+                out[r] = max((o[1] for o in open_), default=0.0)
+            if sent[r]:
+                if not open_:
+                    d = day if d is None else max(d, day)
+                open_.append([day, float(units[r])])
+    return out
+
+
 def line_frame(hist, lines, store_idx, unit_map, is_wh):
     """Features + order facts (stock, pending, engine/PM qty, label) for order lines."""
     lines = lines[hist.codes.get_indexer(lines["pc"].to_numpy()) >= 0].copy()
@@ -474,18 +513,15 @@ def line_frame(hist, lines, store_idx, unit_map, is_wh):
     f["org_units"] = _num(lines["OrgOrderQty"]) * su
     f["pm_units"] = _num(lines["OrderQty"]) * su
 
-    # Pending: the previous order line of the product that went to a supplier.
-    g = lines.groupby("pc", sort=False)
-    prev_ts = g["order_ts"].shift(1)
-    prev_qty = _num(g["OrderQty"].shift(1), 0)
-    prev_su = np.maximum(_num(g["SaleUnit"].shift(1), 1), 1)
-    prev_status = g["Status"].shift(1).astype(str).str.strip().to_numpy()
-    prev_skip = g["SkipReason"].shift(1).isna().to_numpy()
-    prev_days = ((ts - prev_ts).dt.total_seconds() / 86400.0).to_numpy(dtype=np.float64)
-    sent = ~np.isnan(prev_days) & (prev_status == "1") & prev_skip & (prev_qty > 0) & (prev_days <= PENDING_MAX_DAYS)
-    prev_day = (prev_ts.dt.normalize() - pd.Timestamp(hist.d0)).dt.days.fillna(0).to_numpy(dtype=np.int64)
-    received = hist.cp[i, t] - hist.cp[i, np.clip(prev_day, 0, None)]
-    f["pending"] = np.where(sent, np.maximum(prev_qty * prev_su - received, 0.0), 0.0)
+    # Pending: every order of the product that went to a supplier (Status 1;
+    # a Status 2 line only carries an earlier order forward), less what has been
+    # received since (as Procurement's "not received yet"); the biggest open one counts.
+    qty = np.where(lines["OrQty"].notna(), _num(lines["OrQty"]), _num(lines["OrderQty"]))
+    sent = ((lines["Status"].astype(str).str.strip() == "1").to_numpy()
+            & lines["SkipReason"].isna().to_numpy()
+            & (lines["OrSupplier"].fillna("").astype(str).str.strip() != "").to_numpy()
+            & (qty > 0))
+    f["pending"] = _pending(hist, i, t, sent, qty * su)
 
     f["y"] = hist.label(i, t, h)
     f["stocked_out"] = hist.stocked_out(i, t, h)
