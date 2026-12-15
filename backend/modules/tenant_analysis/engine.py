@@ -102,7 +102,8 @@ def prepare(fr, settings, asof):
     pu = fr["purch"].copy()
     pu["ser"] = pu.ser.fillna("").str.strip().str.upper()
     pu["sname"] = [sn.get((a, b), "") or f"Supplier {b}" for a, b in zip(pu.st, pu.sup)]
-    pu["own"] = pu.sname.str.contains(own)
+    pu.loc[pu.ser == "TI", "sname"] = "Transfer in (own warehouse)"
+    pu["own"] = pu.sname.str.contains(own) | (pu.ser == "TI")
 
     pr = fr["products"].copy()
     pr["name"] = pr.name.fillna("").str.strip().str.lstrip("*~").str.strip()
@@ -231,7 +232,112 @@ def margin(ctx, low_pct=5.0):
     return dict(months=m, items=items, below=below, low=lowm, top=top, no_amount=no_amount)
 
 
-# ---------------------------------------------------------------- 5. store summary
+# ---------------------------------------------------------------- 5. excess stock (30-day rule)
+def excess_stock(ctx, keep_days=30):
+    """Stock above keep_days of need. Need = the larger of the 90-day average month and the last 30 days' sale,
+    scaled to keep_days. No sale in 90 days = all of it is excess. Warehouses are reported apart by the renderers."""
+    p = ctx["p"]
+    d = p[(p.stock > 0) & (p.value > 0)].copy()
+    d["monthly_avg"] = d.q90 / 3
+    d["keep"] = (np.maximum(d.monthly_avg, d.q30) * keep_days / 30).round(0)
+    d["excess_units"] = (d.stock - d.keep).clip(lower=0)
+    d = d[d.excess_units > 0].copy()
+    d["excess_value"] = d.excess_units / d.stock * d.value
+    d["months_of_stock"] = np.where(d.monthly_avg > 0, d.stock / d.monthly_avg.replace(0, np.nan), np.nan)
+    d["status"] = np.where(d.q90 <= 0, "No sale in 90 days (all excess)", "More than 30 days of stock")
+    d["warehouse"] = d.st.isin(ctx["wh"])
+    return d.sort_values("excess_value", ascending=False)
+
+
+# ---------------------------------------------------------------- 6. month comparison
+def month_compare(ctx, months=6):
+    """Sale value, gross margin (monthly statistics) and purchases (bill lines; own warehouses also apart) per store and month."""
+    fr, pu, asof = ctx["fr"], ctx["pu"], ctx["asof"]
+    m = fr["months"].copy()
+    m["m"] = pd.to_datetime(m.m).dt.to_period("M")
+    m = m.groupby(["st", "m"])[["sale", "cost"]].sum()
+    b = pu[(pu.ser != "PR") & (pu.qty > 0)].copy()
+    b["m"] = pd.to_datetime(b.grndate).dt.to_period("M")
+    b["v"] = b.qty * b.cost
+    pur = b.groupby(["st", "m"]).v.sum().rename("purchase")
+    own = b[b.own].groupby(["st", "m"]).v.sum().rename("own_purchase")
+    t = m.join(pur, how="outer").join(own, how="left").fillna(0).reset_index()
+    last = asof.to_period("M")
+    keep = sorted(x for x in t.m.unique() if x <= last)[-months:]
+    t = t[t.m.isin(keep)].copy()
+    t["gp"] = t.sale - t.cost
+    t["gp_pct"] = np.where(t.sale > 0, t.gp / t.sale.replace(0, np.nan) * 100, np.nan)
+    t["partial"] = t.m == last
+    return t.sort_values(["st", "m"])
+
+
+# ---------------------------------------------------------------- 7. salesman bills and products
+def salesman(fr, asof, min_bills=10):
+    """Bills / lines / products per salesman (the salesman picked on the bill), last full month vs the one before.
+    fr['salesman'] = st, rep, m (YYYY-MM), bills, lines, products; fr['reps'] = st, rep, rname."""
+    s = fr.get("salesman")
+    if s is None or s.empty:
+        return None
+    asof = pd.Timestamp(asof)
+    cur = asof.to_period("M") - 1
+    prev = cur - 1
+    s = s.copy()
+    s["m"] = pd.PeriodIndex(s.m.astype(str), freq="M")
+    names = fr.get("reps")
+    nmap = {} if names is None else {(r.st, str(r.rep).strip()): str(r.rname or "").strip() for r in names.itertuples()}
+    s["rep"] = s.rep.astype(str).str.strip()
+    s["salesman"] = [f"{nmap.get((a, b)) or 'Code'} ({b})" for a, b in zip(s.st, s.rep)]
+    k = ["bills", "lines", "products"]
+    a = s[s.m == cur].groupby(["st", "salesman"])[k].sum()
+    b = s[s.m == prev].groupby(["st", "salesman"])[k].sum()
+    t = a.join(b, how="outer", lsuffix="_now", rsuffix="_prev").fillna(0).reset_index()
+    t["change"] = t.bills_now - t.bills_prev
+    t["change_pct"] = np.where(t.bills_prev > 0, t.change / t.bills_prev.replace(0, np.nan) * 100, np.nan)
+    t["share_pct"] = t.bills_now / t.groupby("st").bills_now.transform("sum").replace(0, np.nan) * 100
+    t["listed"] = (t.bills_now >= min_bills) | (t.bills_prev >= min_bills)
+    return dict(table=t.sort_values(["st", "bills_now"], ascending=[True, False]), cur=cur, prev=prev, min_bills=min_bills,
+                store_products=fr.get("salesman_products"))
+
+
+# ---------------------------------------------------------------- 8. suppliers, all stores together
+def supplier_key(n):
+    n = re.sub(r"\b(PVT|PRIVATE|LTD|LIMITED|THE|CO)\b", " ", str(n or "").upper())
+    return re.sub(r"[^A-Z0-9]", "", n)
+
+
+def suppliers(ctx, days=90, top=30, high_pattern=""):
+    """Purchases of every retail store by supplier (the same supplier at different stores merged by name), discount
+    (base price of the paid + free goods minus the cost paid), share, and how much of each supplier's items the
+    high-discount suppliers (settings.high_discount_pattern) also supply to the group."""
+    pu, p, asof = ctx["pu"], ctx["p"], ctx["asof"]
+    b = pu[(pu.ser != "PR") & (pu.qty > 0) & (pu.grndate > asof - pd.Timedelta(days=days)) & (pu.grndate <= asof)
+           & pu.st.isin(ctx["retail"])].copy()          # stores only: a warehouse's own buying would count the same goods twice
+    b = b.merge(p[["st", "pc", "key"]], on=["st", "pc"], how="left")
+    b["v"] = b.qty * b.cost
+    pp = pd.to_numeric(b["pp"], errors="coerce").fillna(0) if "pp" in b else pd.Series(0.0, index=b.index)
+    b["base"] = np.maximum(pp * (b.qty + b.free.fillna(0)), b.v)
+    b["disc"] = b.base - b.v
+    b["skey"] = b.sname.map(supplier_key)
+    disp = b.groupby("skey").sname.agg(lambda v: v.value_counts().index[0])
+    b["supplier"] = b.skey.map(disp)
+    hp = re.compile(high_pattern, re.I) if high_pattern else None
+    b["is_hd"] = b.supplier.str.contains(hp) if hp else False
+    hd_keys = set(pu[pu.sname.str.contains(hp)].merge(p[["st", "pc", "key"]], on=["st", "pc"]).key.dropna()) if hp else set()
+    b["at_hd"] = b.key.isin(hd_keys) & ~b.is_hd & ~b.own
+    g = b.groupby("supplier").agg(stores=("st", "nunique"), lines=("v", "size"), purchase=("v", "sum"), base=("base", "sum"),
+                                  discount=("disc", "sum"), own=("own", "max"), is_hd=("is_hd", "max"),
+                                  hd_value=("v", lambda v: v[b.loc[v.index, "at_hd"]].sum()))
+    g = g.sort_values("purchase", ascending=False).reset_index()
+    tot = g.purchase.sum()
+    g["disc_pct"] = np.where(g.base > 0, g.discount / g.base.replace(0, np.nan) * 100, 0)
+    g["share_pct"] = g.purchase / tot * 100 if tot else 0
+    g["hd_pct"] = np.where(g.purchase > 0, g.hd_value / g.purchase.replace(0, np.nan) * 100, 0)
+    items = b[b.at_hd].merge(p[["st", "pc", "name"]], on=["st", "pc"], how="left").groupby(["supplier", "name"]).agg(
+        stores=("st", lambda v: ", ".join(sorted(set(v)))), qty=("qty", "sum"), value=("v", "sum")).reset_index()
+    return dict(all=g, top=top, total=tot, days=days, high_pattern=high_pattern, hd_items=items.sort_values(["supplier", "value"], ascending=[True, False]))
+
+
+# ---------------------------------------------------------------- 9. store summary
 def summary(ctx, nil, ageing, rate, mg):
     rows = []
     for s in ctx["retail"] + ctx["wh"]:
@@ -250,7 +356,32 @@ def summary(ctx, nil, ageing, rate, mg):
     return s
 
 
-def run_all(frames, settings, asof, log=print):
+# Report sections a run can include (the MediQ page shows one checkbox each). The store summary page is
+# always written; the core four feed it, so they are always computed and written only when picked.
+SECTIONS = [
+    ("nil", "Nil stock"),
+    ("ageing", "Dead & non-moving stock"),
+    ("excess", "Excess stock (30-day rule)"),
+    ("month", "Month comparison"),
+    ("salesman", "Salesman bills & products"),
+    ("suppliers", "Suppliers - all stores"),
+    ("rate", "Rate difference"),
+    ("margin", "Margin"),
+    ("rg", "RG Life Sciences sales"),
+]
+SECTION_KEYS = [k for k, _ in SECTIONS]
+DEFAULT_SECTIONS = ["nil", "ageing", "rate", "margin"]
+
+
+def pick_sections(sections):
+    """Valid keys in report order; None / empty = the default set."""
+    want = {str(x).strip().lower() for x in (sections or [])}
+    out = [k for k in SECTION_KEYS if k in want]
+    return out or list(DEFAULT_SECTIONS)
+
+
+def run_all(frames, settings, asof, log=print, sections=None):
+    sections = pick_sections(sections)
     ctx = prepare(frames, settings, asof)
     for c, src, lo, hi in ctx["blocks"]:
         log(f"dropped {c} codes {lo}-{hi - 1}: stale copy of {src}")
@@ -260,4 +391,15 @@ def run_all(frames, settings, asof, log=print):
     mg = margin(ctx)
     summ = summary(ctx, nil, ageing, rate, mg)
     log(f"nil {len(nil)}, ageing items {len(ageing)}, rate lines {len(rate)}, margin items {len(mg['items'])}")
-    return dict(ctx=ctx, nil=nil, stopped=stopped, ageing=ageing, rate=rate, margin=mg, summary=summ)
+    res = dict(ctx=ctx, nil=nil, stopped=stopped, ageing=ageing, rate=rate, margin=mg, summary=summ, sections=sections)
+    if "excess" in sections:
+        res["excess"] = excess_stock(ctx, settings.get("excess_keep_days", 30))
+        log(f"excess items {len(res['excess'])}")
+    if "month" in sections:
+        res["month"] = month_compare(ctx, settings.get("month_count", 6))
+    if "salesman" in sections:
+        res["salesman"] = salesman(frames, asof, settings.get("salesman_min_bills", 10))
+    if "suppliers" in sections:
+        res["suppliers"] = suppliers(ctx, settings.get("supplier_days", 90), settings.get("supplier_top", 30),
+                                     settings.get("high_discount_pattern", ""))
+    return res

@@ -11,6 +11,14 @@ one-off report scripts.
 | Dead & non-moving | stock by days since the last sale (31-90 / 91-180 / 180+ / no sale on record / received in 90 days, not sold), expiry, where the item still sells |
 | Rate difference | supplier bill lines above the lowest outside rate for the same item + MRP; warehouses compared only with their own bills; own warehouses never counted |
 | Margin | monthly sale value / cost of sales per store, items sold below cost, low-margin items |
+| Excess stock | stock above 30 days of need (larger of the 90-day average month and the last 30 days), no-sale-in-90-days part, warehouses apart |
+| Month comparison | sales, margin % and purchases per store, last 6 months (current month to date), last full month vs the one before |
+| Salesman | bills / lines / products per salesman picked on the bill, last full month vs the one before; under 10 bills in both months not listed |
+| Suppliers | retail stores' purchases by supplier (merged across stores by name): discount vs base price incl. free goods, share, value of items the high-discount suppliers (setting) also supply |
+| RG Life Sciences | last full month, store summary + products, from the Reports module (tenants with a warehouse and RG products) |
+
+Each run picks its reports (MediQ checkboxes / API `sections` / CLI `--sections`); the PDF and Excel hold only those, plus the
+store summary page. Blank = the tenant setting `sections`, else nil, ageing, rate, margin.
 
 ## Run it
 - **MediQ** > Admin Reports > *Tenant Analysis* (super admin): *Run now*, *Run after next sync* (waits until every
@@ -22,7 +30,7 @@ one-off report scripts.
 ## Settings (per tenant, `dbo.tenant_analysis_settings`)
 `own_supplier_pattern` (regex of own-group supplier names), `store_names`, `warehouses` (blank = stores whose
 sales are mostly series D), `nil_min_bills`, `nil_recent_days`, `rate_days`, `auto_daily_time` (HH:MM),
-`wait_timeout_minutes`. Starting values for SUCCESS and SMS are in repository.DEFAULTS.
+`wait_timeout_minutes`, `sections` (default reports), `high_discount_pattern`, `excess_keep_days`, `month_count`, `salesman_min_bills`, `supplier_days`, `supplier_top`. Starting values for SUCCESS, SMS and NATHAN are in repository.DEFAULTS.
 
 ## Data rules built in
 - Product codes differ between stores: items are matched across stores by name (spaces, pack size, TAB/CAP ignored).

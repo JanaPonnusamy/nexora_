@@ -46,8 +46,9 @@ def sync_status(cur, tenant_id):
         FROM dbo.stores s WHERE s.tenant_id = ? ORDER BY s.store_code""", tenant_id)
 
 
-def load(cur, tenant_id, asof: dt.date, log=print):
-    """All frames the engine needs. asof = analysis date (sales windows end here)."""
+def load(cur, tenant_id, asof: dt.date, log=print, sections=()):
+    """All frames the engine needs. asof = analysis date (sales windows end here).
+    sections adds the frames only some reports need (salesman)."""
     a = asof.isoformat()
     out = {}
 
@@ -92,7 +93,7 @@ def load(cur, tenant_id, asof: dt.date, log=print):
         GROUP BY s.store_code, x.MonthOfStatistics""", tenant_id, a)
     q("purch", f"""SELECT s.store_code st, x.ProductCode pc, x.grndate, RTRIM(x.InvoiceSeries) ser, x.Grnnumber grn,
                           LTRIM(RTRIM(x.SupplierCode)) sup, x.stockreceived qty, x.FreeQty free, x.itemcost cost,
-                          x.mrp, x.ID id
+                          x.mrp, x.ID id, x.purchaseprice pp
         FROM sync.PurchaseTrans x {J}
         WHERE x.tenant_id = ? AND s.is_active = 1 AND x.grndate > DATEADD(day, -365, ?) AND x.grndate <= ?""",
       tenant_id, a, a)
@@ -101,6 +102,28 @@ def load(cur, tenant_id, asof: dt.date, log=print):
         FROM sync.Batches x {J} WHERE x.tenant_id = ? AND s.is_active = 1 AND x.Stock > 0""", tenant_id)
     q("suppliers", f"""SELECT s.store_code st, LTRIM(RTRIM(x.suppliercode)) sup, LTRIM(RTRIM(x.suppliername)) sname
         FROM sync.Suppliers x {J} WHERE x.tenant_id = ?""", tenant_id)
+    if "salesman" in sections:
+        # The salesman picked on the bill (DeliverySalesRep in the head-office copy). Lines are de-duplicated on
+        # their content like the sales frame; return / adjustment series are left out.
+        first = (pd.Timestamp(asof).to_period("M") - 2).to_timestamp().date().isoformat()
+        q("salesman", f"""SELECT st, rep, m, COUNT(DISTINCT bk) bills, COUNT(*) lines, COUNT(DISTINCT pc) products FROM (
+              SELECT DISTINCT s.store_code st, LTRIM(RTRIM(CAST(h.DeliverySalesRep AS varchar(20)))) rep,
+                     CONVERT(char(7), h.BillDate, 120) m, CONCAT(RTRIM(h.SeriesName), '|', h.BNumber) bk,
+                     x.ProductCode pc, x.Batchcode bc, x.Quantity qty
+              FROM sync.SaleInformation h JOIN dbo.stores s ON s.store_id = h.store_id
+              JOIN sync.ProductSaleInformation x ON x.tenant_id = h.tenant_id AND x.store_id = h.store_id
+                   AND x.Bnumber = h.BNumber AND CAST(x.TransactionDate AS date) = CAST(h.BillDate AS date)
+              WHERE h.tenant_id = ? AND s.is_active = 1 AND h.BillDate >= ? AND h.BillDate <= ?
+                AND x.TransactionValidity = 0 AND x.Quantity > 0
+                AND RTRIM(h.SeriesName) NOT IN ('SA', 'ER', 'SEA', 'R', 'N', 'PR')) u
+            GROUP BY st, rep, m""", tenant_id, first, a)
+        q("reps", f"""SELECT s.store_code st, LTRIM(RTRIM(CAST(x.Salesmancode AS varchar(20)))) rep, MAX(x.Salesmanname) rname
+            FROM sync.SalesRep x {J} WHERE x.tenant_id = ? GROUP BY s.store_code, x.Salesmancode""", tenant_id)
+        q("salesman_products", f"""SELECT s.store_code st, CONVERT(char(7), x.TransactionDate, 120) m, COUNT(DISTINCT x.ProductCode) products
+            FROM sync.ProductSaleInformation x {J}
+            WHERE x.tenant_id = ? AND s.is_active = 1 AND x.TransactionDate >= ? AND x.TransactionDate <= ?
+              AND x.TransactionValidity = 0 AND x.Quantity > 0 AND RTRIM(x.SeriesName) NOT IN ('SA', 'ER', 'SEA', 'R', 'N', 'PR')
+            GROUP BY s.store_code, CONVERT(char(7), x.TransactionDate, 120)""", tenant_id, first, a)
     for k in ("sales", "pt_last", "purch", "batches"):
         for c in ("last_sale", "last_bill", "last_grn", "grndate", "exp"):
             if c in out[k]:

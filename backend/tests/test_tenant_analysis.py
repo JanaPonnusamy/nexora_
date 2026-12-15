@@ -82,10 +82,43 @@ def test_router_wiring(monkeypatch):
     app.include_router(router.router)
     app.dependency_overrides[require_super_admin] = lambda: {"username": "su", "is_super_admin": True, "role_names": ["SUPER_ADMIN"]}
     monkeypatch.setattr(router, "assert_tenant_access", lambda user, tid: None)
-    monkeypatch.setattr(service, "start", lambda tid, user, wait: ({"run_id": "R1", "status": "QUEUED", "tenant_id": tid}, True))
+    seen = {}
+
+    def fake_start(tid, user, wait, sections=None):
+        seen["sections"] = sections
+        return {"run_id": "R1", "status": "QUEUED", "tenant_id": tid}, True
+
+    monkeypatch.setattr(service, "start", fake_start)
     monkeypatch.setattr(service, "get_run", lambda rid, with_paths=False: None)
     c = TestClient(app)
-    r = c.post("/api/tenant-analysis/runs", json={"tenant_id": "T1", "wait_for_sync": True})
+    r = c.post("/api/tenant-analysis/runs", json={"tenant_id": "T1", "wait_for_sync": True, "sections": ["nil", "salesman"]})
     assert r.status_code == 200 and r.json()["run"]["run_id"] == "R1" and r.json()["created"]
+    assert seen["sections"] == ["nil", "salesman"]
     assert c.get("/api/tenant-analysis/runs/NOPE").status_code == 404
     assert c.get("/api/tenant-analysis/runs/NOPE/file/exe").status_code == 404
+
+
+def test_pick_sections_keeps_report_order_and_defaults():
+    assert engine.pick_sections(["margin", "NIL", "bogus"]) == ["nil", "margin"]
+    assert engine.pick_sections(None) == engine.DEFAULT_SECTIONS
+
+
+def test_extra_sections():
+    fr = _frames()
+    fr["purch"]["pp"] = 100.0
+    fr["salesman"] = pd.DataFrame([("A", "1", "2026-11", 30, 60, 20), ("A", "2", "2026-11", 5, 6, 4), ("A", "1", "2026-10", 20, 40, 15)],
+                                  columns=["st", "rep", "m", "bills", "lines", "products"])
+    fr["reps"] = pd.DataFrame({"st": ["A", "A"], "rep": ["1", "2"], "rname": ["RAVI", "KUMAR"]})
+    res = engine.run_all(fr, {"own_supplier_pattern": "OUR WAREHOUSE", "high_discount_pattern": "^BETA"}, ASOF,
+                         log=lambda m: None, sections=["excess", "salesman", "suppliers", "month"])
+    ex = res["excess"].set_index(["st", "pc"])
+    assert ex.loc[("A", 4), "status"].startswith("No sale")          # OLD STOCK: no sale in 90 days, all excess
+    assert ex.loc[("A", 4), "excess_units"] == 50
+    sm = res["salesman"]["table"].set_index("salesman")
+    assert sm.loc["RAVI (1)", "bills_now"] == 30 and sm.loc["RAVI (1)", "change"] == 10
+    assert not sm.loc["KUMAR (2)", "listed"]                           # under 10 bills in both months
+    sp = res["suppliers"]["all"].set_index("supplier")
+    assert sp.loc["ALPHA PHARMA", "discount"] == pytest.approx(200.0)  # base 100 x 10 - cost 80 x 10
+    assert sp.loc["ALPHA PHARMA", "hd_value"] == pytest.approx(800.0)  # BETA (high discount) also supplies PAN 40
+    assert bool(sp.loc["OUR WAREHOUSE", "own"]) and sp.loc["OUR WAREHOUSE", "hd_value"] == 0
+    assert set(res["month"].st) >= {"A"}

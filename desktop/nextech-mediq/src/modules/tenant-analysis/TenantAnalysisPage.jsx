@@ -147,6 +147,7 @@ export function TenantAnalysisPage() {
   const [openRun, setOpenRun] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [downloading, setDownloading] = useState('');
+  const [picked, setPicked] = useState(null); // report sections ticked for the next run
   const timer = useRef(null);
 
   const load = useCallback(async () => {
@@ -164,7 +165,7 @@ export function TenantAnalysisPage() {
     }
   }, [tenantId]);
 
-  useEffect(() => { setData(null); setOpenRun(null); load(); }, [load]);
+  useEffect(() => { setData(null); setOpenRun(null); setPicked(null); load(); }, [load]);
 
   // Poll an open run until it finishes, then refresh the page data.
   useEffect(() => {
@@ -186,7 +187,7 @@ export function TenantAnalysisPage() {
     setStarting(true);
     setError('');
     try {
-      const r = await startTenantAnalysis(tenantId, wait);
+      const r = await startTenantAnalysis(tenantId, wait, chosen);
       setOpenRun(r.run);
       if (!r.created) setError('A run for this tenant is already open; showing it.');
       load();
@@ -211,6 +212,14 @@ export function TenantAnalysisPage() {
 
   const stores = data?.stores || [];
   const active = stores.filter((s) => s.is_active);
+  const sectionList = data?.sections || [];
+  const defaultSections = (data?.settings?.sections || []).length ? data.settings.sections : (data?.default_sections || []);
+  const chosen = picked || defaultSections;
+  const toggle = (key) => {
+    const cur = new Set(chosen);
+    if (cur.has(key)) cur.delete(key); else cur.add(key);
+    setPicked(sectionList.map((x) => x.key).filter((k) => cur.has(k)));
+  };
   const fresh = active.filter((s) => ageMinutes(s.last_completed) <= 90).length;
   const latest = useMemo(() => (data?.runs || []).find((r) => r.status === 'DONE'), [data]);
   const sm = latest?.summary;
@@ -219,7 +228,7 @@ export function TenantAnalysisPage() {
   return (
     <PageLayout
       title="Tenant Analysis"
-      description={`Every analysis report for ${tenantName || 'the tenant'} in one run: nil stock, dead & non-moving stock, rate difference and margin. PDF + Excel, built by the Nexora engine on the HO.`}
+      description={`Analysis reports for ${tenantName || 'the tenant'}: tick the reports you want (nil stock, non-moving, excess, month comparison, salesman, suppliers, rate difference, margin, RG Life) and run. PDF + Excel, built by the Nexora engine on the HO.`}
       actions={(tenants || []).length > 1 ? (
         <select className="ms-select" value={tenantId} onChange={(e) => changeTenant(e.target.value)} aria-label="Tenant">
           {tenants.map((t) => <option key={t.tenant_id} value={t.tenant_id}>{t.tenant_name}</option>)}
@@ -243,6 +252,25 @@ export function TenantAnalysisPage() {
             </button>
           </div>
         </div>
+
+        {sectionList.length ? (
+          <div className="ta-sections">
+            <div className="ta-sections__head">
+              <span className="ta-hero__title">Reports in the PDF</span>
+              <span className="ms-note">The store summary page is always included. Tick only what you need; the PDF and Excel hold just those reports.</span>
+              <button type="button" className="ntm-button" onClick={() => setPicked(sectionList.map((x) => x.key))}>All</button>
+              <button type="button" className="ntm-button" onClick={() => setPicked(null)}>Default</button>
+            </div>
+            <div className="ta-sections__grid">
+              {sectionList.map((x) => (
+                <label key={x.key} className="ta-check">
+                  <input type="checkbox" checked={chosen.includes(x.key)} onChange={() => toggle(x.key)} />
+                  <span>{x.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         {error ? <div className="ms-error" role="alert">{error}</div> : null}
 
@@ -315,7 +343,7 @@ export function TenantAnalysisPage() {
                 <tr key={r.run_id}>
                   <td className="ms-left">{when(r.requested_at)}</td>
                   <td className="ms-left">{r.requested_by}</td>
-                  <td className="ms-left">{r.trigger_type}{r.wait_for_sync ? ' · after sync' : ''}</td>
+                  <td className="ms-left">{r.trigger_type}{r.wait_for_sync ? ' · after sync' : ''}{(r.sections || []).length ? ` · ${r.sections.map((k) => (sectionList.find((x) => x.key === k) || { label: k }).label).join(', ')}` : ''}</td>
                   <td className="ms-left"><span className={`ta-pill ta-pill--${String(r.status).toLowerCase()}`} title={r.error || ''}>{STATUS_TEXT[r.status] || r.status}</span></td>
                   <td>{r.asof || ''}</td>
                   <td>{duration(r)}</td>

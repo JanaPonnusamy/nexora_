@@ -31,3 +31,11 @@
 .ta-settings__grid, .ta-names { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .ta-wide { grid-column: span 2; }
 .ta-settings .ms-field input { min-width: 0; width: 100%; }
+
+/* report picker: one checkbox per report section */
+.ta-sections { border: 1px solid var(--ntm-border, #d9d3c4); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; }
+.ta-sections__head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.ta-sections__head .ms-note { flex: 1 1 280px; }
+.ta-sections__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px 14px; }
+.ta-check { display: flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
+.ta-check input { width: 15px; height: 15px; }

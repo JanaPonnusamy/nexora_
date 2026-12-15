@@ -12,8 +12,12 @@ export function tenantAnalysisStatus(tenantId) {
   return apiGet(`/api/tenant-analysis/status?tenant_id=${enc(tenantId)}`, { timeoutMs: 60000 });
 }
 
-export function startTenantAnalysis(tenantId, waitForSync) {
-  return apiPost('/api/tenant-analysis/runs', { tenant_id: tenantId, wait_for_sync: Boolean(waitForSync) });
+export function startTenantAnalysis(tenantId, waitForSync, sections) {
+  return apiPost('/api/tenant-analysis/runs', {
+    tenant_id: tenantId,
+    wait_for_sync: Boolean(waitForSync),
+    sections: sections && sections.length ? sections : null,
+  });
 }
 
 export function tenantAnalysisRun(runId) {

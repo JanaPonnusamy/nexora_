@@ -20,12 +20,15 @@ def main(argv=None):
     ap.add_argument("--out", required=True, help="folder for the PDF and Excel")
     ap.add_argument("--asof", help="analysis date YYYY-MM-DD (default today)")
     ap.add_argument("--server", help="SQL server of the HO platform DB (sets DB_SERVER)")
+    ap.add_argument("--sections", help="comma list: nil,ageing,excess,month,salesman,suppliers,rate,margin,rg (default: tenant setting)")
     a = ap.parse_args(argv)
     if a.server:
         os.environ["DB_SERVER"] = a.server
     from modules.tenant_analysis import service
     asof = dt.date.fromisoformat(a.asof) if a.asof else None
-    r = service.run_now(a.tenant, out_dir=a.out, asof=asof, log=lambda m: print(f"{dt.datetime.now():%H:%M:%S} {m}", flush=True))
+    secs = [x for x in (a.sections or "").split(",") if x.strip()] or None
+    r = service.run_now(a.tenant, out_dir=a.out, asof=asof, sections=secs,
+                        log=lambda m: print(f"{dt.datetime.now():%H:%M:%S} {m}", flush=True))
     print("PDF  ", r["pdf"])
     print("Excel", r["xlsx"])
     s = r["summary"]

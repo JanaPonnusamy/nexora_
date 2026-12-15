@@ -1,7 +1,8 @@
 """Tenant Analysis API (MediQ "Tenant Analysis" page). Super admin only.
 
 GET  /api/tenant-analysis/status?tenant_id=     stores' last sync, settings, recent runs
-POST /api/tenant-analysis/runs                  {tenant_id, wait_for_sync} -> run (one open run per tenant)
+POST /api/tenant-analysis/runs                  {tenant_id, wait_for_sync, sections} -> run (one open run per tenant;
+                                                sections = report keys from /status, empty = the tenant's default)
 GET  /api/tenant-analysis/runs/{run_id}         one run (status, summary, log)
 GET  /api/tenant-analysis/runs/{run_id}/file/{pdf|xlsx}
 GET  /api/tenant-analysis/settings?tenant_id=   /  PUT (same body keys as the settings)
@@ -26,6 +27,7 @@ _TYPES = {"pdf": "application/pdf", "xlsx": "application/vnd.openxmlformats-offi
 class RunRequest(BaseModel):
     tenant_id: str
     wait_for_sync: bool = False
+    sections: Optional[list] = None
 
 
 class SettingsRequest(BaseModel):
@@ -37,6 +39,13 @@ class SettingsRequest(BaseModel):
     rate_days: Optional[int] = None
     auto_daily_time: Optional[str] = None
     wait_timeout_minutes: Optional[int] = None
+    sections: Optional[list] = None
+    high_discount_pattern: Optional[str] = None
+    excess_keep_days: Optional[int] = None
+    month_count: Optional[int] = None
+    salesman_min_bills: Optional[int] = None
+    supplier_days: Optional[int] = None
+    supplier_top: Optional[int] = None
 
 
 def _who(user):
@@ -59,7 +68,7 @@ def get_status(tenant_id: str = Query(...), user: dict = Depends(require_super_a
 @router.post("/runs")
 def create_run(body: RunRequest, user: dict = Depends(require_super_admin)):
     try:
-        run, created = service.start(_tenant(user, body.tenant_id), _who(user), body.wait_for_sync)
+        run, created = service.start(_tenant(user, body.tenant_id), _who(user), body.wait_for_sync, sections=body.sections)
     except ValueError as ex:
         raise HTTPException(status_code=404, detail=str(ex))
     return {"created": created, "run": run}

@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from modules.tenant_analysis.engine import CORE
+from modules.tenant_analysis.engine import CORE, DEFAULT_SECTIONS
 
 DARK = PatternFill("solid", fgColor="1E5B45")
 LIGHT = PatternFill("solid", fgColor="E3EFE8")
@@ -66,6 +66,7 @@ def build(res, meta, path):
     names = meta.get("names") or {}
     nm = lambda s: names.get(s) or s
     ctx, nil, ageing, rate, mg, summ = res["ctx"], res["nil"], res["ageing"], res["rate"], res["margin"], res["summary"]
+    secs = res.get("sections") or list(DEFAULT_SECTIONS)
     wb = Workbook()
     recs = [{"Store": nm(r.st), "Code": r.st, "Type": r.kind, "Stock at cost": round(r.stock_value), "Non-moving 91-180 d": round(r.nonmoving),
              "Dead > 180 d / no sale": round(r.dead), "Expired in stock": round(r.expired), "Expires < 4 months": round(r.exp4),
@@ -82,54 +83,96 @@ def build(res, meta, path):
     sh.freeze_panes = "B4"
     sh.auto_filter.ref = None
 
-    recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "Regular (2+ bills/week)": "Yes" if r.regular else "",
-             "90d qty": r.q90, "90d bills": int(r.b90), "30d qty": r.q30, "Last sold": r.last_sold, "Stock now": r.stock,
-             "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else "", "Last cost": r.l_cost,
-             "Warehouse stock": "; ".join(f"{o[0]} {o[1]:g}" for o in r.wh_stock), "Other branches": _oth(r.branches),
-             "Branch can move (no sale 90d)": ", ".join(o[0] for o in r.move), "Best source": r.source} for _, r in nil.iterrows()]
-    sheet(wb, "Nil items", recs, {"Product": 32, "Last supplier": 28, "Other branches": 40, "Best source": 22},
-          mark=lambda x: [("Other branches", COP)] if x["Branch can move (no sale 90d)"] else [])
-    st = res["stopped"]
-    recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "90d qty": r.q90, "90d bills": int(r.b90), "Last sold": r.last_sold,
-             "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else ""} for _, r in st.iterrows()]
-    sheet(wb, "Stopped selling", recs, {"Product": 32, "Last supplier": 28})
+    if "nil" in secs:
+        recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "Regular (2+ bills/week)": "Yes" if r.regular else "",
+                 "90d qty": r.q90, "90d bills": int(r.b90), "30d qty": r.q30, "Last sold": r.last_sold, "Stock now": r.stock,
+                 "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else "", "Last cost": r.l_cost,
+                 "Warehouse stock": "; ".join(f"{o[0]} {o[1]:g}" for o in r.wh_stock), "Other branches": _oth(r.branches),
+                 "Branch can move (no sale 90d)": ", ".join(o[0] for o in r.move), "Best source": r.source} for _, r in nil.iterrows()]
+        sheet(wb, "Nil items", recs, {"Product": 32, "Last supplier": 28, "Other branches": 40, "Best source": 22},
+              mark=lambda x: [("Other branches", COP)] if x["Branch can move (no sale 90d)"] else [])
+        st = res["stopped"]
+        recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "90d qty": r.q90, "90d bills": int(r.b90), "Last sold": r.last_sold,
+                 "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else ""} for _, r in st.iterrows()]
+        sheet(wb, "Stopped selling", recs, {"Product": 32, "Last supplier": 28})
 
-    keep = ageing[ageing.band != "Moving"].sort_values(["st", "value"], ascending=[True, False])
-    recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "Band": r.band, "Stock (units)": r.stock, "Sale unit": r.su,
-             "Stock (packs)": round(r.stock / r.su, 2), "Cost per pack": r.cost, "Value at cost": round(r.value, 2), "MRP": r.mrp,
-             "Last sold": r.last_sold, "Days no sale": None if pd.isna(r.ds) else int(r.ds), "Last received": r.last_in,
-             "Last supplier": r.l_sname if pd.notna(r.l_sname) else "", "Nearest expiry": r.exp_min,
-             "Expired value": round(r.exp_val, 2) or None, "Expires < 4 months value": round(r.exp4_val, 2) or None,
-             "Sells at (last 30 days qty)": ", ".join(f"{o[0]} {o[3]:g}" for o in r.sells_at),
-             "Value >= 25,000 - count it": "Yes" if r.value >= 25000 and r.band in CORE else ""} for _, r in keep.iterrows()]
-    sheet(wb, "Stock ageing", recs, {"Product": 32, "Band": 24, "Last supplier": 26, "Sells at (last 30 days qty)": 26},
-          mark=lambda x: ([("Sells at (last 30 days qty)", COP)] if x["Sells at (last 30 days qty)"] and x["Band"] in CORE else []) +
-          ([("Expired value", REDF)] if x["Expired value"] else []))
+    if "ageing" in secs:
+        keep = ageing[ageing.band != "Moving"].sort_values(["st", "value"], ascending=[True, False])
+        recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "Band": r.band, "Stock (units)": r.stock, "Sale unit": r.su,
+                 "Stock (packs)": round(r.stock / r.su, 2), "Cost per pack": r.cost, "Value at cost": round(r.value, 2), "MRP": r.mrp,
+                 "Last sold": r.last_sold, "Days no sale": None if pd.isna(r.ds) else int(r.ds), "Last received": r.last_in,
+                 "Last supplier": r.l_sname if pd.notna(r.l_sname) else "", "Nearest expiry": r.exp_min,
+                 "Expired value": round(r.exp_val, 2) or None, "Expires < 4 months value": round(r.exp4_val, 2) or None,
+                 "Sells at (last 30 days qty)": ", ".join(f"{o[0]} {o[3]:g}" for o in r.sells_at),
+                 "Value >= 25,000 - count it": "Yes" if r.value >= 25000 and r.band in CORE else ""} for _, r in keep.iterrows()]
+        sheet(wb, "Stock ageing", recs, {"Product": 32, "Band": 24, "Last supplier": 26, "Sells at (last 30 days qty)": 26},
+              mark=lambda x: ([("Sells at (last 30 days qty)", COP)] if x["Sells at (last 30 days qty)"] and x["Band"] in CORE else []) +
+              ([("Expired value", REDF)] if x["Expired value"] else []))
 
-    dear = rate[rate.extra > 0].sort_values("extra", ascending=False)
-    recs = [{"Store": x.st, "Bill date": x.grndate, "GRN": x.grn, "Code": x.pc, "Product": x["name"], "MRP": x.mrp, "Supplier": x.sname,
-             "Packs": x.qty, "Free": x.free, "Net rate": round(x.cost, 2), "Best rate": round(x.b_cost, 2), "Best store": x.b_st,
-             "Best supplier": x.b_sname, "Best date": x.b_grndate, "Above best per pack": round(x.extra_u, 2), "Above best": round(x.extra, 2),
-             "Type": x.kind, "Own warehouse rate": None if pd.isna(x.w_cost) else round(x.w_cost, 2)} for _, x in dear.iterrows()]
-    sheet(wb, "Rate lines", recs, {"Product": 30, "Supplier": 28, "Best supplier": 28, "Type": 30})
-    whc = rate[rate.wh_cheaper]
-    recs = [{"Store": x.st, "Bill date": x.grndate, "Product": x["name"], "MRP": x.mrp, "Supplier": x.sname, "Packs": x.qty, "Net rate": round(x.cost, 2),
-             "Own warehouse rate": round(x.w_cost, 2), "Own warehouse": x.w_sname, "Difference": round((x.cost - x.w_cost) * x.qty, 2)}
-            for _, x in whc.sort_values("cost", ascending=False).iterrows()]
-    sheet(wb, "Own warehouse cheaper", recs, {"Product": 30, "Supplier": 28, "Own warehouse": 28})
-    recs = [{"Store": x.st, "Bill date": x.grndate, "Product": x["name"], "MRP": x.mrp, "Supplier": x.sname, "Packs": x.qty, "Net rate": round(x.cost, 2),
-             "Usual rate (median)": round(x.med, 2)} for _, x in rate[rate.entry_err].iterrows()]
-    sheet(wb, "Possible entry errors", recs, {"Product": 30, "Supplier": 28})
+    if "rate" in secs:
+        dear = rate[rate.extra > 0].sort_values("extra", ascending=False)
+        recs = [{"Store": x.st, "Bill date": x.grndate, "GRN": x.grn, "Code": x.pc, "Product": x["name"], "MRP": x.mrp, "Supplier": x.sname,
+                 "Packs": x.qty, "Free": x.free, "Net rate": round(x.cost, 2), "Best rate": round(x.b_cost, 2), "Best store": x.b_st,
+                 "Best supplier": x.b_sname, "Best date": x.b_grndate, "Above best per pack": round(x.extra_u, 2), "Above best": round(x.extra, 2),
+                 "Type": x.kind, "Own warehouse rate": None if pd.isna(x.w_cost) else round(x.w_cost, 2)} for _, x in dear.iterrows()]
+        sheet(wb, "Rate lines", recs, {"Product": 30, "Supplier": 28, "Best supplier": 28, "Type": 30})
+        whc = rate[rate.wh_cheaper]
+        recs = [{"Store": x.st, "Bill date": x.grndate, "Product": x["name"], "MRP": x.mrp, "Supplier": x.sname, "Packs": x.qty, "Net rate": round(x.cost, 2),
+                 "Own warehouse rate": round(x.w_cost, 2), "Own warehouse": x.w_sname, "Difference": round((x.cost - x.w_cost) * x.qty, 2)}
+                for _, x in whc.sort_values("cost", ascending=False).iterrows()]
+        sheet(wb, "Own warehouse cheaper", recs, {"Product": 30, "Supplier": 28, "Own warehouse": 28})
+        recs = [{"Store": x.st, "Bill date": x.grndate, "Product": x["name"], "MRP": x.mrp, "Supplier": x.sname, "Packs": x.qty, "Net rate": round(x.cost, 2),
+                 "Usual rate (median)": round(x.med, 2)} for _, x in rate[rate.entry_err].iterrows()]
+        sheet(wb, "Possible entry errors", recs, {"Product": 30, "Supplier": 28})
 
-    m = mg["months"].sort_values(["st", "m"])
-    recs = [{"Store": nm(r.st), "Month": r.m, "Sale value": round(r.sale), "Cost of sales": round(r.cost), "Gross margin": round(r.gp),
-             "Margin %": round(r.pct, 2)} for r in m.itertuples()]
-    sheet(wb, "Margin by month", recs, {"Store": 30})
-    it = pd.concat([mg["below"].assign(flag="Sold below cost"), mg["low"].assign(flag="Margin under 5%"), mg["top"].assign(flag="Top gross margin")])
-    recs = [{"Flag": r.flag, "Store": r.st, "Code": r.pc, "Product": r["name"], "Qty 90 d": r.q90, "Sales 90 d": round(r.amt90, 2),
-             "Cost 90 d": round(r.cost90, 2), "Margin": round(r.gp, 2), "Margin %": round(r.pct, 2)} for _, r in it.iterrows()]
-    sheet(wb, "Margin items", recs, {"Product": 32, "Flag": 18}, mark=lambda x: [("Margin", REDF)] if x["Margin"] < 0 else [])
+    if "margin" in secs:
+        m = mg["months"].sort_values(["st", "m"])
+        recs = [{"Store": nm(r.st), "Month": r.m, "Sale value": round(r.sale), "Cost of sales": round(r.cost), "Gross margin": round(r.gp),
+                 "Margin %": round(r.pct, 2)} for r in m.itertuples()]
+        sheet(wb, "Margin by month", recs, {"Store": 30})
+        it = pd.concat([mg["below"].assign(flag="Sold below cost"), mg["low"].assign(flag="Margin under 5%"), mg["top"].assign(flag="Top gross margin")])
+        recs = [{"Flag": r.flag, "Store": r.st, "Code": r.pc, "Product": r["name"], "Qty 90 d": r.q90, "Sales 90 d": round(r.amt90, 2),
+                 "Cost 90 d": round(r.cost90, 2), "Margin": round(r.gp, 2), "Margin %": round(r.pct, 2)} for _, r in it.iterrows()]
+        sheet(wb, "Margin items", recs, {"Product": 32, "Flag": 18}, mark=lambda x: [("Margin", REDF)] if x["Margin"] < 0 else [])
 
+    if "excess" in secs and res.get("excess") is not None:
+        ex = res["excess"]
+        recs = [{"Store": r.st, "Warehouse": "Yes" if r.warehouse else "", "Code": r.pc, "Product": r["name"], "Status": r.status,
+                 "Sale / month (90 d avg)": round(r.monthly_avg, 2), "Last 30 d qty": r.q30, "Keep (30 days)": r.keep, "Stock": r.stock,
+                 "Excess units": r.excess_units, "Months of stock": None if pd.isna(r.months_of_stock) else round(r.months_of_stock, 1),
+                 "Stock value": round(r.value, 2), "Excess value": round(r.excess_value, 2), "Last sold": r.last_sold,
+                 "Last supplier": r.l_sname if pd.notna(r.l_sname) else ""} for _, r in ex.iterrows()]
+        sheet(wb, "Excess stock", recs, {"Product": 32, "Status": 26, "Last supplier": 26})
+    if "month" in secs and res.get("month") is not None:
+        recs = [{"Store": nm(r.st), "Month": str(r.m), "To date": "Yes" if r.partial else "", "Sale value": round(r.sale), "Cost of sales": round(r.cost),
+                 "Gross margin": round(r.gp), "Margin %": None if pd.isna(r.gp_pct) else round(r.gp_pct, 2), "Purchases": round(r.purchase),
+                 "of it own warehouse / transfer": round(r.own_purchase)} for r in res["month"].itertuples()]
+        sheet(wb, "Month comparison", recs, {"Store": 30})
+    if "salesman" in secs and res.get("salesman"):
+        sm = res["salesman"]
+        cl, pl = sm["cur"].strftime("%b %Y"), sm["prev"].strftime("%b %Y")
+        recs = [{"Store": r.st, "Salesman (code)": r.salesman, f"Bills {pl}": r.bills_prev, f"Bills {cl}": r.bills_now, "Change": r.change,
+                 "Change %": None if pd.isna(r.change_pct) else round(r.change_pct, 1), f"Lines {pl}": r.lines_prev, f"Lines {cl}": r.lines_now,
+                 f"Products {pl}": r.products_prev, f"Products {cl}": r.products_now, f"Share of bills {cl} %": None if pd.isna(r.share_pct) else round(r.share_pct, 1),
+                 f"Listed ({sm['min_bills']}+ bills)": "Yes" if r.listed else ""} for r in sm["table"].itertuples()]
+        sheet(wb, "Salesman", recs, {"Salesman (code)": 30})
+    if "suppliers" in secs and res.get("suppliers"):
+        sp = res["suppliers"]
+        recs = [{"#": i + 1, "Supplier": r.supplier, "Own": "Yes" if r.own else "", "High-discount supplier": "Yes" if r.is_hd else "", "Stores": r.stores,
+                 "Lines": r.lines, "Purchase": round(r.purchase), "Base value": round(r.base), "Discount": round(r.discount), "Discount %": round(r.disc_pct, 2),
+                 "Share %": round(r.share_pct, 2), "Items also at high-discount suppliers": round(r.hd_value), "of purchase %": round(r.hd_pct, 1)}
+                for i, r in enumerate(sp["all"].itertuples())]
+        sheet(wb, "Suppliers", recs, {"Supplier": 40})
+        if len(sp["hd_items"]):
+            recs = [{"Supplier": r.supplier, "Product": r.name, "Stores": r.stores, "Qty": r.qty, "Value": round(r.value, 2)} for r in sp["hd_items"].itertuples()]
+            sheet(wb, "Items at high-discount supp", recs, {"Supplier": 36, "Product": 34})
+    if "rg" in secs and res.get("rg") and not res["rg"].get("error"):
+        for key, title in (("summary", "RG Life summary"), ("products", "RG Life products")):
+            r = res["rg"].get(key) or {}
+            cols = r.get("columns") or []
+            rows_ = list(r.get("rows") or []) + ([r["summary"]] if r.get("summary") else [])
+            recs = [{c["label"]: x.get(c["key"]) for c in cols} for x in rows_]
+            sheet(wb, title, recs, {c["label"]: 30 for c in cols if c.get("align") == "left"})
     rm = wb.create_sheet("Read Me")
     for i, (k, v) in enumerate([("Item", "Meaning")] + list(meta.get("readme") or []), 1):
         rm.cell(i, 1, k).font = Font(bold=True)

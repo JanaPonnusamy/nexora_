@@ -20,6 +20,8 @@ import time
 import traceback
 from pathlib import Path
 
+import pandas as pd
+
 from config.database import get_connection
 from modules.tenant_analysis import data, engine, render_pdf, render_xlsx, repository as repo
 
@@ -79,7 +81,8 @@ def status(tenant_ref):
     stores = [{"store_code": r.st, "store_name": names.get(r.st) or r.store_name, "is_active": bool(r.is_active),
                "last_completed": None if r.last_completed is None else str(r.last_completed), "open_runs": int(r.open_runs)}
               for r in sync.itertuples()]
-    return {"tenant_id": tid, "tenant_code": code, "tenant_name": name, "stores": stores, "settings": settings, "runs": runs}
+    return {"tenant_id": tid, "tenant_code": code, "tenant_name": name, "stores": stores, "settings": settings, "runs": runs,
+            "sections": [{"key": k, "label": v} for k, v in engine.SECTIONS], "default_sections": engine.DEFAULT_SECTIONS}
 
 
 def settings_for(tenant_ref):
@@ -118,14 +121,16 @@ def get_run(run_id, with_paths=False):
 
 
 # ---------------------------------------------------------------- run
-def start(tenant_ref, user, wait_for_sync=False, trigger="MANUAL"):
+def start(tenant_ref, user, wait_for_sync=False, trigger="MANUAL", sections=None):
     conn, cur = _cur()
     try:
-        tid, _, _ = data.tenant(cur, tenant_ref)
+        tid, code, _ = data.tenant(cur, tenant_ref)
         existing = repo.open_run(cur, tid)
         if existing:
             return repo.get_run(cur, existing), False
-        run_id = repo.create_run(cur, tid, user, wait_for_sync, trigger)
+        if not sections:
+            sections = repo.get_settings(cur, tid, code).get("sections")
+        run_id = repo.create_run(cur, tid, user, wait_for_sync, trigger, engine.pick_sections(sections))
         _commit(conn)
         run = repo.get_run(cur, run_id)
     finally:
@@ -182,7 +187,7 @@ def _execute(run_id):
         if run["wait_for_sync"]:
             log("waiting for every store to finish a sync")
             stale = _wait_for_sync(run, settings, log)
-        result = run_now(tid, settings, log, run_id=run_id, stale=stale)
+        result = run_now(tid, settings, log, run_id=run_id, stale=stale, sections=run.get("sections"))
         conn, cur = _cur()
         try:
             repo.update_run(cur, run_id, status="DONE", finished_at=dt.datetime.now(), summary=result["summary"],
@@ -205,7 +210,22 @@ def _execute(run_id):
             _active.discard(run_id)
 
 
-def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir=None, asof=None, conn_factory=None):
+def _rg(tenant_id, asof, log):
+    """RG Life Sciences sales of the last full month (summary + products) from the Reports module."""
+    try:
+        from modules.reports import rg_sales
+        last = pd.Timestamp(asof).to_period("M") - 1
+        a, b = last.start_time.date().isoformat(), last.end_time.date().isoformat()
+        out = {k: rg_sales.sales_report(tenant_id, a, b, view=k) for k in ("summary", "products")}
+        log("RG Life sales read")
+        return out
+    except Exception as ex:          # tenants without a warehouse / RG supplier
+        detail = getattr(ex, "detail", None) or str(ex)
+        log(f"RG Life sales not available: {detail}")
+        return {"error": str(detail)}
+
+
+def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir=None, asof=None, conn_factory=None, sections=None):
     """The whole analysis, synchronously. Used by the API thread and by cli.py."""
     conn = (conn_factory or get_connection)()
     cur = conn.cursor()
@@ -218,10 +238,13 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
             _commit(conn)
         asof = asof or dt.date.today()
         sync = data.sync_status(cur, tid)
-        frames = data.load(cur, tid, asof, log)
+        sections = engine.pick_sections(sections or settings.get("sections"))
+        frames = data.load(cur, tid, asof, log, sections=sections)
     finally:
         conn.close()
-    res = engine.run_all(frames, settings, asof, log)
+    res = engine.run_all(frames, settings, asof, log, sections=sections)
+    if "rg" in sections:
+        res["rg"] = _rg(tid, asof, log)
     ctx = res["ctx"]
     names = {**{r.st: r.store_name for r in frames["stores"].itertuples()}, **(settings.get("store_names") or {})}
     notes = []
@@ -259,7 +282,7 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
         "nonmoving": int(round(s.nonmoving)), "dead": int(round(s.dead)), "expired": int(round(s.expired)), "nil_items": int(len(res["nil"])),
         "nil_move": int((res["nil"].source == engine.MOVE).sum()), "above_best": int(round(s.above_best)), "purchases": int(round(s.purchases)),
         "sales90": int(round(s.sales90)), "gp_pct": round(float(s.gp90 / s.sales90 * 100), 2) if s.sales90 else None, "notes": notes,
-        "per_store": json.loads(res["summary"].round(2).to_json(orient="records")),
+        "per_store": json.loads(res["summary"].round(2).to_json(orient="records")), "sections": sections,
     }
     return {"pdf": pdf, "xlsx": xlsx, "summary": summary, "result": res}
 
