@@ -1,0 +1,91 @@
+"""Tenant Analysis engine rules on small synthetic frames + API wiring."""
+from __future__ import annotations
+
+import datetime as dt
+
+import pandas as pd
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from dependencies.store_scope import require_super_admin
+from modules.tenant_analysis import engine, router, service
+
+ASOF = pd.Timestamp("2026-12-14")
+
+
+def _frames():
+    stores = pd.DataFrame({"st": ["A", "B", "W"], "store_id": ["1", "2", "3"], "store_name": ["A", "B", "W"]})
+    products = pd.DataFrame([
+        # code, store, name, stock
+        ("A", 1, "DOLO 650MG 15'S", 0), ("B", 1, "DOLO 650MG   15'S", 30), ("W", 1, "DOLO 650 TAB", 0),
+        ("A", 2, "PAN 40", 0), ("B", 2, "PAN 40", 0), ("W", 2, "PAN 40", 100),
+        ("A", 3, "RARE ITEM", 0), ("B", 3, "RARE ITEM", 0), ("W", 3, "RARE ITEM", 0),
+        ("A", 4, "OLD STOCK", 50), ("B", 4, "OLD STOCK", 0), ("W", 4, "OLD STOCK", 0),
+    ], columns=["st", "pc", "name", "stock"])
+    products["mrp"], products["cost"], products["su"], products["ptype"], products["act"] = 100.0, 70.0, 1, 1, 1
+    sales = pd.DataFrame([
+        ("A", 1, ASOF - pd.Timedelta(days=2), 60, 30, 20, 6000, 5000),
+        ("A", 2, ASOF - pd.Timedelta(days=5), 20, 10, 5, 2000, 2100),   # sold below cost
+        ("A", 3, ASOF - pd.Timedelta(days=5), 3, 3, 1, 300, 200),
+        ("B", 1, pd.Timestamp("2026-06-01"), 0, 0, 0, 0, 0),              # B holds DOLO, no sale in 90 days
+        ("A", 4, pd.Timestamp("2026-05-01"), 0, 0, 0, 0, 0),              # A holds OLD STOCK, dead
+    ], columns=["st", "pc", "last_sale", "q90", "b90", "q30", "amt90", "cost90"])
+    purch = pd.DataFrame([
+        ("A", 2, ASOF - pd.Timedelta(days=10), "IV", 1, "S1", 10, 0, 80.0, 100.0, 1),
+        ("B", 2, ASOF - pd.Timedelta(days=12), "IV", 2, "S2", 10, 0, 70.0, 100.0, 2),
+        ("A", 2, ASOF - pd.Timedelta(days=11), "IV", 3, "OWN", 10, 0, 60.0, 100.0, 3),
+    ], columns=["st", "pc", "grndate", "ser", "grn", "sup", "qty", "free", "cost", "mrp", "id"])
+    suppliers = pd.DataFrame({"st": ["A", "B", "A"], "sup": ["S1", "S2", "OWN"], "sname": ["ALPHA PHARMA", "BETA AGENCIES", "OUR WAREHOUSE"]})
+    series = pd.DataFrame({"st": ["A", "B", "W"], "ser": ["C", "C", "D"], "n": [100, 100, 100]})
+    return {"stores": stores, "products": products, "sales": sales, "purch": purch, "suppliers": suppliers, "series": series,
+            "pt_last": pd.DataFrame(columns=["st", "pc", "last_bill", "last_grn"]),
+            "batches": pd.DataFrame(columns=["st", "pc", "stock", "su", "cost", "exp", "last_sale"]),
+            "months": pd.DataFrame({"st": ["A"], "m": [pd.Timestamp("2026-11-01")], "sale": [1000.0], "cost": [900.0]})}
+
+
+def test_name_key_ignores_spacing_pack_and_form():
+    assert engine.name_key("DOLO 650MG   15'S") == engine.name_key("DOLO 650MG 15'S") == "DOLO650MG"
+    assert engine.name_key("PAN 40 TAB") == engine.name_key("PAN 40")
+
+
+def test_run_all_rules():
+    res = engine.run_all(_frames(), {"own_supplier_pattern": "OUR WAREHOUSE"}, ASOF, log=lambda m: None)
+    assert res["ctx"]["wh"] == ["W"] and res["ctx"]["retail"] == ["A", "B"]
+    nil = res["nil"].set_index("pc")
+    assert nil.loc[1, "source"] == engine.MOVE            # B holds it and has not sold it in 90 days
+    assert nil.loc[2, "source"] == engine.WAREHOUSE       # only the warehouse holds PAN 40
+    assert nil.loc[3, "source"] == engine.BUY
+    ageing = res["ageing"].set_index(["st", "pc"])
+    assert ageing.loc[("A", 4), "band"] == engine.BANDS[2]
+    rate = res["rate"]
+    a = rate[(rate.st == "A") & (rate.sup == "S1")].iloc[0]
+    assert a.b_cost == 70.0 and a.extra == pytest.approx(100.0)  # (80 - 70) x 10; own 60 is never the best rate
+    assert rate[rate.own].extra.sum() == 0
+    assert bool(a.wh_cheaper)
+    assert list(res["margin"]["below"].pc) == [2]
+
+
+def test_mirror_block_detected_only_when_copy_stops_selling():
+    names = [f"ITEM {i}" for i in range(1200)]
+    prods = pd.concat([pd.DataFrame({"st": s, "pc": range(900000, 901200), "name": names, "stock": 0}) for s in ("A", "B")])
+    old, new = pd.Timestamp("2026-10-20"), ASOF
+    sales = pd.concat([pd.DataFrame({"st": "A", "pc": range(900000, 900100), "last_sale": old}),
+                       pd.DataFrame({"st": "B", "pc": range(900000, 900100), "last_sale": new})])
+    assert engine.mirror_blocks(prods, sales) == [("A", "B", 900000, 1000000)]
+    sales.loc[sales.st == "A", "last_sale"] = new                # both still sell: a shared master, not a copy
+    assert engine.mirror_blocks(prods, sales) == []
+
+
+def test_router_wiring(monkeypatch):
+    app = FastAPI()
+    app.include_router(router.router)
+    app.dependency_overrides[require_super_admin] = lambda: {"username": "su", "is_super_admin": True, "role_names": ["SUPER_ADMIN"]}
+    monkeypatch.setattr(router, "assert_tenant_access", lambda user, tid: None)
+    monkeypatch.setattr(service, "start", lambda tid, user, wait: ({"run_id": "R1", "status": "QUEUED", "tenant_id": tid}, True))
+    monkeypatch.setattr(service, "get_run", lambda rid, with_paths=False: None)
+    c = TestClient(app)
+    r = c.post("/api/tenant-analysis/runs", json={"tenant_id": "T1", "wait_for_sync": True})
+    assert r.status_code == 200 and r.json()["run"]["run_id"] == "R1" and r.json()["created"]
+    assert c.get("/api/tenant-analysis/runs/NOPE").status_code == 404
+    assert c.get("/api/tenant-analysis/runs/NOPE/file/exe").status_code == 404

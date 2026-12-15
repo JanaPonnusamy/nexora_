@@ -33,7 +33,8 @@ ML_EXCLUDES = [
 # can't see it.
 datas, binaries, hiddenimports = [], [], ["pyodbc", "dotenv", "api.app", "xlrd"]
 
-for pkg in ("uvicorn", "fastapi", "starlette", "pydantic", "anyio"):
+# reportlab: tenant_analysis PDF (fonts/data files ship with the package)
+for pkg in ("uvicorn", "fastapi", "starlette", "pydantic", "anyio", "reportlab"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

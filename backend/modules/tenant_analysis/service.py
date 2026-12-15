@@ -1,0 +1,309 @@
+"""Tenant Analysis runs: queue, optional wait for a fresh sync of every store,
+run the engine, write the PDF + Excel, keep a run log.
+
+One run at a time per tenant. A run with wait_for_sync starts only after
+every active store has finished a sync that started after the request (or
+after settings.wait_timeout_minutes, then it runs with what is there and says
+which stores were not fresh). Optional daily auto-run per tenant at
+settings.auto_daily_time (HH:MM, HO local time), always waiting for the sync.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+from config.database import get_connection
+from modules.tenant_analysis import data, engine, render_pdf, render_xlsx, repository as repo
+
+logger = logging.getLogger(__name__)
+
+if getattr(sys, "frozen", False):
+    BACKEND_DIR = Path(sys.executable).resolve().parent / "backend"
+else:
+    BACKEND_DIR = Path(__file__).resolve().parents[2]
+OUT_DIR = Path(os.getenv("TENANT_ANALYSIS_DIR") or (BACKEND_DIR / "exports" / "tenant_analysis"))
+
+_lock = threading.Lock()
+_active = set()
+_loop_started = False
+
+README = [
+    ("Source", "Head-office copy of each store's billing data (sync tables), read only. Built by the Nexora Tenant Analysis engine."),
+    ("Nil items", "Stock 0 or below; 3+ bills in 90 days; sold in the last 30 days. Best source: move from a branch with no 90-day sale, "
+                  "then a group warehouse, then a branch that still sells it, then a supplier."),
+    ("Stopped selling", "3+ bills in 90 days, stock 0, no sale in the last 30 days - check for re-coded items."),
+    ("Stock ageing", "Days since the last sale at the store. Value = stock / sale unit x cost per pack (the billing software's own value)."),
+    ("Rate lines", "Supplier bill lines of the period above the lowest outside rate for the same item and MRP; warehouses compared only "
+                   "with their own bills; own warehouses never counted."),
+    ("Margin", "Monthly: sale value and cost of sales from monthly statistics. Items: sale amount net of discount and tax minus cost of sales, 90 days."),
+    ("Matching", "Product codes differ between stores, so the same item elsewhere is matched by name."),
+]
+
+
+def _cur():
+    conn = get_connection()
+    try:
+        conn.autocommit = True
+    except Exception:
+        pass
+    return conn, conn.cursor()
+
+
+def _commit(conn):
+    try:
+        conn.commit()
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- queries for the API
+def status(tenant_ref):
+    conn, cur = _cur()
+    try:
+        tid, code, name = data.tenant(cur, tenant_ref)
+        sync = data.sync_status(cur, tid)
+        settings = repo.get_settings(cur, tid, code)
+        runs = repo.list_runs(cur, tid, 20)
+        _commit(conn)
+    finally:
+        conn.close()
+    names = settings.get("store_names") or {}
+    stores = [{"store_code": r.st, "store_name": names.get(r.st) or r.store_name, "is_active": bool(r.is_active),
+               "last_completed": None if r.last_completed is None else str(r.last_completed), "open_runs": int(r.open_runs)}
+              for r in sync.itertuples()]
+    return {"tenant_id": tid, "tenant_code": code, "tenant_name": name, "stores": stores, "settings": settings, "runs": runs}
+
+
+def settings_for(tenant_ref):
+    conn, cur = _cur()
+    try:
+        tid, code, _ = data.tenant(cur, tenant_ref)
+        return repo.get_settings(cur, tid, code)
+    finally:
+        conn.close()
+
+
+def save_settings(tenant_ref, body, user):
+    if body.get("own_supplier_pattern"):
+        re.compile(body["own_supplier_pattern"])            # reject a broken pattern now, not at run time
+    t = str(body.get("auto_daily_time") or "").strip()
+    if t and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t):
+        raise ValueError("auto_daily_time must be HH:MM")
+    conn, cur = _cur()
+    try:
+        tid, code, _ = data.tenant(cur, tenant_ref)
+        s = repo.get_settings(cur, tid, code)
+        s.update({k: v for k, v in body.items() if k in repo.BASE})
+        repo.save_settings(cur, tid, s, user)
+        _commit(conn)
+        return s
+    finally:
+        conn.close()
+
+
+def get_run(run_id, with_paths=False):
+    conn, cur = _cur()
+    try:
+        return repo.get_run(cur, run_id, with_paths)
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- run
+def start(tenant_ref, user, wait_for_sync=False, trigger="MANUAL"):
+    conn, cur = _cur()
+    try:
+        tid, _, _ = data.tenant(cur, tenant_ref)
+        existing = repo.open_run(cur, tid)
+        if existing:
+            return repo.get_run(cur, existing), False
+        run_id = repo.create_run(cur, tid, user, wait_for_sync, trigger)
+        _commit(conn)
+        run = repo.get_run(cur, run_id)
+    finally:
+        conn.close()
+    _spawn(run_id)
+    return run, True
+
+
+def _spawn(run_id):
+    with _lock:
+        if run_id in _active:
+            return
+        _active.add(run_id)
+    threading.Thread(target=_execute, args=(run_id,), name=f"tenant-analysis-{run_id[:8]}", daemon=True).start()
+
+
+def _wait_for_sync(run, settings, log):
+    """Block until every active store finished a sync after the request, or the timeout. Returns stale store codes."""
+    requested = run["requested_at"]
+    deadline = time.time() + 60 * int(settings.get("wait_timeout_minutes") or 180)
+    while True:
+        conn, cur = _cur()
+        try:
+            sync = data.sync_status(cur, run["tenant_id"])
+        finally:
+            conn.close()
+        sync = sync[sync.is_active == 1]
+        stale = [r.st for r in sync.itertuples() if r.last_completed is None or r.last_completed < requested]
+        if not stale:
+            log("every store finished a fresh sync")
+            return []
+        if time.time() >= deadline:
+            log(f"wait timed out; not fresh: {', '.join(stale)}")
+            return stale
+        time.sleep(60)
+
+
+def _execute(run_id):
+    lines = []
+
+    def log(msg):
+        lines.append(f"{dt.datetime.now():%H:%M:%S} {msg}")
+        logger.info("tenant-analysis %s: %s", run_id[:8], msg)
+
+    try:
+        conn, cur = _cur()
+        try:
+            run = repo.get_run(cur, run_id)
+            tid, code, name = data.tenant(cur, run["tenant_id"])
+            settings = repo.get_settings(cur, tid, code)
+        finally:
+            conn.close()
+        stale = []
+        if run["wait_for_sync"]:
+            log("waiting for every store to finish a sync")
+            stale = _wait_for_sync(run, settings, log)
+        result = run_now(tid, settings, log, run_id=run_id, stale=stale)
+        conn, cur = _cur()
+        try:
+            repo.update_run(cur, run_id, status="DONE", finished_at=dt.datetime.now(), summary=result["summary"],
+                            pdf_path=result["pdf"], xlsx_path=result["xlsx"], log="\n".join(lines))
+            _commit(conn)
+        finally:
+            conn.close()
+    except Exception as ex:          # the run log keeps the reason; the API shows it
+        log("FAILED: " + "".join(traceback.format_exception_only(type(ex), ex)).strip())
+        logger.exception("tenant analysis run %s failed", run_id)
+        try:
+            conn, cur = _cur()
+            repo.update_run(cur, run_id, status="FAILED", finished_at=dt.datetime.now(), error=str(ex)[:2000], log="\n".join(lines))
+            _commit(conn)
+            conn.close()
+        except Exception:
+            logger.exception("could not record the failure of run %s", run_id)
+    finally:
+        with _lock:
+            _active.discard(run_id)
+
+
+def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir=None, asof=None, conn_factory=None):
+    """The whole analysis, synchronously. Used by the API thread and by cli.py."""
+    conn = (conn_factory or get_connection)()
+    cur = conn.cursor()
+    try:
+        tid, code, name = data.tenant(cur, tenant_ref)
+        if settings is None:
+            settings = repo.get_settings(cur, tid, code)
+        if run_id:
+            repo.update_run(cur, run_id, status="RUNNING", started_at=dt.datetime.now())
+            _commit(conn)
+        asof = asof or dt.date.today()
+        sync = data.sync_status(cur, tid)
+        frames = data.load(cur, tid, asof, log)
+    finally:
+        conn.close()
+    res = engine.run_all(frames, settings, asof, log)
+    ctx = res["ctx"]
+    names = {**{r.st: r.store_name for r in frames["stores"].itertuples()}, **(settings.get("store_names") or {})}
+    notes = []
+    for c, src, lo, hi in ctx["blocks"]:
+        notes.append(f"{names.get(c, c)}: product codes {lo:,}-{hi - 1:,} are a stale copy of {names.get(src, src)} and were left out.")
+    raw = frames["dupes"].set_index("st").n
+    uniq = frames["distinct"].set_index("st").n
+    for st_, n in raw.items():
+        extra = int(n - uniq.get(st_, n))
+        if extra > 0.01 * n:
+            notes.append(f"{names.get(st_, st_)}: {extra:,} of {int(n):,} sale lines of the last 90 days are duplicates in the "
+                         "head-office copy (same bill line sent twice) and were counted once.")
+    if ctx["wh"]:
+        notes.append("Warehouses: " + ", ".join(names.get(w, w) for w in ctx["wh"]) + ".")
+    if settings.get("own_supplier_pattern"):
+        own = sorted(set(res["rate"][res["rate"].own].sname))[:8]
+        if own:
+            notes.append("Own-group suppliers (not counted as a loss): " + ", ".join(own) + ".")
+    if stale:
+        notes.append("Not freshly synced when the run started: " + ", ".join(names.get(s, s) for s in stale) + ".")
+    if res["margin"]["no_amount"]:
+        notes.append("No sale amounts synced for " + ", ".join(names.get(s, s) for s in res["margin"]["no_amount"]) + " (no margin figures).")
+    meta = dict(tenant_name=name, tenant_code=code, asof=asof, names=names, notes=notes, readme=README,
+                rate_days=settings.get("rate_days", 90), sync=sync[sync.is_active == 1])
+    folder = Path(out_dir) if out_dir else OUT_DIR / re.sub(r"[^A-Za-z0-9_-]", "_", code) / (run_id or dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    folder.mkdir(parents=True, exist_ok=True)
+    base = f"{code} Tenant Analysis {asof:%d-%m-%Y}"
+    pdf = render_pdf.build(res, meta, str(folder / f"{base}.pdf"))
+    log("PDF written")
+    xlsx = render_xlsx.build(res, meta, str(folder / f"{base}.xlsx"))
+    log("Excel written")
+    s = res["summary"].sum(numeric_only=True)
+    summary = {
+        "asof": str(asof), "stores": len(res["summary"]), "warehouses": ctx["wh"], "stock_value": int(round(s.stock_value)),
+        "nonmoving": int(round(s.nonmoving)), "dead": int(round(s.dead)), "expired": int(round(s.expired)), "nil_items": int(len(res["nil"])),
+        "nil_move": int((res["nil"].source == engine.MOVE).sum()), "above_best": int(round(s.above_best)), "purchases": int(round(s.purchases)),
+        "sales90": int(round(s.sales90)), "gp_pct": round(float(s.gp90 / s.sales90 * 100), 2) if s.sales90 else None, "notes": notes,
+        "per_store": json.loads(res["summary"].round(2).to_json(orient="records")),
+    }
+    return {"pdf": pdf, "xlsx": xlsx, "summary": summary, "result": res}
+
+
+# ---------------------------------------------------------------- startup + daily auto-run
+def start_background_loop():
+    global _loop_started
+    with _lock:
+        if _loop_started:
+            return
+        _loop_started = True
+    threading.Thread(target=_loop, name="tenant-analysis", daemon=True).start()
+
+
+def _loop():
+    try:
+        conn, cur = _cur()
+        try:
+            pending = repo.recover(cur)
+            _commit(conn)
+        finally:
+            conn.close()
+        for run_id in pending:
+            _spawn(run_id)
+    except Exception:
+        logger.exception("tenant analysis recovery failed")
+    while True:
+        try:
+            _auto_tick()
+        except Exception:
+            logger.exception("tenant analysis auto-run check failed")
+        time.sleep(60)
+
+
+def _auto_tick():
+    now = dt.datetime.now().strftime("%H:%M")
+    conn, cur = _cur()
+    try:
+        due = []
+        for tid, s in repo.all_settings(cur).items():
+            t = str(s.get("auto_daily_time") or "")
+            if t and now >= t and not repo.auto_run_today(cur, tid) and not repo.open_run(cur, tid):
+                due.append(tid)
+    finally:
+        conn.close()
+    for tid in due:
+        start(tid, "auto", wait_for_sync=True, trigger="AUTO")

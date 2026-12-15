@@ -126,6 +126,9 @@ from modules.supplier_purchase_analysis.router import router as supplier_purchas
 from modules.rate_analysis.router import (
     router as rate_analysis_router
 )
+from modules.tenant_analysis.router import (
+    router as tenant_analysis_router
+)
 from modules.supplier_rate_engine.router import (
     router as supplier_rate_engine_router
 )
@@ -489,6 +492,7 @@ app.include_router(nonmoving_report_router)
 app.include_router(nonmoving_analysis_router)
 app.include_router(supplier_rate_engine_router)
 app.include_router(rate_analysis_router)
+app.include_router(tenant_analysis_router)
 app.include_router(supplier_purchase_analysis_router)
 app.include_router(sale_analysis_router)
 app.include_router(time_report_router)
@@ -671,6 +675,17 @@ def _start_ai_order_qty_on_startup():
     except Exception:
         import traceback
         print("[AI_ORDER_QTY] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
+def _start_tenant_analysis_on_startup():
+    # Tenant Analysis runs (MediQ): resumes runs that were waiting for a sync and
+    # fires the per-tenant daily auto-run. Idle until a run or setting exists.
+    try:
+        from modules.tenant_analysis import service as tenant_analysis_service
+        tenant_analysis_service.start_background_loop()
+    except Exception:
+        import traceback
+        print("[TENANT_ANALYSIS] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
 def _start_db_guard_on_startup():

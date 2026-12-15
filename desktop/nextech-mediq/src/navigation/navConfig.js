@@ -308,6 +308,14 @@ export const NAV_GROUPS = [
         icon: 'daily',
         description: 'Previous-day sales per store, split series-wise, with stock-correction values. Final after 9:30 AM. Super admin only.',
       },
+      {
+        id: 'tenant-analysis',
+        label: 'Tenant Analysis',
+        path: '/admin-reports/tenant-analysis',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'reports',
+        description: 'One run for a whole tenant: nil stock, dead & non-moving stock, rate difference and margin for every store, as one PDF + Excel. Run now or after the next sync of every store; daily auto-run optional. Super admin only.',
+      },
     ],
   },
   {
