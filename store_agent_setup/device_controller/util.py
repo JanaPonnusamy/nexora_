@@ -23,7 +23,8 @@ from . import (
     STATE_DIR,
 )
 
-LOG_MAX_BYTES = 2 * 1024 * 1024
+LOG_MAX_BYTES = 20 * 1024 * 1024
+LOG_KEEP_DAYS = 3
 _log_lock = threading.Lock()
 
 CREATE_NO_WINDOW = 0x08000000
@@ -31,16 +32,35 @@ DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 
+def _roll_log():
+    """Day-rolling controller.log: yesterday's file becomes controller.log.<date>,
+    a file over LOG_MAX_BYTES rolls early, backups older than LOG_KEEP_DAYS go."""
+    if not LOG_FILE.is_file():
+        return
+    st = LOG_FILE.stat()
+    day = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
+    if day != datetime.now().strftime("%Y-%m-%d") or st.st_size > LOG_MAX_BYTES:
+        dest = LOG_FILE.with_name(f"{LOG_FILE.name}.{day}")
+        n = 1
+        while dest.exists():
+            dest = LOG_FILE.with_name(f"{LOG_FILE.name}.{day}_{n}")
+            n += 1
+        LOG_FILE.rename(dest)
+    cutoff = time.time() - LOG_KEEP_DAYS * 86400
+    for p in LOG_FILE.parent.glob(LOG_FILE.name + ".*"):
+        try:
+            if p.stat().st_mtime < cutoff:
+                p.unlink()
+        except OSError:
+            pass
+
+
 def log(msg):
     line = f"{datetime.now().isoformat(timespec='seconds')} {msg}"
     with _log_lock:
         try:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
-            if LOG_FILE.is_file() and LOG_FILE.stat().st_size > LOG_MAX_BYTES:
-                backup = LOG_FILE.with_suffix(".log.1")
-                if backup.exists():
-                    backup.unlink()
-                LOG_FILE.rename(backup)
+            _roll_log()
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except OSError:
