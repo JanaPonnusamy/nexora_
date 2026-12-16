@@ -308,6 +308,9 @@ ipcMain.handle('window:attention', (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return;
   if (win.isMinimized()) win.restore();
+  // Full screen for the order (owner 2026-12-16): the progress card and the
+  // order image open on a maximized window.
+  if (!win.isMaximized()) win.maximize();
   win.show();
   win.setAlwaysOnTop(true);
   win.focus();

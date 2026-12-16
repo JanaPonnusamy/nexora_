@@ -13,8 +13,26 @@ import { TrendBars, TrendTip, fmtMonthLabel, trendMax } from './trendChart.jsx';
 // with no ProductTrans row shows "no data", never a made-up 0.
 
 const cache = new Map();
-const CACHE_MS = 3 * 60 * 1000;
+const CACHE_MS = 4 * 60 * 60 * 1000; // safety net: detailWarm.js drops what moved
 const SERIES = [{ key: 'in', label: 'In', cls: 'in' }, { key: 'out', label: 'Out', cls: 'out' }, { key: 'stock', label: 'Stock', cls: 'stock' }];
+
+// Drop cached details for some products (codes = Set of canonical product
+// codes) or, codes = null, every product of the store (detailWarm.js).
+export function forgetStoreTrends(storeId, codes) {
+  for (const key of [...cache.keys()]) {
+    const [, sid, code] = key.split('|');
+    if (sid === storeId && (!codes || codes.has(String(code).replace(/\.0$/, '')))) cache.delete(key);
+  }
+}
+
+/** Preloaded All Stores chart for a row (detailWarm.js). */
+export function seedStoreTrends({ tenantId, storeId, productCode }, data) {
+  if (data) cache.set(`${tenantId}|${storeId}|${productCode}`, { at: Date.now(), data });
+}
+export function hasStoreTrends({ tenantId, storeId, productCode }) {
+  const hit = cache.get(`${tenantId}|${storeId}|${productCode}`);
+  return Boolean(hit && Date.now() - hit.at < CACHE_MS);
+}
 
 function useStoreTrends({ tenantId, storeId, productCode, session }) {
   const [state, setState] = useState({ loading: false, error: '', data: null });

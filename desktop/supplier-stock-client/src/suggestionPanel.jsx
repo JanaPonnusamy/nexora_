@@ -24,7 +24,7 @@ const TAG_TITLE = {
 // In-memory cache for the session (a product re-selected is instant); a short
 // settle delay so holding Down does not fire one request per row passed.
 const cache = new Map();
-const CACHE_MS = 3 * 60 * 1000;
+const CACHE_MS = 4 * 60 * 60 * 1000; // safety net: detailWarm.js drops what moved
 
 export function useProductSuggestions({ tenantId, storeId, productCode, session }) {
   const [state, setState] = useState({ loading: false, error: '', data: null });
@@ -46,6 +46,24 @@ export function useProductSuggestions({ tenantId, storeId, productCode, session 
 }
 
 export function invalidateProductSuggestions() { cache.clear(); }
+
+// Drop cached details for some products (codes = Set of canonical product
+// codes) or, codes = null, every product of the store (detailWarm.js).
+export function forgetProductPanels(storeId, codes) {
+  for (const key of [...cache.keys()]) {
+    const [, sid, code] = key.split('|');
+    if (sid === storeId && (!codes || codes.has(String(code).replace(/\.0$/, '')))) cache.delete(key);
+  }
+}
+
+/** Preloaded cards for a row (detailWarm.js); `has` skips rows already in. */
+export function seedProductSuggestions({ tenantId, storeId, productCode }, data) {
+  if (data) cache.set(`${tenantId}|${storeId}|${productCode}`, { at: Date.now(), data });
+}
+export function hasProductSuggestions({ tenantId, storeId, productCode }) {
+  const hit = cache.get(`${tenantId}|${storeId}|${productCode}`);
+  return Boolean(hit && Date.now() - hit.at < CACHE_MS);
+}
 
 function qty(v) {
   const n = Number(v);

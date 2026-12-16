@@ -9,7 +9,9 @@ import { asArray, fmtOwDate, fmtOwMoney, fmtOwPct, fmtOwQty, fmtOwSigned, owLand
 // MEDIQ Phase 4 structural refactor) -- no behavior altered in the move.
 
 const owIntelCache = new Map();
-const OW_INTEL_TTL_MS = 5 * 60 * 1000;
+// Kept for the whole order: detailWarm.js drops a product as soon as its
+// figures move (owner 2026-12-16). The time is only a safety net.
+const OW_INTEL_TTL_MS = 4 * 60 * 60 * 1000;
 function owIntelCacheGet(key) {
   const hit = owIntelCache.get(key);
   if (!hit) return null;
@@ -18,7 +20,18 @@ function owIntelCacheGet(key) {
 }
 function owIntelCacheSet(key, promise) {
   owIntelCache.set(key, { promise, at: Date.now() });
-  if (owIntelCache.size > 400) owIntelCache.delete(owIntelCache.keys().next().value);
+  if (owIntelCache.size > 5000) owIntelCache.delete(owIntelCache.keys().next().value);
+}
+
+// Drop cached details for some products (codes = Set of canonical product
+// codes) or, codes = null, every product of the store (detailWarm.js).
+export function forgetOrderIntelligence(store, codes) {
+  const prefix = `${store}|`;
+  for (const key of [...owIntelCache.keys()]) {
+    if (!key.startsWith(prefix)) continue;
+    const code = String(key.split('|')[2] ?? '').replace(/\.0$/, '');
+    if (!codes || codes.has(code)) owIntelCache.delete(key);
+  }
 }
 
 function owLatestByDate(rows, field) {

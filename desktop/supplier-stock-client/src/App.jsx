@@ -83,6 +83,7 @@ import { signInPeerHos, useOrderNoticeSender } from './orderNoticeSender.js';
 import { useWarehouseBillNotices } from './warehouseBillNotices.js';
 import './nmwBillFlow.css';
 import { useWhatsAppReporter } from './waReporter.js';
+import { OrderImageCard, OrderRunCard, useOrderImage, useOrderRun } from './orderRunCards.jsx';
 import { OrderIntelligence } from './OwIntelligencePanel.jsx';
 import {
   owDefaultExportSettings,
@@ -486,6 +487,7 @@ function AppShell() {
   const waUser = session?.user?.username && userPrefs?.whatsapp_enabled !== false ? session.user.username : '';
   useEffect(() => { window.nexoraDesktop?.whatsapp?.setUser?.(waUser); }, [waUser]);
   const [orderAlert, setOrderAlert] = useState(null);
+  const [orderCheckTick, setOrderCheckTick] = useState(0);
   const pmStoreCodes = useMemo(() => {
     if (!session || isSuperAdmin(session) || !canViewPurchaseDetails(session)) return [];
     const codes = (session.user?.roles || [])
@@ -519,7 +521,27 @@ function AppShell() {
     check();
     const timer = setInterval(check, 30000);
     return () => { stopped = true; clearInterval(timer); };
-  }, [pmStoreCodes, session]);
+  }, [pmStoreCodes, session, orderCheckTick]);
+
+  // Owner 2026-12-16: the PM follows the order from the trigger. While HO
+  // calculates the store's order the app comes to the front with a progress
+  // card; when it is ready the WhatsApp summary image opens full screen and
+  // Esc / Close continues on Procurement (orderRunCards.jsx).
+  const orderRun = useOrderRun({ session, storeCodes: pmStoreCodes });
+  const runId = orderRun?.job_id || '';
+  const [runHidden, setRunHidden] = useState('');
+  const lastRunRef = useRef('');
+  useEffect(() => {
+    if (runId && runId !== lastRunRef.current) {
+      lastRunRef.current = runId;
+      setActiveScreen('procurement_workspace');
+      window.nexoraDesktop?.requestAttention?.();
+    } else if (!runId && lastRunRef.current) {
+      setOrderCheckTick((n) => n + 1); // finished: look for the new order now, not in 30 s
+    }
+  }, [runId]);
+  const orderImage = useOrderImage({ session, alert: orderAlert });
+  const [imageClosed, setImageClosed] = useState(0);
 
   // After 8 PM: the day-summary image goes to the store's group from this PM's WhatsApp.
   // Owner ruling 2026-11-27: the Pharma PM heads the store -- the Non-Pharma PM works under them -- so the
@@ -982,6 +1004,10 @@ function AppShell() {
             productScope={productScope}
             orderAlert={orderAlert}
           />
+        )}
+        {orderRun && runHidden !== runId && <OrderRunCard run={orderRun} onHide={() => setRunHidden(runId)} />}
+        {!orderRun && orderAlert && orderImage && imageClosed !== orderAlert.nonce && (
+          <OrderImageCard alert={orderAlert} url={orderImage} onClose={() => { setImageClosed(orderAlert.nonce); setActiveScreen('procurement_workspace'); }} />
         )}
         {session && activeScreen === 'sync_live' && isSuperAdmin(session) && (
           <SyncLive session={session} hidden={false} />
@@ -5165,7 +5191,7 @@ function NmwSalesReport({ session, settings }) {
   // Bulk "Received OK": dispatched bills the store has not answered yet.
   const [recvSel, setRecvSel] = useState(new Set());
   const [recvConfirm, setRecvConfirm] = useState(false);
-  const [recvTyped, setRecvTyped] = useState('');
+  const [recvChecked, setRecvChecked] = useState(false);
   // Issue marks per bill key: { open, picked: { [lineIndex]: true }, remark }
   const [recvIssues, setRecvIssues] = useState({});
   const [summaries, setSummaries] = useState({});
@@ -5238,7 +5264,7 @@ function NmwSalesReport({ session, settings }) {
     setSelected(new Set());
     setRecvSel(new Set());
     setRecvConfirm(false);
-    setRecvTyped('');
+    setRecvChecked(false);
     setRecvIssues({});
     setActiveKey(null);
     setItems({});  // drop cached line items so a refresh pulls fresh server data
@@ -5281,12 +5307,11 @@ function NmwSalesReport({ session, settings }) {
   const recvBills = awaiting.filter((b) => recvSel.has(nmwBillKey(b)));
   const recvTotal = recvBills.reduce((sum, b) => sum + (Number(b.bill_amount) || 0), 0);
   const allAwaitingSelected = awaiting.length > 0 && recvBills.length === awaiting.length;
-  const recvTypedOk = recvTyped.trim() !== '' && Number(recvTyped) === Number(recvTotal.toFixed(2));
 
   function toggleRecv(bill) {
     const key = nmwBillKey(bill);
     setRecvConfirm(false);
-    setRecvTyped('');
+    setRecvChecked(false);
     setRecvSel((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key); else next.add(key);
@@ -5296,7 +5321,7 @@ function NmwSalesReport({ session, settings }) {
 
   function toggleRecvAll() {
     setRecvConfirm(false);
-    setRecvTyped('');
+    setRecvChecked(false);
     setRecvSel(allAwaitingSelected ? new Set() : new Set(awaiting.map(nmwBillKey)));
   }
 
@@ -5315,7 +5340,7 @@ function NmwSalesReport({ session, settings }) {
   // Open the card: load each selected bill's products so an issue can name them.
   function openRecvCard() {
     setRecvConfirm(true);
-    setRecvTyped('');
+    setRecvChecked(false);
     if (!canViewDetails) return;
     for (const bill of recvBills) {
       const key = nmwBillKey(bill);
@@ -5341,27 +5366,20 @@ function NmwSalesReport({ session, settings }) {
     return [prods.join('; '), (iss.remark || '').trim()].filter(Boolean).join(' - ');
   }
 
-  // Submit saves the issue for that bill (nothing is sent until Update).
-  function submitIssue(bill) {
-    if (!issueNote(bill)) {
-      setStatus({ state: 'error', message: `Bill ${bill.bill_no}: tick the issue product(s) or write a remark.` });
-      return;
-    }
-    patchIssue(bill, { saved: true, open: false });
-  }
-
-  const issueBills = recvBills.filter((b) => recvIssues[nmwBillKey(b)]?.saved);
-  const issueUnsaved = recvBills.filter((b) => recvIssues[nmwBillKey(b)]?.open && !recvIssues[nmwBillKey(b)]?.saved);
+  // A bill goes as an issue when its issue has a note, saved or still open
+  // (owner 2026-12-15: Update was blocked by an issue left open); an empty
+  // issue box counts as received cleanly.
+  const hasIssue = (bill) => {
+    const iss = recvIssues[nmwBillKey(bill)];
+    return Boolean(iss && (iss.saved || iss.open) && issueNote(bill));
+  };
+  const issueBills = recvBills.filter(hasIssue);
 
   // Update: ONE reply and ONE text message per dispatch notice (store group)
   // listing every bill. Bills with a saved issue go as issues; all the rest
   // are received cleanly (which also opens their downloads).
   async function receiveSelected() {
-    if (busy || !recvBills.length || !recvTypedOk) return;
-    if (issueUnsaved.length) {
-      setStatus({ state: 'error', message: `Submit or close the issue on: ${issueUnsaved.map((b) => b.bill_no).join(', ')}.` });
-      return;
-    }
+    if (busy || !recvBills.length || !recvChecked) return;
     setBusy(true);
     let done = 0;
     let posted = 0;
@@ -5374,7 +5392,7 @@ function NmwSalesReport({ session, settings }) {
       for (const group of groups.values()) {
         try {
           const res = await api.nmwStoreReply(tenantId, group[0].notice_id, group.map((bill) => {
-            const issue = recvIssues[nmwBillKey(bill)]?.saved;
+            const issue = hasIssue(bill);
             return {
               bill_date: String(bill.bill_date).slice(0, 10), bill_no: bill.bill_no,
               kind: issue ? 'shortage' : 'ok', note: issue ? issueNote(bill) : '', amount: Number(bill.bill_amount) || 0,
@@ -6030,78 +6048,95 @@ function NmwSalesReport({ session, settings }) {
         </div>
       )}
       {recvConfirm && recvBills.length > 0 && (
-        <div className="nmw-check-bar nmw-check-bar--plain" style={{ display: 'block' }}>
-          <strong>Confirm stock received — check every bill number and amount ({recvBills.length} bills, one WhatsApp text per store group)</strong>
-          <table className="nmw-compact-table" style={{ margin: '8px 0' }}>
-            <thead><tr><th>S.No</th><th>Bill No</th>{isBroad && <th>Store</th>}<th>Bill Date</th><th>Amount</th><th>Products</th><th>Issue</th></tr></thead>
+        <div className="nmw-recv-card">
+          <div className="nmw-recv-head">
+            <strong>Stock received — {recvBills.length} bill{recvBills.length === 1 ? '' : 's'}</strong>
+            <span className="nmw-muted">Check each bill number and amount. Bills without an issue are received cleanly and their downloads open; one WhatsApp text goes to each store group.</span>
+          </div>
+          <table className="nmw-compact-table nmw-recv-table">
+            <thead><tr><th>S.No</th><th>Bill No</th>{isBroad && <th>Store</th>}<th>Bill Date</th><th className="num">Amount</th><th className="num">Products</th><th>Issue</th></tr></thead>
             <tbody>
               {recvBills.map((b, n) => {
                 const key = nmwBillKey(b);
                 const iss = recvIssues[key] || {};
                 const rows = items[key];
                 const cols = isBroad ? 7 : 6;
+                const flagged = hasIssue(b);
                 return (
                   <Fragment key={key}>
-                    <tr>
+                    <tr className={flagged ? 'nmw-row-mistake' : undefined}>
                       <td>{n + 1}</td><td>{b.bill_no}</td>{isBroad && <td>{b.dest_store_code}</td>}
-                      <td>{formatDate(b.bill_date)}</td><td>{formatMoney(b.bill_amount)}</td><td>{b.total_items ?? '-'}</td>
+                      <td>{formatDate(b.bill_date)}</td><td className="num">{formatMoney(b.bill_amount)}</td><td className="num">{b.total_items ?? '-'}</td>
                       <td>
-                        {iss.saved
-                          ? <><span className="nmw-flow nmw-flow--bad" title={issueNote(b)}>⚠ Issue saved</span>{' '}
-                            <button className="nmw-btn nmw-btn--outline nmw-btn--sm" onClick={() => patchIssue(b, { open: true, saved: false })}>Edit</button>{' '}
-                            <button className="nmw-btn nmw-btn--outline nmw-btn--sm" onClick={() => setRecvIssues((prev) => { const next = { ...prev }; delete next[key]; return next; })}>Clear</button></>
-                          : <button className={`nmw-btn nmw-btn--sm ${iss.open ? 'nmw-btn--danger' : 'nmw-btn--danger-outline'}`} onClick={() => patchIssue(b, { open: !iss.open })}>Issue</button>}
+                        <span className="nmw-recv-issue">
+                          {flagged && !iss.open && <span className="nmw-flow nmw-flow--bad" title={issueNote(b)}>⚠ {issueNote(b)}</span>}
+                          <button type="button" className={`nmw-btn nmw-btn--sm ${iss.open ? 'nmw-btn--danger' : 'nmw-btn--danger-outline'}`}
+                            onClick={() => patchIssue(b, { open: !iss.open, saved: flagged })}>
+                            {iss.open ? 'Done' : flagged ? 'Edit issue' : 'Issue'}
+                          </button>
+                          {flagged && (
+                            <button type="button" className="nmw-btn nmw-btn--outline nmw-btn--sm"
+                              onClick={() => setRecvIssues((prev) => { const next = { ...prev }; delete next[key]; return next; })}>Clear</button>
+                          )}
+                        </span>
                       </td>
                     </tr>
                     {iss.open && (
-                      <tr>
+                      <tr className="nmw-recv-issue-row">
                         <td colSpan={cols}>
-                          {canViewDetails && !rows && <span className="nmw-muted">Loading products...</span>}
-                          {canViewDetails && rows && (
-                            <div style={{ maxHeight: 200, overflow: 'auto', marginBottom: 6 }}>
-                              {rows.map((r, i) => (
-                                <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 2 }}>
-                                  <label style={{ flex: '1 1 55%' }}>
-                                    <input type="checkbox" checked={Boolean(iss.picked?.[i])} onChange={() => toggleIssueLine(b, i)} />
-                                    {' '}{i + 1}. {r.product_name || r.product_code} · batch {r.batch_no || '-'} · qty {r.qty}
-                                  </label>
-                                  {iss.picked?.[i] && (
-                                    <>
-                                      <select className="nmw-check-note" style={{ flex: '0 0 170px' }} value={iss.reasons?.[i] || ''}
-                                        onChange={(e) => patchIssue(b, { reasons: { ...(iss.reasons || {}), [i]: e.target.value } })}>
-                                        <option value="">Issue type…</option>
-                                        {NMW_ISSUE_REASONS.map((reason) => <option key={reason} value={reason}>{reason}</option>)}
-                                      </select>
-                                      <input className="nmw-check-note" style={{ flex: '1 1 30%' }} placeholder="Remarks"
-                                        value={iss.remarks?.[i] || ''} onChange={(e) => patchIssue(b, { remarks: { ...(iss.remarks || {}), [i]: e.target.value } })} />
-                                    </>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                          <input className="nmw-check-note" placeholder="Remark for the bill (optional if products have remarks)" value={iss.remark || ''}
-                            onChange={(e) => patchIssue(b, { remark: e.target.value })} />
-                          {' '}
-                          <button className="nmw-btn nmw-btn--danger" onClick={() => submitIssue(b)}>Submit issue</button>
+                          <div className="nmw-recv-issue-box">
+                            {canViewDetails && !rows && <span className="nmw-muted">Loading products…</span>}
+                            {canViewDetails && rows && rows.length > 0 && (
+                              <div className="nmw-recv-lines">
+                                {rows.map((r, i) => (
+                                  <div key={i} className={`nmw-recv-line${iss.picked?.[i] ? ' is-picked' : ''}`}>
+                                    <label>
+                                      <input type="checkbox" checked={Boolean(iss.picked?.[i])} onChange={() => toggleIssueLine(b, i)} />
+                                      <span>{i + 1}. {r.product_name || r.product_code}</span>
+                                      <span className="nmw-muted">batch {r.batch_no || '-'} · qty {r.qty}</span>
+                                    </label>
+                                    {iss.picked?.[i] && (
+                                      <>
+                                        <select className="nmw-check-note" value={iss.reasons?.[i] || ''}
+                                          onChange={(e) => patchIssue(b, { reasons: { ...(iss.reasons || {}), [i]: e.target.value } })}>
+                                          <option value="">Issue type…</option>
+                                          {NMW_ISSUE_REASONS.map((reason) => <option key={reason} value={reason}>{reason}</option>)}
+                                        </select>
+                                        <input className="nmw-check-note" placeholder="Remarks"
+                                          value={iss.remarks?.[i] || ''} onChange={(e) => patchIssue(b, { remarks: { ...(iss.remarks || {}), [i]: e.target.value } })} />
+                                      </>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            <input className="nmw-check-note nmw-recv-remark" placeholder="Remark for this bill (or tick the products above)" value={iss.remark || ''}
+                              onChange={(e) => patchIssue(b, { remark: e.target.value })} />
+                          </div>
                         </td>
                       </tr>
                     )}
                   </Fragment>
                 );
               })}
-              <tr><td /><td><strong>Total</strong></td>{isBroad && <td />}<td /><td><strong>{formatMoney(recvTotal)}</strong></td><td /><td /></tr>
             </tbody>
+            <tfoot><tr><td /><td><strong>Total</strong></td>{isBroad && <td />}<td /><td className="num"><strong>{formatMoney(recvTotal)}</strong></td><td /><td /></tr></tfoot>
           </table>
-          <div className="nmw-muted">Bills with no issue are marked received cleanly (no mistake) and their downloads open.</div>
-          <input className="nmw-check-note" style={{ maxWidth: 220 }} inputMode="decimal" placeholder="Type the total to confirm"
-            value={recvTyped} onChange={(e) => setRecvTyped(e.target.value)} />
-          {' '}
-          <button className="nmw-btn nmw-btn--success" disabled={busy || !recvTypedOk} onClick={receiveSelected}>
-            Update{issueBills.length ? ` (${issueBills.length} issue, ${recvBills.length - issueBills.length} clean)` : ' (all received, no mistake)'}
-          </button>
-          {' '}
-          <button className="nmw-btn nmw-btn--outline" onClick={() => setRecvConfirm(false)}>Cancel</button>
+          <div className="nmw-recv-foot">
+            <label className="nmw-recv-confirm">
+              <input type="checkbox" checked={recvChecked} onChange={(e) => setRecvChecked(e.target.checked)} />
+              I checked every bill number and amount (total {formatMoney(recvTotal)})
+            </label>
+            <span className="nmw-recv-actions">
+              <button type="button" className="nmw-btn nmw-btn--outline" onClick={() => setRecvConfirm(false)}>Cancel</button>
+              <button type="button" className="nmw-btn nmw-btn--success" disabled={busy || !recvChecked} onClick={receiveSelected}
+                title={recvChecked ? undefined : 'Tick “I checked every bill number and amount” first'}>
+                <NmwIcon name="check" /> {busy ? 'Updating…' : issueBills.length
+                  ? `Update — ${recvBills.length - issueBills.length} received, ${issueBills.length} with issue`
+                  : `Update — ${recvBills.length} received, no mistake`}
+              </button>
+            </span>
+          </div>
         </div>
       )}
 

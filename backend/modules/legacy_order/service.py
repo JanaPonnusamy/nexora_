@@ -100,7 +100,22 @@ def _new_job(kind, store_name, total_steps):
             "started_by": None,
             "source": None,
         }
+    if kind == "order":
+        # Owner 2026-12-16: the store PM follows the order from the trigger --
+        # open the Stock Client on the store's PCs now (it shows the progress
+        # card), not only when the order is ready.
+        threading.Thread(target=_open_store_clients_quietly, args=(store_name,), daemon=True).start()
     return job_id
+
+
+def _open_store_clients_quietly(store_name):
+    from modules.legacy_order import order_notice
+    try:
+        asked = order_notice.open_store_clients(store_name)
+        if asked:
+            logger.info("[ORDER] %s order started: opened the Stock Client on %s", store_name, ", ".join(asked))
+    except Exception:
+        logger.warning("[ORDER] could not open the Stock Client for %s", store_name, exc_info=True)
 
 
 def tag_job(job_id, **fields):

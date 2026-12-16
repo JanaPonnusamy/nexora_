@@ -220,3 +220,35 @@
 
 .nmw-mq-codes-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
 .nmw-mq-codes .nmw-mq-input { width: 100%; }
+
+/* Bulk "Stock received" card (owner 2026-12-15): bills, an issue box per bill
+   that opens under its row, one confirm tick and Update on the right. */
+.nmw-recv-card {
+  display: grid;
+  gap: 10px;
+  margin: 6px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--nx-success);
+  border-radius: var(--nx-radius);
+  background: var(--nx-surface);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 6%);
+}
+.nmw-recv-head { display: grid; gap: 2px; }
+.nmw-recv-table { margin: 0; }
+.nmw-recv-table .num { text-align: right; }
+.nmw-recv-table tfoot td { border-top: 1px solid var(--nx-rule-strong); }
+.nmw-recv-issue { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.nmw-recv-issue .nmw-flow { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.nmw-recv-issue-row > td { padding: 0 8px 8px; background: var(--nx-danger-sunk); }
+.nmw-recv-issue-box { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--nx-rule); border-radius: var(--nx-radius-sm); background: var(--nx-surface); }
+.nmw-recv-lines { display: grid; gap: 2px; max-height: 220px; overflow: auto; }
+.nmw-recv-line { display: grid; grid-template-columns: minmax(0, 1fr) 170px minmax(140px, 0.6fr); gap: 8px; align-items: center; padding: 2px 4px; border-radius: 4px; }
+.nmw-recv-line.is-picked { background: var(--nx-danger-sunk); }
+.nmw-recv-line label { display: flex; align-items: center; gap: 6px; min-width: 0; grid-column: 1; }
+.nmw-recv-line label > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nmw-recv-line label .nmw-muted { flex: none; }
+.nmw-recv-line .nmw-check-note { min-width: 0; width: 100%; }
+.nmw-recv-remark { width: 100%; }
+.nmw-recv-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 8px; border-top: 1px solid var(--nx-rule); }
+.nmw-recv-confirm { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer; }
+.nmw-recv-actions { display: inline-flex; gap: 8px; margin-left: auto; }

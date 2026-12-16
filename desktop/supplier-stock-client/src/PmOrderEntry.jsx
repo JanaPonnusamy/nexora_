@@ -10,6 +10,7 @@ import { PulseMonitor } from './PulseMonitor.jsx';
 
 const POLL_MS = 3000;
 const SYNC_DEADLINE_MS = 10 * 60 * 1000;
+const ORDER_WAIT_MS = 20 * 60 * 1000; // the longest order run waited for
 
 function fmtStamp(value) {
   if (!value) return '—';
@@ -34,6 +35,7 @@ export default function PmOrderEntry({ session }) {
   const [phase, setPhase] = useState('');
   const [queue, setQueue] = useState(null);
   const [beat, setBeat] = useState(0);
+  const [orderRunning, setOrderRunning] = useState(false);
   const storeRef = useRef(store);
   storeRef.current = store;
 
@@ -102,6 +104,25 @@ export default function PmOrderEntry({ session }) {
   // own checkpoint wait handles a GRN that has not arrived yet.
   const syncQuietly = useCallback(async (syncStore) => {
     try {
+      // Owner 2026-12-16: while HO is calculating this store's order its own
+      // sync already runs -- a second one from here would only slow it down.
+      // Wait for the order instead, then go on with its freshly synced data.
+      const jobs = await api.legacyJobs(session, 30).catch(() => []);
+      const orderJob = (Array.isArray(jobs) ? jobs : []).find((j) => j?.kind === 'order' && j?.status === 'running'
+        && String(j.store_name || '').toUpperCase() === String(syncStore).toUpperCase());
+      if (orderJob) {
+        setOrderRunning(true);
+        try {
+          const until = Date.now() + ORDER_WAIT_MS;
+          while (Date.now() < until) {
+            await new Promise((r) => setTimeout(r, 4000));
+            setBeat((n) => n + 1);
+            const job = await api.legacyJob(orderJob.job_id, session).catch(() => null);
+            if (!job || job.status !== 'running') return;
+          }
+        } finally { setOrderRunning(false); }
+        return;
+      }
       const started = await api.legacyStartSync(syncStore, session);
       const jobId = started?.job_id;
       if (!jobId) return;
@@ -234,7 +255,7 @@ export default function PmOrderEntry({ session }) {
       {working && (
         <section className="poe-card poe-monitor-card" aria-live="polite">
           <PulseMonitor pct={jobPct} moveKey={moveKey}
-            label={fetching ? 'Fetching latest data…' : phase === 'sync' ? 'Syncing…' : 'Processing order…'}
+            label={orderRunning ? 'Order is being calculated at HO… waiting' : fetching ? 'Fetching latest data…' : phase === 'sync' ? 'Syncing…' : 'Processing order…'}
             sub={`${storeLabels[store] || store} · you can leave this screen open`} />
         </section>
       )}

@@ -1405,6 +1405,15 @@ export const api = {
     return request(`/api/legacy-order/jobs${toQuery({ limit })}`, { session });
   },
 
+  // Products whose row details moved since `since`, or reset = a new order
+  // (HO detail_bundle.changes). detailWarm.js keeps details for the order.
+  legacyDetailsChanges(storeName, since, session) {
+    return request(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/details-changes${toQuery({ since })}`, { session });
+  },
+  // Several products' row details at once (Supplier Recommendation, All Stores ...).
+  legacyDetailsBundle(storeName, codes, { tenantId, storeId, parts }, session) {
+    return request(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/details-bundle${toQuery({ codes: codes.join(','), tenant_id: tenantId, store_id: storeId, parts: parts && parts.join(',') })}`, { session });
+  },
   legacyJob(jobId, session) {
     return request(`/api/legacy-order/jobs/${encodeURIComponent(jobId)}`, { session, transientRetries: 0 });
   },

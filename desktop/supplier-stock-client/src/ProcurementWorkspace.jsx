@@ -5,6 +5,7 @@ import { AbnormalMark, AbnormalSalesStrip, useAbnormalSales } from './abnormalSa
 import { PW_DOCKS, PW_PANEL_DEFS, pwAssignRefusal, pwCollapseRows, pwColumnOrder, pwCompareSuppliers, pwColumnWidth, pwExportGuard, pwFinalizePlan, pwGrnForSelection, pwKey, pwNormalizePanels, pwOfferRemark, pwOfferText, pwQtyKeyAction, pwSupplierLine, pwWholeQty } from './procurementWorkspaceView.js';
 import { SuggestionPanel, invalidateProductSuggestions, useProductSuggestions } from './suggestionPanel.jsx';
 import { StoreTrendsPanel } from './storeTrends.jsx';
+import { useCardPreload, useDetailChanges } from './detailWarm.js';
 import { SupplierCompareBadge, SupplierCompareCard, useSupplierCompare } from './supplierCompare.jsx';
 import WebPanel from './webPanel.jsx';
 import { SiteCheckBar, SiteMark, useSiteCheck } from './siteCheckBar.jsx';
@@ -1712,6 +1713,14 @@ export default function ProcurementWorkspace({ session, settings, hidden, ui, pr
   const latestPurchase = pwGrnForSelection(latestGrn, selected?.key);
   const visibleCodes = useMemo(() => visible.map((r) => r.code), [visible]);
   const cardsAvailable = Boolean(platformStore && tenantId);
+  // Row details stay cached for the whole order; HO says once a minute which
+  // products moved, and the cards of the rows ahead are loaded in the
+  // background so moving down shows them at once (detailWarm.js).
+  const detailEpoch = useDetailChanges({ enabled: Boolean(store), store, storeId: platformStore?.store_id || '', session });
+  useCardPreload({
+    enabled: Boolean(store && cardsAvailable), store, tenantId, storeId: platformStore?.store_id || '',
+    rows: visible, index: selectedIndex, session, epoch: detailEpoch,
+  });
   const assignQty = selected ? valueOf(selected) : 0;
 
   let orderContext = 'Loading order…';
