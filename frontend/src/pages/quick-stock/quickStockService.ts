@@ -71,8 +71,12 @@ const session = {
       store_name: string | null
       is_active?: boolean
     }[]>('/api/stores')
+    // The MediQ top bar takes tenant ids from the platform directory (lower
+    // case) while a routed HO such as .32 returns them upper case, so a strict
+    // compare matched no store and the whole grid collapsed.
+    const wanted = tenantId.toLowerCase()
     return rows
-      .filter((row) => row.tenant_id === tenantId && row.is_active !== false)
+      .filter((row) => String(row.tenant_id).toLowerCase() === wanted && row.is_active !== false)
       .map((row) => ({
         store_id: row.store_id,
         store_code: row.store_code,
