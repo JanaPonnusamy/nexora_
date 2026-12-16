@@ -355,6 +355,8 @@ def low_margin(ctx, lm, bands, d_from, d_to, min_sale=500.0):
         return dict(items=pd.DataFrame(), bands=bands, d_from=d_from, d_to=d_to, min_sale=min_sale)
     p, pu = ctx["p"], ctx["pu"]
     x = lm[lm.st.isin(ctx["retail"])].copy()
+    for copy, _src, lo, hi in ctx.get("blocks") or []:              # a stale copy of another store's codes is not this store's
+        x = x[~((x.st == copy) & (x.pc >= lo) & (x.pc < hi))]
     for c in ("lines", "bills", "qty", "amt", "cos", "disc_amt", "dmin", "dmax", "dn", "mrp_min", "mrp_max", "err_lines", "loss_lines"):
         x[c] = pd.to_numeric(x[c], errors="coerce").fillna(0)
     x = x[x.amt >= min_sale].copy()

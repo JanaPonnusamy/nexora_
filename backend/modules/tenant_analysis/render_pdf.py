@@ -668,7 +668,8 @@ def build(res, meta, path, top_n=25):
                                "Change log (store)", "Lines cost keyed wrong"],
                               rows, [3, 5, 15, 4, 6, 6, 6, 4, 8, 7, 17, 17, 5], right=(3, 4, 5, 6, 7, 12), total=True, pad=1.3),
                       PageBreak() if len(x) > 12 else Spacer(1, 5 * mm)]
-        story.append(PageBreak())
+        if not isinstance(story[-1], PageBreak):
+            story.append(PageBreak())
 
     def _rg():
         nonlocal story
