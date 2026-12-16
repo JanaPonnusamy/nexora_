@@ -249,7 +249,7 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
     names = {**{r.st: r.store_name for r in frames["stores"].itertuples()}, **(settings.get("store_names") or {})}
     notes = []
     for c, src, lo, hi in ctx["blocks"]:
-        notes.append(f"{names.get(c, c)}: product codes {lo:,}-{hi - 1:,} are a stale copy of {names.get(src, src)} and were left out.")
+        notes.append(f"{names.get(c, c)}: product codes {lo:,}-{hi - 1:,} are a stale copy of {names.get(src, src)}; the report reads {names.get(src, src)} for them.")
     raw = frames["dupes"].set_index("st").n
     uniq = frames["distinct"].set_index("st").n
     for st_, n in raw.items():
@@ -262,7 +262,7 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
     if settings.get("own_supplier_pattern"):
         own = sorted(set(res["rate"][res["rate"].own].sname))[:8]
         if own:
-            notes.append("Own-group suppliers (not counted as a loss): " + ", ".join(own) + ".")
+            notes.append("Own-group supply: " + ", ".join(own) + " and transfers in (TI).")
     if stale:
         notes.append("Not freshly synced when the run started: " + ", ".join(names.get(s, s) for s in stale) + ".")
     if res["margin"]["no_amount"]:

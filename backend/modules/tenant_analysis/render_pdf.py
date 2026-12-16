@@ -383,7 +383,7 @@ def build(res, meta, path, top_n=25):
             story.append(T.table(["Store"] + [pd.Timestamp(mm).strftime("%b %Y") for mm in months], rows, [22] + [12] * len(months),
                                  right=tuple(range(1, len(months) + 1)), total=True))
         if mg["no_amount"]:
-            story.append(P("No sale amounts in the synced data for: " + ", ".join(e(nm(s)) for s in mg["no_amount"]) + " (left out of margin).", SMALL))
+            story.append(P("No sale amounts in the synced data for: " + ", ".join(e(nm(s)) for s in mg["no_amount"]) + "; their margin shows once the amounts sync.", SMALL))
         below = mg["below"]
         story += [P("Points to act on", H2)] + T.bullets([
             f"<b>Sold below cost:</b> {len(below)} store-items sold for less than their cost in the last 90 days ({rs(-below.gp.sum())}).",
