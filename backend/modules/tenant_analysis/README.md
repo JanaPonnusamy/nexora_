@@ -14,6 +14,7 @@ one-off report scripts.
 | Excess stock | stock above 30 days of need (largest of the 90-day average month, the last 30 days and the biggest single bill line), no-sale-in-90-days part, warehouses in their own table |
 | Month comparison | sales, margin % and purchases per store, last 6 months (current month to date), last full month vs the one before |
 | Salesman | bills / lines / products per salesman picked on the bill, last full month vs the one before; tables list salesmen with 10+ bills in either month, store totals cover every bill |
+| Low margin | store items whose gross margin over a chosen period (run option lowmargin_from / lowmargin_to) falls in the chosen bands (neg, 0-2, 2-5, 5-10; presets below5 / upto10), with discounts used, MRPs billed, purchase-cost changes and the store's EventLog price / MRP / cost / discount edits |
 | Suppliers | retail stores' purchases by supplier (merged across stores by name; own warehouse incl. transfers in and sister stores one row each): amount paid, PTR value of the paid qty, bill discount and %, share, value of items the high-discount suppliers (setting) also supply; every report title carries its date or period |
 | RG Life Sciences | last full month, store summary + products, from the Reports module (tenants with a warehouse and RG products) |
 

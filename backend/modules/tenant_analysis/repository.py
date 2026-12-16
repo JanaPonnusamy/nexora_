@@ -32,6 +32,8 @@ CREATE TABLE dbo.tenant_analysis_runs (
 );
 IF COL_LENGTH('dbo.tenant_analysis_runs', 'sections') IS NULL
     ALTER TABLE dbo.tenant_analysis_runs ADD sections nvarchar(400) NULL;
+IF COL_LENGTH('dbo.tenant_analysis_runs', 'options') IS NULL
+    ALTER TABLE dbo.tenant_analysis_runs ADD options nvarchar(2000) NULL;
 """
 
 # Starting settings for tenants already analysed by hand (Dec 2026). Editable from MediQ.
@@ -49,7 +51,7 @@ DEFAULTS = {
 BASE = {"own_supplier_pattern": "", "store_names": {}, "warehouses": [], "nil_min_bills": 3, "nil_recent_days": 30,
         "rate_days": 90, "auto_daily_time": "", "wait_timeout_minutes": 180,
         "sections": [], "high_discount_pattern": "", "sister_supplier_pattern": "", "excess_keep_days": 30, "month_count": 6, "salesman_min_bills": 10,
-        "supplier_days": 90, "supplier_top": 30}
+        "supplier_days": 90, "supplier_top": 30, "lowmargin_bands": ["below5"], "lowmargin_days": 90, "lowmargin_min_sale": 500}
 
 
 def ensure(cur):
@@ -101,12 +103,12 @@ def all_settings(cur):
     return out
 
 
-def create_run(cur, tenant_id, user, wait_for_sync, trigger="MANUAL", sections=None):
+def create_run(cur, tenant_id, user, wait_for_sync, trigger="MANUAL", sections=None, options=None):
     ensure(cur)
     run_id = str(uuid.uuid4()).upper()
-    cur.execute("""INSERT INTO dbo.tenant_analysis_runs (run_id, tenant_id, status, trigger_type, wait_for_sync, requested_by, sections)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""", run_id, tenant_id, "WAITING" if wait_for_sync else "QUEUED", trigger,
-                1 if wait_for_sync else 0, user, json.dumps(list(sections or [])))
+    cur.execute("""INSERT INTO dbo.tenant_analysis_runs (run_id, tenant_id, status, trigger_type, wait_for_sync, requested_by, sections, options)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", run_id, tenant_id, "WAITING" if wait_for_sync else "QUEUED", trigger,
+                1 if wait_for_sync else 0, user, json.dumps(list(sections or [])), json.dumps(options or {}))
     return run_id
 
 
@@ -119,7 +121,7 @@ def update_run(cur, run_id, **cols):
 
 
 _COLS = ("run_id", "tenant_id", "status", "trigger_type", "wait_for_sync", "requested_by", "requested_at", "started_at",
-         "finished_at", "asof", "summary", "pdf_path", "xlsx_path", "log", "error", "sections")
+         "finished_at", "asof", "summary", "pdf_path", "xlsx_path", "log", "error", "sections", "options")
 
 
 def _row(r):
@@ -133,6 +135,10 @@ def _row(r):
         d["sections"] = json.loads(d["sections"]) if d.get("sections") else []
     except ValueError:
         d["sections"] = []
+    try:
+        d["options"] = json.loads(d["options"]) if d.get("options") else {}
+    except ValueError:
+        d["options"] = {}
     return d
 
 

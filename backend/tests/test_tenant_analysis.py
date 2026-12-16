@@ -84,7 +84,7 @@ def test_router_wiring(monkeypatch):
     monkeypatch.setattr(router, "assert_tenant_access", lambda user, tid: None)
     seen = {}
 
-    def fake_start(tid, user, wait, sections=None):
+    def fake_start(tid, user, wait, sections=None, options=None):
         seen["sections"] = sections
         return {"run_id": "R1", "status": "QUEUED", "tenant_id": tid}, True
 
@@ -150,3 +150,27 @@ def test_below_cost_causes():
     assert it.loc[2, "cause"] == "Purchase cost entry error"
     assert it.loc[3, "cause"] == "Discount above the item's margin" and "18.0% given" in it.loc[3, "why"]
     assert it.loc[2, "cost_check"].endswith("by VINOTH, 15 s before this bill") and it.loc[3, "cost_check"] == ""
+
+
+def test_low_margin_bands_and_changes():
+    fr = _frames()
+    ctx = engine.prepare(fr, {}, ASOF)
+    lm = pd.DataFrame([
+        ("A", 1, 10, 8, 50, 1000.0, 1010.0, 50.0, 10.0, 10.0, 1, 30.0, 30.0, ASOF, ASOF, 0, 2),   # -1% -> negative
+        ("A", 2, 10, 8, 50, 1000.0, 985.0, 80.0, 5.0, 15.0, 2, 120.0, 130.0, ASOF, ASOF, 1, 0),   # 1.5% -> 0-2
+        ("A", 3, 10, 8, 50, 1000.0, 960.0, 0.0, 0.0, 0.0, 1, 10.0, 10.0, ASOF, ASOF, 0, 0),       # 4% -> 2-5
+        ("A", 4, 10, 8, 50, 1000.0, 920.0, 0.0, 0.0, 0.0, 1, 10.0, 10.0, ASOF, ASOF, 0, 0),       # 8% -> 5-10
+        ("B", 1, 10, 8, 50, 100.0, 120.0, 0.0, 0.0, 0.0, 1, 10.0, 10.0, ASOF, ASOF, 0, 0),        # under the minimum sale
+    ], columns=["st", "pc", "lines", "bills", "qty", "amt", "cos", "disc_amt", "dmin", "dmax", "dn", "mrp_min", "mrp_max",
+                "first_sale", "last_sale", "err_lines", "loss_lines"])
+    assert [b[0] for b in engine.lm_bands(["below5"])] == ["neg", "0-2", "2-5"]
+    assert [b[0] for b in engine.lm_bands(["upto10"])] == ["neg", "0-2", "2-5", "5-10"]
+    assert [b[0] for b in engine.lm_bands(["neg", "5-10"])] == ["neg", "5-10"]
+    res = engine.low_margin(ctx, lm, engine.lm_bands(["neg", "0-2"]), ASOF - pd.Timedelta(days=30), ASOF, 500)
+    it = res["items"].set_index("pc")
+    assert set(it.index) == {1, 2}
+    assert it.loc[1, "band"] == "neg" and it.loc[2, "band"] == "0-2"
+    assert it.loc[2, "mrp_billed"].startswith("120.0") and "2 rates" in it.loc[2, "discounts"]
+    ev = pd.DataFrame([("A", 2, "3", ASOF, "RAVI", "Sale Price-130->120,MRP-130->120,", None)], columns=["st", "pc", "etype", "et", "usr", "descr", "tno"])
+    engine.attach_changes(res, ev)
+    assert res["items"].set_index("pc").loc[2, "changes"] == 1

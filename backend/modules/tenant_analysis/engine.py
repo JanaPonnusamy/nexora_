@@ -328,6 +328,80 @@ def below_cost_causes(ctx, below, det):
     return dict(lines=L, items=items, has_log=det.get("has_log", False))
 
 
+# ---------------------------------------------------------------- 4b. low margin products
+LM_BANDS = [("neg", "Negative (below 0%)", -1e12, 0.0), ("0-2", "0 \u2013 2%", 0.0, 2.0), ("2-5", "2 \u2013 5%", 2.0, 5.0),
+            ("5-10", "5 \u2013 10%", 5.0, 10.0)]
+LM_PRESETS = {"below5": ["neg", "0-2", "2-5"], "upto10": ["neg", "0-2", "2-5", "5-10"]}
+
+
+def lm_bands(keys):
+    """Band keys in band order; presets (below5, upto10) expand; empty = below 5%."""
+    want = set()
+    for k in keys or ["below5"]:
+        k = str(k).strip().lower()
+        want.update(LM_PRESETS.get(k, [k]))
+    return [b for b in LM_BANDS if b[0] in want] or [b for b in LM_BANDS if b[0] in LM_PRESETS["below5"]]
+
+
+def low_margin(ctx, lm, bands, d_from, d_to, min_sale=500.0):
+    """Store-items whose gross margin over [d_from, d_to] falls in the chosen bands (retail stores; the warehouse
+    supplies at cost), with what moved in the period: discounts used, MRPs billed, purchase-cost changes and lines
+    whose batch cost looks keyed wrong. lm = data.low_margin_lines."""
+    if lm is None or lm.empty:
+        return dict(items=pd.DataFrame(), bands=bands, d_from=d_from, d_to=d_to, min_sale=min_sale)
+    p, pu = ctx["p"], ctx["pu"]
+    x = lm[lm.st.isin(ctx["retail"])].copy()
+    for c in ("lines", "bills", "qty", "amt", "cos", "disc_amt", "dmin", "dmax", "dn", "mrp_min", "mrp_max", "err_lines", "loss_lines"):
+        x[c] = pd.to_numeric(x[c], errors="coerce").fillna(0)
+    x = x[x.amt >= min_sale].copy()
+    x["gp"] = x.amt - x.cos
+    x["pct"] = x.gp / x.amt * 100
+    x["band"] = None
+    for key, label, lo, hi in bands:
+        x.loc[(x.pct >= lo) & (x.pct < hi) & x.band.isna(), "band"] = key
+    x = x[x.band.notna()].merge(p[["st", "pc", "name", "mrp", "cost", "su", "stock"]].rename(columns={"mrp": "mrp_now", "cost": "cost_now"}),
+                                on=["st", "pc"], how="left")
+    # purchase-cost movement of the item at that store in the period (cost per pack on its purchase lines)
+    b = pu[(pu.qty > 0) & (pu.cost > 0) & (pu.grndate >= pd.Timestamp(d_from)) & (pu.grndate < pd.Timestamp(d_to) + pd.Timedelta(days=1))]
+    b = b.merge(x[["st", "pc"]], on=["st", "pc"]).sort_values("grndate")
+    moves = {}
+    for (s, c), g in b.groupby(["st", "pc"]):
+        cs = g.cost.round(2).tolist()
+        ch = [(cs[i - 1], cs[i], g.iloc[i]) for i in range(1, len(cs)) if abs(cs[i] - cs[i - 1]) > 0.01]
+        txt = f"{min(cs):g}\u2013{max(cs):g} over {len(cs)} purchases" if len(set(cs)) > 1 else f"{cs[0]:g} ({len(cs)} purchases)"
+        if ch:
+            a_, b_, r_ = ch[-1]
+            txt += f"; last change {a_:g} \u2192 {b_:g} on {pd.Timestamp(r_.grndate):%d-%m-%Y} ({str(r_.sname).strip()[:26]})"
+        moves[(s, c)] = (txt, len(ch))
+    x["purchase_cost"] = [moves.get((s, c), ("no purchase in the period", 0))[0] for s, c in zip(x.st, x.pc)]
+    x["cost_changes"] = [moves.get((s, c), ("", 0))[1] for s, c in zip(x.st, x.pc)]
+    x["discounts"] = np.where(x.dn > 1, x.dmin.round(1).astype(str) + "\u2013" + x.dmax.round(1).astype(str) + "% (" + x.dn.astype(int).astype(str) + " rates)",
+                              x.dmax.round(1).astype(str) + "%")
+    x["mrp_billed"] = np.where(x.mrp_max - x.mrp_min > 0.01, x.mrp_min.round(2).astype(str) + " \u2192 " + x.mrp_max.round(2).astype(str),
+                               x.mrp_max.round(2).astype(str))
+    x["avg_disc_pct"] = x.disc_amt / (x.amt + x.disc_amt).replace(0, np.nan) * 100
+    x["bo"] = x.band.map({k: i for i, (k, *_r) in enumerate(LM_BANDS)})
+    x = x.sort_values(["bo", "amt"], ascending=[True, False])
+    return dict(items=x, bands=bands, d_from=d_from, d_to=d_to, min_sale=min_sale)
+
+
+def attach_changes(lmres, ev):
+    """Adds the store change-log entries (sync.EventLog) of the period to each low-margin item."""
+    it = lmres.get("items")
+    if it is None or it.empty:
+        return lmres
+    ev = ev if ev is not None else pd.DataFrame()
+    txt, n = {}, {}
+    if len(ev):
+        for (s, c), g in ev.sort_values("et").groupby(["st", "pc"]):
+            n[(s, c)] = len(g)
+            txt[(s, c)] = "; ".join(f"{pd.Timestamp(r.et):%d-%m-%Y} {str(r.usr or '').strip()}: {str(r.descr or '').strip()[:80]}" for r in g.tail(3).itertuples())
+    it["changes"] = [n.get((s, c), 0) for s, c in zip(it.st, it.pc)]
+    it["change_log"] = [txt.get((s, c), "") for s, c in zip(it.st, it.pc)]
+    lmres["events"] = ev
+    return lmres
+
+
 # ---------------------------------------------------------------- 5. excess stock (30-day rule)
 def excess_stock(ctx, keep_days=30):
     """Stock above keep_days of need. Need = the largest of the 90-day average month, the last 30 days' sale and the
@@ -474,6 +548,7 @@ SECTIONS = [
     ("suppliers", "Suppliers - all stores"),
     ("rate", "Rate difference"),
     ("margin", "Margin"),
+    ("lowmargin", "Low margin products"),
     ("rg", "RG Life Sciences sales"),
 ]
 SECTION_KEYS = [k for k, _ in SECTIONS]

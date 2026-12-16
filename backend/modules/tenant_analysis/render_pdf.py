@@ -588,6 +588,71 @@ def build(res, meta, path, top_n=25):
             story += [P("Points to act on", H2)] + T.bullets([x for x in pts if x], BODY)
         story.append(PageBreak())
 
+    def _lowmargin():
+        nonlocal story
+        lm = res.get("lowmargin")
+        if not lm:
+            return
+        it, bands = lm["items"], lm["bands"]
+        span = f"{pd.Timestamp(lm['d_from']):%d-%m-%Y} to {pd.Timestamp(lm['d_to']):%d-%m-%Y}"
+        blabel = dict((k, l) for k, l, *_r in bands)
+        story += T.title(f"Low margin products \u2013 {span}",
+                         "Store items whose gross margin in the period falls in the chosen bands: " + e(", ".join(blabel.values())) +
+                         f". Retail stores, items with sales of {RUPEE}{lm['min_sale']:,.0f}+ in the period. Margin = sale without GST minus cost of sales, "
+                         "on the sale. With each item: the discounts used, the MRPs billed, its purchase-cost changes in the period and the store's own "
+                         "change log (price / MRP / cost / discount edits).")
+        if it is None or it.empty:
+            story += [P("No item in these bands for the period.", BODY), PageBreak()]
+            return
+        kp = []
+        for k, l, *_r in bands:
+            x = it[it.band == k]
+            kp.append((n0(len(x)), f"{l}: sale {lakh(x.amt.sum())}, margin {rs(x.gp.sum())}", "r" if k == "neg" else "c"))
+        story.append(T.kpis(kp[:5]))
+        story.append(Spacer(1, 3 * mm))
+        rows = []
+        for s_ in ctx["retail"] + ["All"]:
+            x = it if s_ == "All" else it[it.st == s_]
+            cells = []
+            for k, *_r in bands:
+                y = x[x.band == k]
+                cells += [n0(len(y)), lakh(y.amt.sum())]
+            gp, amt = x.gp.sum(), x.amt.sum()
+            rows.append([e(nm(s_)) if s_ != "All" else "All stores"] + cells +
+                        [n0(len(x)), lakh(amt), rs(gp), f"{gp / amt * 100:.1f}%" if amt else DASH, n0(int((x.cost_changes > 0).sum())),
+                         n0(int((x.get("changes", 0) > 0).sum())) if "changes" in x else DASH, n0(int((x.err_lines > 0).sum()))])
+        head = ["Store"]
+        for k, l, *_r in bands:
+            head += [f"{e(l)} items", "sale"]
+        head += ["Items", "Sale", "Margin", "Margin %", "Cost changed", "Change log", "Cost keyed wrong"]
+        story.append(T.table(head, rows, [18] + [6, 7] * len(bands) + [6, 7, 7, 6, 6, 6, 6], right=tuple(range(1, len(head))), total=True))
+        story += [P("Points to act on", H2)] + T.bullets([
+            f"<b>Cost keyed wrong:</b> {int((it.err_lines > 0).sum())} items had bill lines from a batch whose cost was above its PTR or equal to the MRP "
+            "\u2013 their margin is understated; correct the batch cost first.",
+            f"<b>Discount:</b> {int((it.dn > 1).sum())} items were billed at more than one discount rate in the period; "
+            f"{int((it.dmax >= 15).sum())} reached 15% or more.",
+            f"<b>Purchase cost moved:</b> {int((it.cost_changes > 0).sum())} items changed purchase cost in the period"
+            + (f"; {int((it.get('changes', pd.Series(dtype=int)) > 0).sum())} have price / MRP / cost entries in the store's change log." if "changes" in it else "."),
+        ], BODY)
+        story.append(PageBreak())
+        for k, l, *_r in bands:
+            x = it[it.band == k].head(40)
+            if x.empty:
+                continue
+            story += [P(f"{e(l)} \u2013 {n0(int((it.band == k).sum()))} items, largest sales first (all in the Excel)", H3), Spacer(1, 2 * mm)]
+            rows = []
+            for i, r in enumerate(x.itertuples()):
+                log_ = e(short(getattr(r, "change_log", "") or "", 110)) or DASH
+                rows.append([str(i + 1), r.st, e(short(r.name, 28)), n0(r.bills), rs(r.amt), rs(r.cos), rs(r.gp), f"{r.pct:.1f}%", e(r.discounts),
+                             e(r.mrp_billed), e(short(r.purchase_cost, 70)), log_, n0(r.err_lines) if r.err_lines else ""])
+            rows.append(["", "Total", "", n0(x.bills.sum()), rs(x.amt.sum()), rs(x.cos.sum()), rs(x.gp.sum()),
+                         f"{x.gp.sum() / x.amt.sum() * 100:.1f}%" if x.amt.sum() else DASH, "", "", "", "", ""])
+            story += [T.table(["#", "Store", "Product", "Bills", "Sale", "Cost", "Margin", "%", "Discounts used", "MRP billed", "Purchase cost in the period",
+                               "Change log (store)", "Lines cost keyed wrong"],
+                              rows, [3, 5, 15, 4, 6, 6, 6, 4, 8, 7, 17, 17, 5], right=(3, 4, 5, 6, 7, 12), total=True, pad=1.3),
+                      PageBreak() if len(x) > 12 else Spacer(1, 5 * mm)]
+        story.append(PageBreak())
+
     def _rg():
         nonlocal story
         rg = res.get("rg")
@@ -625,7 +690,7 @@ def build(res, meta, path, top_n=25):
                               total=bool(r.get("summary")), pad=1.6), PageBreak()]
 
     render = {"nil": _nil, "ageing": _ageing, "excess": _excess, "month": _month, "salesman": _salesman,
-              "suppliers": _suppliers, "rate": _rate, "margin": _margin, "rg": _rg}
+              "suppliers": _suppliers, "rate": _rate, "margin": _margin, "lowmargin": _lowmargin, "rg": _rg}
     for k in secs:
         render[k]()
 
@@ -640,6 +705,8 @@ def build(res, meta, path, top_n=25):
                                               "Shown in its own rows and columns; rates are compared among outside suppliers."],
             ["Purchase value", "Amount paid = net cost per received unit \u00d7 (paid + free units)."],
             ["Supplier discount", "PTR \u00d7 billed (paid) quantity minus the amount paid. Disc % = discount \u00f7 PTR value."],
+            ["Low margin", "Gross margin of a store item over the chosen period: sale without GST minus cost of sales, divided by the sale. "
+                           "Bands: negative, 0\u20132%, 2\u20135%, 5\u201310%."],
             ["Excess", "Stock above 30 days of need; keep = largest of the average month, the last 30 days and the biggest single bill line."],
             ["Margin", "Store months: sale value and cost of sales from monthly statistics. Items: sale amount (net of discount and tax) minus cost of sales, last 90 days."],
             ["Matching", "Product codes differ between stores, so the same item elsewhere is matched by name."]]

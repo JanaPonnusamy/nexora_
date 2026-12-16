@@ -138,6 +138,14 @@ function SettingsPanel({ tenantId, settings, stores, onSaved }) {
   );
 }
 
+const LM_BANDS = [['neg', 'Negative'], ['0-2', '0 - 2%'], ['2-5', '2 - 5%'], ['5-10', '5 - 10%']];
+
+function isoDay(offset) {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function TenantAnalysisPage() {
   const { tenantId, tenants, changeTenant } = useAuth();
   const [data, setData] = useState(null);
@@ -148,6 +156,11 @@ export function TenantAnalysisPage() {
   const [showSettings, setShowSettings] = useState(false);
   const [downloading, setDownloading] = useState('');
   const [picked, setPicked] = useState(null); // report sections ticked for the next run
+  // Low margin report: period and margin bands (combine freely; presets fill the boxes)
+  const [lmFrom, setLmFrom] = useState(() => isoDay(-89));
+  const [lmTo, setLmTo] = useState(() => isoDay(0));
+  const [lmBands, setLmBands] = useState(['neg', '0-2', '2-5']);
+  const [lmMinSale, setLmMinSale] = useState(500);
   const timer = useRef(null);
 
   const load = useCallback(async () => {
@@ -187,7 +200,10 @@ export function TenantAnalysisPage() {
     setStarting(true);
     setError('');
     try {
-      const r = await startTenantAnalysis(tenantId, wait, chosen);
+      const options = chosen.includes('lowmargin')
+        ? { lowmargin_from: lmFrom, lowmargin_to: lmTo, lowmargin_bands: lmBands.length ? lmBands : ['below5'], lowmargin_min_sale: Number(lmMinSale) || 0 }
+        : null;
+      const r = await startTenantAnalysis(tenantId, wait, chosen, options);
       setOpenRun(r.run);
       if (!r.created) setError('A run for this tenant is already open; showing it.');
       load();
@@ -269,6 +285,32 @@ export function TenantAnalysisPage() {
                 </label>
               ))}
             </div>
+            {chosen.includes('lowmargin') ? (
+              <div className="ta-lm">
+                <span className="ta-lm__title">Low margin products</span>
+                <label className="ta-lm__field">From
+                  <input type="date" value={lmFrom} max={lmTo} onChange={(ev) => setLmFrom(ev.target.value)} />
+                </label>
+                <label className="ta-lm__field">To
+                  <input type="date" value={lmTo} min={lmFrom} max={isoDay(0)} onChange={(ev) => setLmTo(ev.target.value)} />
+                </label>
+                <span className="ta-lm__bands">
+                  {LM_BANDS.map(([key, label]) => (
+                    <label key={key} className="ta-check">
+                      <input type="checkbox" checked={lmBands.includes(key)}
+                        onChange={() => setLmBands((cur) => LM_BANDS.map(([k]) => k).filter((k) => (k === key ? !cur.includes(k) : cur.includes(k))))} />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </span>
+                <button type="button" className="ntm-button" onClick={() => setLmBands(['neg', '0-2', '2-5'])}>Below 5%</button>
+                <button type="button" className="ntm-button" onClick={() => setLmBands(['neg', '0-2', '2-5', '5-10'])}>Up to 10%</button>
+                <label className="ta-lm__field">Min sale {'\u20b9'}
+                  <input type="number" min="0" step="100" value={lmMinSale} onChange={(ev) => setLmMinSale(ev.target.value)} />
+                </label>
+                <span className="ms-note">Period up to the last 365 days. Rate, MRP, discount and purchase-cost changes in the period are listed with each item.</span>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

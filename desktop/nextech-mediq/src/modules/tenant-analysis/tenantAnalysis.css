@@ -39,3 +39,11 @@
 .ta-sections__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px 14px; }
 .ta-check { display: flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
 .ta-check input { width: 15px; height: 15px; }
+
+/* low margin report: period, bands, minimum sale */
+.ta-lm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding-top: 8px; border-top: 1px dashed var(--ntm-border, #d9d3c4); }
+.ta-lm__title { font-weight: 600; font-size: 13px; }
+.ta-lm__field { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.ta-lm__field input { height: 28px; padding: 0 6px; font-size: 13px; }
+.ta-lm__field input[type="number"] { width: 90px; }
+.ta-lm__bands { display: inline-flex; flex-wrap: wrap; gap: 6px 12px; }

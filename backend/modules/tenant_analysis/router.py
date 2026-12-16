@@ -28,6 +28,7 @@ class RunRequest(BaseModel):
     tenant_id: str
     wait_for_sync: bool = False
     sections: Optional[list] = None
+    options: Optional[dict] = None      # lowmargin_from / lowmargin_to (YYYY-MM-DD), lowmargin_bands, lowmargin_min_sale
 
 
 class SettingsRequest(BaseModel):
@@ -69,7 +70,8 @@ def get_status(tenant_id: str = Query(...), user: dict = Depends(require_super_a
 @router.post("/runs")
 def create_run(body: RunRequest, user: dict = Depends(require_super_admin)):
     try:
-        run, created = service.start(_tenant(user, body.tenant_id), _who(user), body.wait_for_sync, sections=body.sections)
+        run, created = service.start(_tenant(user, body.tenant_id), _who(user), body.wait_for_sync, sections=body.sections,
+                                     options=body.options)
     except ValueError as ex:
         raise HTTPException(status_code=404, detail=str(ex))
     return {"created": created, "run": run}

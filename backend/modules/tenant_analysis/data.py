@@ -81,6 +81,58 @@ def below_cost_detail(cur, tenant_id, asof: dt.date, pairs, log=print):
     return out
 
 
+def low_margin_lines(cur, tenant_id, d_from, d_to, log=print):
+    """Per store-item sales of a chosen period (bill lines, de-duplicated): value, cost, discounts used, MRPs billed,
+    and lines whose batch cost looks keyed wrong (above PTR + 2% or at the MRP). Read only."""
+    t = time.time()
+    df = _df(cur, f"""SELECT st, pc, COUNT(*) lines, COUNT(DISTINCT CONCAT(ser, '|', bn)) bills, SUM(qty) qty, SUM(amt) amt, SUM(cost) cos,
+            SUM(damt) disc_amt, MIN(dpct) dmin, MAX(dpct) dmax, COUNT(DISTINCT dpct) dn, MIN(mrp) mrp_min, MAX(mrp) mrp_max,
+            MIN(d) first_sale, MAX(d) last_sale,
+            SUM(CASE WHEN (pp > 0 AND ic > pp * 1.02) OR (mrp > 0 AND ic >= mrp * 0.97) THEN 1 ELSE 0 END) err_lines,
+            SUM(CASE WHEN cost > amt + 0.005 THEN 1 ELSE 0 END) loss_lines
+        FROM (SELECT DISTINCT s.store_code st, x.ProductCode pc, x.TransactionDate d, RTRIM(x.SeriesName) ser, x.Bnumber bn, x.Batchcode bc,
+                     x.Quantity qty, x.Transactionamount amt, x.CostOfSales cost, x.Discountamount damt, x.DiscountPercentage dpct,
+                     x.MRP mrp, x.Itemcost ic, x.PurchasePrice pp
+              FROM sync.ProductSaleInformation x {J}
+              WHERE x.tenant_id = ? AND s.is_active = 1 AND x.TransactionValidity = 0 AND x.SeriesTransID = 1 AND x.Quantity > 0
+                AND x.TransactionDate >= ? AND x.TransactionDate < DATEADD(day, 1, ?)) u
+        GROUP BY st, pc""", tenant_id, d_from.isoformat(), d_to.isoformat())
+    for c in ("first_sale", "last_sale"):
+        df[c] = pd.to_datetime(df[c], errors="coerce")
+    log(f"low-margin sales {d_from:%d-%m-%Y} to {d_to:%d-%m-%Y}: {len(df):,} store-items in {time.time() - t:.1f}s")
+    return df
+
+
+def change_events(cur, tenant_id, pairs, d_from, d_to, log=print):
+    """The store's own change log (sync.EventLog) for these store-items in the period: price / MRP changes, master and
+    purchase corrections (cost, discount limits, cost check), rate edits in billing. Empty until EventLog is synced."""
+    if not pairs or _df(cur, "SELECT OBJECT_ID('sync.EventLog') o").o.isna().all():
+        return pd.DataFrame(columns=["st", "pc", "etype", "et", "usr", "descr", "tno"])
+    by_st = {}
+    for st, pc in pairs:
+        by_st.setdefault(st, set()).add(str(int(pc)))
+    out = []
+    for st, pcs in by_st.items():
+        pcs = sorted(pcs)
+        for i in range(0, len(pcs), 400):
+            codes = ",".join(f"'{x}'" for x in pcs[i:i + 400])
+            out.append(_df(cur, f"""SELECT s.store_code st, TRY_CAST(x.MasterCode AS int) pc, x.EventType etype, x.EventTime et, x.UserName usr,
+                       CAST(x.Description AS varchar(600)) descr, x.TransNo tno
+                FROM sync.EventLog x {J}
+                WHERE x.tenant_id = ? AND s.store_code = ? AND x.MasterCode IN ({codes})
+                  AND x.EventType IN ('3', '4', '10', '12', '61', '63', '65', '72', '73', '76', '94')
+                  AND x.EventDate >= ? AND x.EventDate < DATEADD(day, 1, ?)""", tenant_id, st, d_from.isoformat(), d_to.isoformat()))
+    ev = pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+    if len(ev):
+        ev["et"] = pd.to_datetime(ev.et, errors="coerce")
+        # master corrections that touch nothing price-related (names, locations, ...) are left to the store's own log
+        keep = ev.etype.astype(str).str.strip() != "4"
+        keep |= ev.descr.fillna("").str.contains(r"Cost|Price|MRP|Rate|Disc|Margin", case=False, regex=True)
+        ev = ev[keep]
+    log(f"change log rows for low-margin items: {len(ev):,}")
+    return ev
+
+
 def load(cur, tenant_id, asof: dt.date, log=print, sections=()):
     """All frames the engine needs. asof = analysis date (sales windows end here).
     sections adds the frames only some reports need (salesman)."""

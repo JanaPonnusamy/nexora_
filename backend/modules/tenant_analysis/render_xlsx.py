@@ -182,6 +182,30 @@ def build(res, meta, path):
         if len(sp["hd_items"]):
             recs = [{"Supplier": r.supplier, "Product": r.name, "Stores": r.stores, "Qty": r.qty, "Value": round(r.value, 2)} for r in sp["hd_items"].itertuples()]
             sheet(wb, "Items at high-discount supp", recs, {"Supplier": 36, "Product": 34})
+    if "lowmargin" in secs and res.get("lowmargin") and len(res["lowmargin"]["items"]):
+        lm = res["lowmargin"]
+        bl = {k: l for k, l, *_r in lm["bands"]}
+        recs = [{"Band": bl.get(r.band, r.band), "Store": r.st, "Code": r.pc, "Product": r.name, "Bills": int(r.bills), "Qty": r.qty,
+                 "Sale (no GST)": round(r.amt, 2), "Cost of sales": round(r.cos, 2), "Margin": round(r.gp, 2), "Margin %": round(r.pct, 2),
+                 "Discounts used": r.discounts, "Avg discount %": None if pd.isna(r.avg_disc_pct) else round(r.avg_disc_pct, 1),
+                 "MRP billed": r.mrp_billed, "MRP now": r.mrp_now, "Cost now": r.cost_now, "Stock": r.stock,
+                 "Purchase cost in the period": r.purchase_cost, "Purchase cost changes": int(r.cost_changes),
+                 "Change log entries": int(getattr(r, "changes", 0) or 0), "Change log (last 3)": getattr(r, "change_log", ""),
+                 "Lines cost keyed wrong": int(r.err_lines), "Lines below cost": int(r.loss_lines),
+                 "First sale": r.first_sale, "Last sale": r.last_sale} for r in lm["items"].itertuples()]
+        sh_ = sheet(wb, "Low margin", recs, {"Product": 32, "Purchase cost in the period": 44, "Change log (last 3)": 60, "Band": 16})
+        sh_.insert_rows(1, 1)
+        sh_["A1"] = (f"Low margin products {pd.Timestamp(lm['d_from']):%d-%m-%Y} to {pd.Timestamp(lm['d_to']):%d-%m-%Y}; bands: "
+                     + ", ".join(bl.values()) + f"; items with sales of {lm['min_sale']:,.0f}+.")
+        sh_.freeze_panes = "C3"
+        sh_.auto_filter.ref = None
+        ev = lm.get("events")
+        if ev is not None and len(ev):
+            names_ = lm["items"].set_index(["st", "pc"]).name
+            recs = [{"Store": r.st, "Code": r.pc, "Product": names_.get((r.st, r.pc), ""), "When": r.et, "User": r.usr, "Event type": r.etype,
+                     "Change": r.descr, "Bill / document": r.tno} for r in ev.sort_values(["st", "pc", "et"]).itertuples()]
+            sheet(wb, "Low margin change log", recs, {"Product": 30, "Change": 70})
+
     if "rg" in secs and res.get("rg") and not res["rg"].get("error"):
         for key, title in (("summary", "RG Life summary"), ("products", "RG Life products")):
             r = res["rg"].get(key) or {}

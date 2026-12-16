@@ -123,7 +123,23 @@ def get_run(run_id, with_paths=False):
 
 
 # ---------------------------------------------------------------- run
-def start(tenant_ref, user, wait_for_sync=False, trigger="MANUAL", sections=None):
+RUN_OPTIONS = ("lowmargin_from", "lowmargin_to", "lowmargin_bands", "lowmargin_min_sale")
+
+
+def clean_options(options):
+    """Only the per-run choices the page sends (low-margin period, bands, minimum sale)."""
+    o = {k: v for k, v in (options or {}).items() if k in RUN_OPTIONS and v not in (None, "", [])}
+    for k in ("lowmargin_from", "lowmargin_to"):
+        if k in o:
+            o[k] = pd.Timestamp(o[k]).date().isoformat()
+    if "lowmargin_bands" in o:
+        o["lowmargin_bands"] = [b[0] for b in engine.lm_bands(o["lowmargin_bands"])]
+    if "lowmargin_min_sale" in o:
+        o["lowmargin_min_sale"] = float(o["lowmargin_min_sale"])
+    return o
+
+
+def start(tenant_ref, user, wait_for_sync=False, trigger="MANUAL", sections=None, options=None):
     conn, cur = _cur()
     try:
         tid, code, _ = data.tenant(cur, tenant_ref)
@@ -132,7 +148,7 @@ def start(tenant_ref, user, wait_for_sync=False, trigger="MANUAL", sections=None
             return repo.get_run(cur, existing), False
         if not sections:
             sections = repo.get_settings(cur, tid, code).get("sections")
-        run_id = repo.create_run(cur, tid, user, wait_for_sync, trigger, engine.pick_sections(sections))
+        run_id = repo.create_run(cur, tid, user, wait_for_sync, trigger, engine.pick_sections(sections), clean_options(options))
         _commit(conn)
         run = repo.get_run(cur, run_id)
     finally:
@@ -183,6 +199,7 @@ def _execute(run_id):
             run = repo.get_run(cur, run_id)
             tid, code, name = data.tenant(cur, run["tenant_id"])
             settings = repo.get_settings(cur, tid, code)
+            settings.update(run.get("options") or {})
         finally:
             conn.close()
         stale = []
@@ -227,7 +244,8 @@ def _rg(tenant_id, asof, log):
         return {"error": str(detail)}
 
 
-def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir=None, asof=None, conn_factory=None, sections=None):
+def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir=None, asof=None, conn_factory=None, sections=None,
+            options=None):
     """The whole analysis, synchronously. Used by the API thread and by cli.py."""
     conn = (conn_factory or get_connection)()
     cur = conn.cursor()
@@ -235,6 +253,8 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
         tid, code, name = data.tenant(cur, tenant_ref)
         if settings is None:
             settings = repo.get_settings(cur, tid, code)
+        if options:
+            settings = {**settings, **clean_options(options)}
         if run_id:
             repo.update_run(cur, run_id, status="RUNNING", started_at=dt.datetime.now())
             _commit(conn)
@@ -245,6 +265,24 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
     finally:
         conn.close()
     res = engine.run_all(frames, settings, asof, log, sections=sections)
+    if "lowmargin" in sections:
+        a = pd.Timestamp(asof)
+        d_to = pd.Timestamp(settings.get("lowmargin_to") or a).date()
+        d_from = pd.Timestamp(settings.get("lowmargin_from") or (pd.Timestamp(d_to) - pd.Timedelta(days=int(settings.get("lowmargin_days") or 90) - 1))).date()
+        if d_from > d_to:
+            d_from, d_to = d_to, d_from
+        conn = (conn_factory or get_connection)()
+        try:
+            cur = conn.cursor()
+            lm = data.low_margin_lines(cur, tid, d_from, d_to, log)
+            res["lowmargin"] = engine.low_margin(res["ctx"], lm, engine.lm_bands(settings.get("lowmargin_bands")), d_from, d_to,
+                                                 float(settings.get("lowmargin_min_sale") or 0))
+            it = res["lowmargin"]["items"]
+            pairs = list(it.head(3000)[["st", "pc"]].itertuples(index=False, name=None)) if len(it) else []
+            engine.attach_changes(res["lowmargin"], data.change_events(cur, tid, pairs, d_from, d_to, log))
+        finally:
+            conn.close()
+        log(f"low margin items {len(res['lowmargin']['items'])}")
     if "margin" in sections and len(res["margin"]["below"]):
         conn = (conn_factory or get_connection)()
         try:
