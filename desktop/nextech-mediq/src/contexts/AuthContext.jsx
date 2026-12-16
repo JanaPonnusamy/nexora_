@@ -6,6 +6,7 @@ import {
   clearSession,
   consumeSessionEndReason,
   getSession,
+  setSession,
   UNAUTHORIZED_EVENT,
 } from '../services/sessionStore.js';
 import { loadSettings, saveSettings } from '../services/settingsStore.js';
@@ -85,10 +86,22 @@ export function AuthProvider({ children }) {
     // and stores; everyone else gets their own HO's (already tenant-scoped)
     // directory -- a pinned tenant user's calls are routed to their own HO.
     const session = getSession();
-    const crossHo = Boolean(session?.platform && !session?.pinnedHo && isSuperAdmin(user));
+    const local = () => Promise.all([listTenants(), listStores()])
+      .then(([t, s]) => ({ tenants: t, stores: s, hos: [], errors: [] }));
+    // A remembered sign-in from before the platform login (or one that fell
+    // back to the plain login) carries platform=false for good, which hid the
+    // tenant/HO switch. So an unpinned super admin always asks for the platform
+    // directory; if it answers, this is the platform HO and the session is
+    // upgraded so HO routing works too. A plain HO refuses it -> local lists.
+    const crossHo = Boolean(session && !session.pinnedHo && isSuperAdmin(user));
     const load = crossHo
       ? platformDirectory()
-      : Promise.all([listTenants(), listStores()]).then(([t, s]) => ({ tenants: t, stores: s, hos: [], errors: [] }));
+        .then((dir) => {
+          if (!session.platform) setSession({ ...session, platform: true }, { remember: session.remember !== false });
+          return dir;
+        })
+        .catch((err) => (session.platform ? Promise.reject(err) : local()))
+      : local();
     load
       .then(({ tenants: tenantRows, stores: storeRows, hos: hoRows, errors }) => {
         if (cancelled) return;
