@@ -40,5 +40,11 @@ FROM sync.sync_schema_catalog c
 WHERE c.table_name = 'EventTypeMaster' AND c.is_active = 1 AND c.column_name IN ('EventType','EventDescription')
   AND NOT EXISTS (SELECT 1 FROM sync.sync_column_mapping m WHERE m.sync_table_id = @et AND m.column_name = c.column_name);
 
+/* A table first created from the catalog type 'text' cannot take Description values over 255 characters
+   through the chunk staging; keep it a bounded varchar. */
+IF EXISTS (SELECT 1 FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id
+           WHERE c.object_id = OBJECT_ID('sync.EventLog') AND c.name = 'Description' AND t.name = 'text')
+    ALTER TABLE sync.EventLog ALTER COLUMN Description varchar(8000) NULL;
+
 SELECT 'EventLog selected' AS what, COUNT(*) AS n FROM sync.sync_column_mapping WHERE table_name = 'EventLog' AND is_selected = 1
 UNION ALL SELECT 'EventTypeMaster selected', COUNT(*) FROM sync.sync_column_mapping WHERE table_name = 'EventTypeMaster' AND is_selected = 1;

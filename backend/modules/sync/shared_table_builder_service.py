@@ -11,6 +11,14 @@ _NUMERIC_FAMILY = (
 def _column_type(data_type, max_length, precision, scale):
     dt = (data_type or "varchar").lower()
 
+    # Legacy LOB types: the chunk staging binds with fast_executemany, which sizes a
+    # text/ntext parameter at 255 characters ("String data, right truncation" on
+    # EventLog.Description). A bounded varchar binds at its real size.
+    if dt == "text":
+        return "varchar(8000)"
+    if dt == "ntext":
+        return "nvarchar(4000)"
+
     if dt in _STRING_TYPES:
         if max_length is None:
             length = "255" if dt in ("char", "nchar") else "MAX"
