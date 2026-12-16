@@ -174,3 +174,26 @@ def test_low_margin_bands_and_changes():
     ev = pd.DataFrame([("A", 2, "3", ASOF, "RAVI", "Sale Price-130->120,MRP-130->120,", None)], columns=["st", "pc", "etype", "et", "usr", "descr", "tno"])
     engine.attach_changes(res, ev)
     assert res["items"].set_index("pc").loc[2, "changes"] == 1
+
+
+def test_rate_change_same_supplier_by_name():
+    asof = pd.Timestamp("2026-12-14")
+    pu = pd.DataFrame([
+        # st, pc, date, grn, supplier name, qty, free, cost, mrp, ptr
+        ("A", 1, "2026-10-01", 1, "ALPHA PHARMA", 10, 0, 70.0, 100.0, 76.2),
+        ("A", 1, "2026-11-01", 2, "ALPHA PHARMA PVT LTD", 10, 0, 75.0, 100.0, 76.2),   # same supplier by name, same PTR, +5
+        ("A", 1, "2026-12-01", 3, "ALPHA PHARMA", 5, 0, 74.0, 100.0, 76.2),            # down 1
+        ("A", 1, "2026-12-05", 4, "BETA AGENCIES", 5, 0, 90.0, 100.0, 76.2),           # other supplier: no previous bill
+        ("A", 2, "2026-11-01", 5, "ALPHA PHARMA", 10, 0, 50.0, 80.0, 60.0),
+        ("A", 2, "2026-12-01", 6, "ALPHA PHARMA", 10, 2, 45.0, 80.0, 60.0),            # free goods -> scheme
+    ], columns=["st", "pc", "grndate", "grn", "sname", "qty", "free", "cost", "mrp", "pp"])
+    pu["grndate"] = pd.to_datetime(pu.grndate)
+    pu["ser"], pu["own"], pu["sister"], pu["id"] = "IV", False, False, range(len(pu))
+    pu["units"] = pu.qty + pu.free
+    pu["v"] = pu.units * pu.cost
+    p = pd.DataFrame({"st": ["A", "A"], "pc": [1, 2], "name": ["DOLO 650", "PAN 40"], "key": ["DOLO650", "PAN40"]})
+    rc = engine.rate_change({"pu": pu, "p": p, "asof": asof}).set_index("grn")
+    assert set(rc.index) == {2, 3, 6}
+    assert rc.loc[2, "kind"] == "Rate up, same PTR" and rc.loc[2, "impact"] == pytest.approx(50.0)
+    assert rc.loc[3, "kind"] == "Rate down" and rc.loc[3, "impact"] == pytest.approx(-5.0)
+    assert rc.loc[6, "kind"] == "Scheme (free goods) changed"

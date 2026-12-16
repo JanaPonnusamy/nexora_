@@ -146,6 +146,15 @@ def build(res, meta, path):
                      "Below-cost block": r.cost_check, "Purchase cost change": r.cost_change, "Change log (store)": r.change_log} for r in bl.itertuples()]
             sheet(wb, "Below cost bills", recs, {"Product": 30, "Cause": 26, "Detail": 34, "Purchase cost change": 36, "Change log (store)": 60})
 
+    if "ratechange" in secs and res.get("ratechange") is not None:
+        rc = res["ratechange"]
+        recs = [{"Store": r.st, "Product": r["name"], "MRP": r.mrp, "Supplier": r.sname, "Previous bill": r.prev_grndate, "Previous GRN": r.prev_grn,
+                 "Previous rate": round(r.prev_rate, 2), "This bill": r.grndate, "GRN": r.grn, "Rate": round(r.rate, 2), "Change per pack": round(r.chg, 2),
+                 "Change %": round(r.pct, 2), "Packs (paid + free)": r.units, "Free": r.free, "Previous free": r.prev_free,
+                 "PTR before": None if pd.isna(r.prev_ptr) else round(r.prev_ptr, 2), "PTR now": None if pd.isna(r.ptr) else round(r.ptr, 2),
+                 "Impact (+ paid more)": round(r.impact, 2), "Type": r.kind} for _, r in rc.iterrows()]
+        sheet(wb, "Rate change", recs, {"Product": 30, "Supplier": 28, "Type": 30},
+              mark=lambda x: [("Impact (+ paid more)", REDF)] if x["Impact (+ paid more)"] > 0 and x["Type"].startswith("Rate up") else [])
     if "excess" in secs and res.get("excess") is not None:
         ex = res["excess"]
         recs = [{"Store": r.st, "Warehouse": "Yes" if r.warehouse else "", "Code": r.pc, "Product": r["name"], "Status": r.status,

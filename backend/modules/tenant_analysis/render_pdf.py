@@ -689,8 +689,58 @@ def build(res, meta, path, top_n=25):
             story += [T.table([e(c["label"]) for c in cols], rows, [24 if c.get("align") == "left" and i > 0 else 9 for i, c in enumerate(cols)], right=right,
                               total=bool(r.get("summary")), pad=1.6), PageBreak()]
 
+    def _ratechange():
+        nonlocal story
+        rc = res.get("ratechange")
+        if rc is None:
+            return
+        story += T.title(f"Rate change – same supplier, bills {prate}",
+                         "The net rate per pack of an item changed between two bills of the same supplier at the same store (same MRP). "
+                         "Impact = change × packs on the later bill (+ = paid more than at the previous rate). Outside suppliers only.")
+        up = rc[rc.kind.str.startswith("Rate up")]
+        down = rc[rc.kind == "Rate down"]
+        sch = rc[rc.kind.str.startswith("Scheme")]
+        chk = rc[rc.kind.str.startswith("Check")]
+        story.append(T.kpis([(n0(len(rc)), "bill lines with a changed rate", "c"),
+                             (rs(up.impact.sum()), f"paid more: {len(up)} rate increases", "r"),
+                             (rs(-down.impact.sum()), f"saved: {len(down)} rate decreases", "g"),
+                             (n0(len(sch)), "scheme (free goods) changes", "c"),
+                             (n0(len(chk)), "changes over 40% – check entry / pack size", "r")]))
+        story.append(Spacer(1, 3 * mm))
+        rows = []
+        for s_ in ctx["retail"] + ctx["wh"] + ["All"]:
+            d = rc if s_ == "All" else rc[rc.st == s_]
+            if s_ != "All" and d.empty:
+                continue
+            u, dn = d[d.kind.str.startswith("Rate up")], d[d.kind == "Rate down"]
+            rows.append([e(nm(s_)) if s_ != "All" else "All", n0(len(u)), rs(u.impact.sum()), n0((d.kind == "Rate up, same PTR").sum()),
+                         n0(len(dn)), rs(-dn.impact.sum()), n0(d.kind.str.startswith("Scheme").sum()), n0(d.kind.str.startswith("Check").sum())])
+        left = T.table(["Store", "Increases", "Paid more", "of it same PTR", "Decreases", "Saved", "Scheme", "Check"], rows,
+                       [24, 9, 10, 9, 9, 10, 8, 7], right=tuple(range(1, 8)), total=True, width=W * 0.52)
+        sup = up.groupby("sname").agg(n=("impact", "size"), imp=("impact", "sum"), same=("kind", lambda v: (v == "Rate up, same PTR").sum()),
+                                      stores=("st", lambda x: ", ".join(sorted(set(x))))).sort_values("imp", ascending=False).head(12)
+        rows = [[e(short(k.title(), 30)), n0(x.n), n0(x.same), rs(x.imp), e(short(x.stores, 26))] for k, x in sup.iterrows()]
+        right = T.table(["Supplier (most paid more)", "Increases", "Same PTR", "Paid more", "Stores"], rows, [30, 8, 8, 10, 20],
+                        right=(1, 2, 3), width=W * 0.46)
+        story += [T.side(left, right, 0.53), P("Points to act on", H2)] + T.bullets([
+            f"<b>Same PTR, higher rate:</b> {(up.kind == 'Rate up, same PTR').sum()} increases came without a change in the company price "
+            f"({rs(up[up.kind == 'Rate up, same PTR'].impact.sum())}) – the supplier cut the discount; ask for the earlier rate.",
+            f"<b>Company price went up:</b> {(up.kind != 'Rate up, same PTR').sum()} increases follow a higher PTR ({rs(up[up.kind != 'Rate up, same PTR'].impact.sum())}).",
+            f"<b>Check:</b> {len(chk)} changes of more than 40% are usually a wrong entry or a different pack size – listed in the Excel.",
+        ], BODY)
+        story.append(PageBreak())
+        top_ = up.head(43)
+        if len(top_):
+            story += [P(f"Largest rate increases (top {len(top_)}, all changes in the Excel)", H3), Spacer(1, 2 * mm)]
+            rows = [[str(i + 1), x.st, e(short(x["name"], 34)), f"{x.mrp:,.2f}", e(short(x.sname.title(), 26)),
+                     f"{dt(x.prev_grndate)} · {x.prev_rate:,.2f}", f"{dt(x.grndate)} · {x.rate:,.2f}", f"{x.pct:+.1f}%", q(x.units),
+                     rs(x.impact), "same" if x.kind == "Rate up, same PTR" else f"{x.prev_ptr:,.2f} → {x.ptr:,.2f}" if pd.notna(x.ptr) and pd.notna(x.prev_ptr) else DASH]
+                    for i, (_, x) in enumerate(top_.iterrows())]
+            story += [T.table(["#", "Store", "Product", "MRP", "Supplier", "Previous bill · rate", "This bill · rate", "Change", "Packs",
+                               "Paid more", "PTR"], rows, [3, 5, 22, 6, 15, 11, 11, 6, 5, 7, 9], right=(3, 7, 8, 9), pad=1.6), PageBreak()]
+
     render = {"nil": _nil, "ageing": _ageing, "excess": _excess, "month": _month, "salesman": _salesman,
-              "suppliers": _suppliers, "rate": _rate, "margin": _margin, "lowmargin": _lowmargin, "rg": _rg}
+              "suppliers": _suppliers, "rate": _rate, "ratechange": _ratechange, "margin": _margin, "lowmargin": _lowmargin, "rg": _rg}
     for k in secs:
         render[k]()
 

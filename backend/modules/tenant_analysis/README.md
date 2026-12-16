@@ -10,6 +10,7 @@ one-off report scripts.
 | Nil stock | items that sell (3+ bills in 90 days, sold in the last 30) at zero stock, with the best source: move from a branch that has not sold it in 90 days, a group warehouse, a branch that still sells it, or a supplier; plus "stopped selling" (re-coded items) |
 | Dead & non-moving | stock by days since the last sale (31-90 / 91-180 / 180+ / no sale on record / received in 90 days, not sold), expiry, where the item still sells |
 | Rate difference | outside supplier bill lines above the lowest outside rate for the same item + MRP in the same month; warehouses compared with their own bills; own-warehouse and sister-store supply in its own column |
+| Rate change | same supplier (by name), same item + MRP, same store: net rate per pack changed between two bills; rate up with / without a PTR change, rate down, scheme (free goods) changes, 40%+ changes to check; impact = change x packs |
 | Margin | monthly sale value / cost of sales per store, items sold below cost, low-margin items |
 | Excess stock | stock above 30 days of need (largest of the 90-day average month, the last 30 days and the biggest single bill line), no-sale-in-90-days part, warehouses in their own table |
 | Month comparison | sales, margin % and purchases per store, last 6 months (current month to date), last full month vs the one before |

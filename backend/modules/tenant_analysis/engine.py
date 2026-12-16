@@ -470,6 +470,42 @@ def salesman(fr, asof, min_bills=10):
 
 
 # ---------------------------------------------------------------- 8. suppliers, all stores together
+def rate_change(ctx, days=90, lookback=180, min_pct=1.0, check_pct=40.0):
+    """Net rate per pack changed between two bills of the SAME supplier (by name) for the same item and MRP at one
+    store. Outside suppliers only, supplier invoices only. Each bill's rate is its value / (paid + free) units, so a
+    scheme change shows as a rate change and is labelled as one. impact = change x units on the later bill
+    (+ = paid more than at the previous rate)."""
+    pu, p, asof = ctx["pu"], ctx["p"], ctx["asof"]
+    r = pu[(pu.ser == "IV") & ~pu.own & ~pu.sister & (pu.qty > 0) & (pu.cost > 0) & (pu.mrp > 0)
+           & (pu.grndate > asof - pd.Timedelta(days=lookback))].copy()
+    r = r.merge(p[["st", "pc", "name", "key"]], on=["st", "pc"], how="left")
+    r = r[r.key.fillna("") != ""]
+    if r.empty:
+        return pd.DataFrame(columns=["st", "name", "sname", "kind", "impact", "chg", "pct"])
+    r["skey"] = r.sname.map(supplier_key)
+    r["mrpk"] = (r.mrp * 2).round() / 2
+    r["pp"] = pd.to_numeric(r["pp"], errors="coerce") if "pp" in r else np.nan
+    g = r.groupby(["st", "skey", "key", "mrpk", "grndate", "grn"], dropna=False).agg(
+        name=("name", "first"), sname=("sname", "first"), mrp=("mrp", "first"), qty=("qty", "sum"), free=("free", "sum"),
+        units=("units", "sum"), v=("v", "sum"), ptr=("pp", "max"), id=("id", "min")).reset_index()
+    g["rate"] = g.v / g.units
+    g = g.sort_values(["st", "skey", "key", "mrpk", "grndate", "id"])
+    k = g.groupby(["st", "skey", "key", "mrpk"])
+    for c in ("rate", "grndate", "free", "ptr", "grn"):
+        g["prev_" + c] = k[c].shift()
+    g = g[g.prev_rate.notna() & (g.grndate > asof - pd.Timedelta(days=days))].copy()
+    g["chg"] = g.rate - g.prev_rate
+    g["pct"] = g.chg / g.prev_rate * 100
+    g = g[(g.pct.abs() >= min_pct) & (g.chg.abs() >= 0.05)].copy()
+    ptr_moved = g.ptr.notna() & g.prev_ptr.notna() & ((g.ptr - g.prev_ptr).abs() > 0.01)
+    g["kind"] = np.select(
+        [g.pct.abs() > check_pct, (g.free > 0) | (g.prev_free > 0), ptr_moved & (g.chg > 0), g.chg > 0],
+        ["Check: entry or pack size", "Scheme (free goods) changed", "Rate up with the company price (PTR)", "Rate up, same PTR"],
+        "Rate down")
+    g["impact"] = g.chg * g.units
+    return g.sort_values("impact", ascending=False)
+
+
 def supplier_key(n):
     n = re.sub(r"\b(PVT|PRIVATE|LTD|LIMITED|THE|CO)\b", " ", str(n or "").upper())
     return re.sub(r"[^A-Z0-9]", "", n)
@@ -547,6 +583,7 @@ SECTIONS = [
     ("salesman", "Salesman bills & products"),
     ("suppliers", "Suppliers - all stores"),
     ("rate", "Rate difference"),
+    ("ratechange", "Rate change (same supplier)"),
     ("margin", "Margin"),
     ("lowmargin", "Low margin products"),
     ("rg", "RG Life Sciences sales"),
@@ -581,6 +618,9 @@ def run_all(frames, settings, asof, log=print, sections=None):
         res["month"] = month_compare(ctx, settings.get("month_count", 6))
     if "salesman" in sections:
         res["salesman"] = salesman(frames, asof, settings.get("salesman_min_bills", 10))
+    if "ratechange" in sections:
+        res["ratechange"] = rate_change(ctx, settings.get("rate_days", 90))
+        log(f"rate changes {len(res['ratechange'])}")
     if "suppliers" in sections:
         res["suppliers"] = suppliers(ctx, settings.get("supplier_days", 90), settings.get("supplier_top", 30),
                                      settings.get("high_discount_pattern", ""))
