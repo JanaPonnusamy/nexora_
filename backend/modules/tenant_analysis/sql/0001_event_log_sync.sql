@@ -46,5 +46,12 @@ IF EXISTS (SELECT 1 FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.us
            WHERE c.object_id = OBJECT_ID('sync.EventLog') AND c.name = 'Description' AND t.name = 'text')
     ALTER TABLE sync.EventLog ALTER COLUMN Description varchar(8000) NULL;
 
+/* Until the HO staging binds string columns at their real size, a chunk with a value over ~255 characters fails
+   (fast_executemany sizing on the #stage temp table). Type 101 is the only event type with long descriptions and
+   carries nothing the reports use. */
+UPDATE sync.sync_table_master
+SET custom_where = '[EventType] <> ''101'' AND ISNULL(DATALENGTH([Description]), 0) <= 500'
+WHERE LTRIM(RTRIM(table_name)) = 'EventLog' AND custom_where IS NULL;
+
 SELECT 'EventLog selected' AS what, COUNT(*) AS n FROM sync.sync_column_mapping WHERE table_name = 'EventLog' AND is_selected = 1
 UNION ALL SELECT 'EventTypeMaster selected', COUNT(*) FROM sync.sync_column_mapping WHERE table_name = 'EventTypeMaster' AND is_selected = 1;

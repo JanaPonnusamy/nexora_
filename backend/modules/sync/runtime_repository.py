@@ -188,6 +188,9 @@ def _get_table_keys(cursor, sync_table_name):
     return columns, pk
 
 
+_LONG_STRING = ("varchar", "nvarchar", "char", "nchar", "text", "ntext")
+
+
 def _diagnose_stage_failure(table_name, chunk_no, columns, staged,
                             column_meta, bulk_ex):
     """Locate the exact offending row/column on a fresh connection (the
@@ -526,11 +529,11 @@ def upload_chunk(execution_id, table_name, chunk_no, rows,
                 # Pin decimal precision/scale per column so fast_executemany
                 # binds the whole array against the true column definition.
                 sizes = []
-                has_decimal = False
+                pin_sizes = False
                 for c in stage_cols:
                     meta = column_meta.get(c) or {}
                     if meta.get("type") in ("decimal", "numeric"):
-                        has_decimal = True
+                        pin_sizes = True
                         sizes.append(
                             (
                                 pyodbc.SQL_DECIMAL,
@@ -538,12 +541,22 @@ def upload_chunk(execution_id, table_name, chunk_no, rows,
                                 meta.get("scale") or 0,
                             )
                         )
+                    elif meta.get("type") in _LONG_STRING and (
+                        meta.get("max_length") in (-1, 16) or (meta.get("max_length") or 0) > 510
+                    ):
+                        # Long strings: the describe on #stage can come back as 255
+                        # characters, so bind at the column's real size (0 = MAX).
+                        pin_sizes = True
+                        wide = meta["type"] in ("nvarchar", "nchar", "ntext")
+                        ml = meta.get("max_length") or 0
+                        size = 0 if ml in (-1, 16) else (ml // 2 if wide else ml)
+                        sizes.append((pyodbc.SQL_WVARCHAR if wide else pyodbc.SQL_VARCHAR, size, 0))
                     else:
                         sizes.append(None)
-                if has_decimal:
+                if pin_sizes:
                     cursor.setinputsizes(sizes)
                 cursor.executemany(insert_sql, staged)
-                if has_decimal:
+                if pin_sizes:
                     cursor.setinputsizes(None)
             except Exception as bulk_ex:
                 detail = _diagnose_stage_failure(
