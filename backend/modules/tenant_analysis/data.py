@@ -74,8 +74,9 @@ def load(cur, tenant_id, asof: dt.date, log=print, sections=()):
         COUNT(DISTINCT CASE WHEN d > DATEADD(day, -90, ?) THEN CONCAT(ser, '|', bn) END) b90,
         SUM(CASE WHEN d > DATEADD(day, -30, ?) THEN qty ELSE 0 END) q30,
         SUM(CASE WHEN d > DATEADD(day, -90, ?) THEN amt ELSE 0 END) amt90,
-        SUM(CASE WHEN d > DATEADD(day, -90, ?) THEN cost ELSE 0 END) cost90
-        FROM ({lines}) u GROUP BY st, pc""", a, a, a, a, a, tenant_id, a)
+        SUM(CASE WHEN d > DATEADD(day, -90, ?) THEN cost ELSE 0 END) cost90,
+        MAX(CASE WHEN d > DATEADD(day, -90, ?) THEN qty ELSE 0 END) mx90
+        FROM ({lines}) u GROUP BY st, pc""", a, a, a, a, a, a, tenant_id, a)
     q("dupes", f"""SELECT s.store_code st, COUNT(*) n FROM sync.ProductSaleInformation x {J}
         WHERE x.tenant_id = ? AND s.is_active = 1 AND x.TransactionValidity = 0 AND x.SeriesTransID = 1
           AND x.Quantity > 0 AND x.TransactionDate > DATEADD(day, -90, ?) AND x.TransactionDate <= ? GROUP BY s.store_code""",

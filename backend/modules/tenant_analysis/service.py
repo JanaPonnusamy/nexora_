@@ -43,8 +43,10 @@ README = [
                   "then a group warehouse, then a branch that still sells it, then a supplier."),
     ("Stopped selling", "3+ bills in 90 days, stock 0, no sale in the last 30 days - check for re-coded items."),
     ("Stock ageing", "Days since the last sale at the store. Value = stock / sale unit x cost per pack (the billing software's own value)."),
-    ("Rate lines", "Supplier bill lines of the period above the lowest outside rate for the same item and MRP; warehouses compared only "
-                   "with their own bills; own warehouses never counted."),
+    ("Rate lines", "Outside supplier bill lines of the period above the lowest outside rate for the same item and MRP in the same month; "
+                   "warehouses compared with their own bills; own-warehouse and sister-store supply has its own column."),
+    ("Purchase value", "Amount paid: net cost per received unit x (paid + free units)."),
+    ("Supplier discount", "Bill discount: PTR x paid units minus the amount paid. Disc % = discount / (PTR x paid units)."),
     ("Margin", "Monthly: sale value and cost of sales from monthly statistics. Items: sale amount net of discount and tax minus cost of sales, 90 days."),
     ("Matching", "Product codes differ between stores, so the same item elsewhere is matched by name."),
 ]

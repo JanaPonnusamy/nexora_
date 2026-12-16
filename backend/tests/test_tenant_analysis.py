@@ -106,10 +106,15 @@ def test_pick_sections_keeps_report_order_and_defaults():
 def test_extra_sections():
     fr = _frames()
     fr["purch"]["pp"] = 100.0
+    # sister-store transfer, and a free-goods bill: 6 paid + 3 free at net 20 per received unit = 180 paid, PTR 30 x 6 = 180 -> no discount
+    fr["purch"] = pd.concat([fr["purch"], pd.DataFrame([
+        ("A", 3, ASOF - pd.Timedelta(days=9), "IV", 4, "SIS", 5, 0, 50.0, 100.0, 4, 50.0),
+        ("A", 3, ASOF - pd.Timedelta(days=8), "IV", 5, "S3", 6, 3, 20.0, 40.0, 5, 30.0)], columns=list(fr["purch"].columns))], ignore_index=True)
+    fr["suppliers"] = pd.concat([fr["suppliers"], pd.DataFrame({"st": ["A", "A"], "sup": ["SIS", "S3"], "sname": ["GROUP STORE B", "GAMMA"]})], ignore_index=True)
     fr["salesman"] = pd.DataFrame([("A", "1", "2026-11", 30, 60, 20), ("A", "2", "2026-11", 5, 6, 4), ("A", "1", "2026-10", 20, 40, 15)],
                                   columns=["st", "rep", "m", "bills", "lines", "products"])
     fr["reps"] = pd.DataFrame({"st": ["A", "A"], "rep": ["1", "2"], "rname": ["RAVI", "KUMAR"]})
-    res = engine.run_all(fr, {"own_supplier_pattern": "OUR WAREHOUSE", "high_discount_pattern": "^BETA"}, ASOF,
+    res = engine.run_all(fr, {"own_supplier_pattern": "OUR WAREHOUSE", "high_discount_pattern": "^BETA", "sister_supplier_pattern": "^GROUP STORE"}, ASOF,
                          log=lambda m: None, sections=["excess", "salesman", "suppliers", "month"])
     ex = res["excess"].set_index(["st", "pc"])
     assert ex.loc[("A", 4), "status"].startswith("No sale")          # OLD STOCK: no sale in 90 days, all excess
@@ -120,5 +125,8 @@ def test_extra_sections():
     sp = res["suppliers"]["all"].set_index("supplier")
     assert sp.loc["ALPHA PHARMA", "discount"] == pytest.approx(200.0)  # base 100 x 10 - cost 80 x 10
     assert sp.loc["ALPHA PHARMA", "hd_value"] == pytest.approx(800.0)  # BETA (high discount) also supplies PAN 40
-    assert bool(sp.loc["OUR WAREHOUSE", "own"]) and sp.loc["OUR WAREHOUSE", "hd_value"] == 0
+    own = res["suppliers"]["own_label"]
+    assert bool(sp.loc[own, "own"]) and sp.loc[own, "hd_value"] == 0
+    assert bool(sp.loc["Sister stores", "own"]) and sp.loc["Sister stores", "purchase"] == pytest.approx(250.0)
+    assert sp.loc["GAMMA", "purchase"] == pytest.approx(180.0) and sp.loc["GAMMA", "discount"] == pytest.approx(0.0)
     assert set(res["month"].st) >= {"A"}

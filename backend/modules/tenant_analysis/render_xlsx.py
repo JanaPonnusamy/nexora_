@@ -78,7 +78,9 @@ def build(res, meta, path):
     sh.insert_rows(1, 2)
     sh["A1"] = f"{meta.get('tenant_name')} - Tenant Analysis {pd.Timestamp(meta['asof']):%d-%m-%Y}"
     sh["A1"].font = Font(bold=True, size=14, color="1E5B45")
-    sh["A2"] = "Nexora engine, head-office copy of each store's billing data (read only). " + " ".join(meta.get("notes") or [])
+    a_ = pd.Timestamp(meta["asof"])
+    sh["A2"] = (f"Stock as on {a_:%d-%m-%Y}; sales, purchases and rates {a_ - pd.Timedelta(days=89):%d-%m-%Y} to {a_:%d-%m-%Y}. "
+                "Nexora engine, head-office copy of each store's billing data (read only). " + " ".join(meta.get("notes") or []))
     sh["A2"].font = Font(size=9, color="5E6B63")
     sh.freeze_panes = "B4"
     sh.auto_filter.ref = None
@@ -158,11 +160,16 @@ def build(res, meta, path):
         sheet(wb, "Salesman", recs, {"Salesman (code)": 30})
     if "suppliers" in secs and res.get("suppliers"):
         sp = res["suppliers"]
-        recs = [{"#": i + 1, "Supplier": r.supplier, "Own": "Yes" if r.own else "", "High-discount supplier": "Yes" if r.is_hd else "", "Stores": r.stores,
-                 "Lines": r.lines, "Purchase": round(r.purchase), "Base value": round(r.base), "Discount": round(r.discount), "Discount %": round(r.disc_pct, 2),
+        recs = [{"#": i + 1, "Supplier": r.supplier, "Own group": "Yes" if r.own else "", "High-discount supplier": "Yes" if r.is_hd else "", "Stores": r.stores,
+                 "Lines": r.lines, "Purchase (paid)": round(r.purchase), "PTR value (paid qty)": round(r.base), "Discount": round(r.discount), "Discount %": round(r.disc_pct, 2),
                  "Share %": round(r.share_pct, 2), "Items also at high-discount suppliers": round(r.hd_value), "of purchase %": round(r.hd_pct, 1)}
                 for i, r in enumerate(sp["all"].itertuples())]
-        sheet(wb, "Suppliers", recs, {"Supplier": 40})
+        sh_ = sheet(wb, "Suppliers", recs, {"Supplier": 40})
+        sh_.insert_rows(1, 1)
+        sh_["A1"] = (f"Retail stores' purchases {pd.Timestamp(sp['start']):%d-%m-%Y} to {pd.Timestamp(sp['end']):%d-%m-%Y}. Purchase = amount paid; "
+                     "Discount = PTR x paid qty - amount paid; Discount % = Discount / PTR value.")
+        sh_.freeze_panes = "C3"
+        sh_.auto_filter.ref = None
         if len(sp["hd_items"]):
             recs = [{"Supplier": r.supplier, "Product": r.name, "Stores": r.stores, "Qty": r.qty, "Value": round(r.value, 2)} for r in sp["hd_items"].itertuples()]
             sheet(wb, "Items at high-discount supp", recs, {"Supplier": 36, "Product": 34})

@@ -43,11 +43,12 @@ DEFAULTS = {
                         "SUC": "SUCCESS HEALTHCARE warehouse"},
     },
     "SMS": {"own_supplier_pattern": r"WESTERN MEDICARE|SHARADHA HOSPITAL|SHARADA HOSPITAL"},
-    "NATHAN": {"own_supplier_pattern": r"^NATHAN MEDICALS C\b", "warehouses": ["NMW"], "high_discount_pattern": r"^KASI|^LIFE ?CARE"},
+    "NATHAN": {"own_supplier_pattern": r"^NATHAN MEDICALS C\b", "warehouses": ["NMW"], "high_discount_pattern": r"^KASI|^LIFE ?CARE",
+               "sister_supplier_pattern": r"^NATHAN MEDICALS?\b(?!\s*AGENC)", "store_names": {"NMW": "NMW warehouse (C[B])"}},
 }
 BASE = {"own_supplier_pattern": "", "store_names": {}, "warehouses": [], "nil_min_bills": 3, "nil_recent_days": 30,
         "rate_days": 90, "auto_daily_time": "", "wait_timeout_minutes": 180,
-        "sections": [], "high_discount_pattern": "", "excess_keep_days": 30, "month_count": 6, "salesman_min_bills": 10,
+        "sections": [], "high_discount_pattern": "", "sister_supplier_pattern": "", "excess_keep_days": 30, "month_count": 6, "salesman_min_bills": 10,
         "supplier_days": 90, "supplier_top": 30}
 
 

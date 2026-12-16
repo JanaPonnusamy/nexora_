@@ -9,12 +9,12 @@ one-off report scripts.
 | Store summary | stock at cost, non-moving, dead, expired, nil items, outside purchases, amount above the best rate, sales and margin per store / warehouse |
 | Nil stock | items that sell (3+ bills in 90 days, sold in the last 30) at zero stock, with the best source: move from a branch that has not sold it in 90 days, a group warehouse, a branch that still sells it, or a supplier; plus "stopped selling" (re-coded items) |
 | Dead & non-moving | stock by days since the last sale (31-90 / 91-180 / 180+ / no sale on record / received in 90 days, not sold), expiry, where the item still sells |
-| Rate difference | supplier bill lines above the lowest outside rate for the same item + MRP; warehouses compared only with their own bills; own warehouses never counted |
+| Rate difference | outside supplier bill lines above the lowest outside rate for the same item + MRP in the same month; warehouses compared with their own bills; own-warehouse and sister-store supply in its own column |
 | Margin | monthly sale value / cost of sales per store, items sold below cost, low-margin items |
-| Excess stock | stock above 30 days of need (larger of the 90-day average month and the last 30 days), no-sale-in-90-days part, warehouses apart |
+| Excess stock | stock above 30 days of need (largest of the 90-day average month, the last 30 days and the biggest single bill line), no-sale-in-90-days part, warehouses in their own table |
 | Month comparison | sales, margin % and purchases per store, last 6 months (current month to date), last full month vs the one before |
-| Salesman | bills / lines / products per salesman picked on the bill, last full month vs the one before; under 10 bills in both months not listed |
-| Suppliers | retail stores' purchases by supplier (merged across stores by name): discount vs base price incl. free goods, share, value of items the high-discount suppliers (setting) also supply |
+| Salesman | bills / lines / products per salesman picked on the bill, last full month vs the one before; tables list salesmen with 10+ bills in either month, store totals cover every bill |
+| Suppliers | retail stores' purchases by supplier (merged across stores by name; own warehouse incl. transfers in and sister stores one row each): amount paid, PTR value of the paid qty, bill discount and %, share, value of items the high-discount suppliers (setting) also supply; every report title carries its date or period |
 | RG Life Sciences | last full month, store summary + products, from the Reports module (tenants with a warehouse and RG products) |
 
 Each run picks its reports (MediQ checkboxes / API `sections` / CLI `--sections`); the PDF and Excel hold only those, plus the

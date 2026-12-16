@@ -41,6 +41,7 @@ class SettingsRequest(BaseModel):
     wait_timeout_minutes: Optional[int] = None
     sections: Optional[list] = None
     high_discount_pattern: Optional[str] = None
+    sister_supplier_pattern: Optional[str] = None
     excess_keep_days: Optional[int] = None
     month_count: Optional[int] = None
     salesman_min_bills: Optional[int] = None

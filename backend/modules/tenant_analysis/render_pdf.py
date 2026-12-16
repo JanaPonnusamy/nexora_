@@ -204,12 +204,16 @@ def build(res, meta, path, top_n=25):
     nil, ageing, rate, mg, summ = res["nil"], res["ageing"], res["rate"], res["margin"], res["summary"]
     secs = res.get("sections") or list(DEFAULT_SECTIONS)
     labels = dict(SECTIONS)
+    p90 = f"{(asof - pd.Timedelta(days=89)):%d-%m-%Y} to {date}"
+    rdays = meta.get("rate_days", 90)
+    prate = f"{(asof - pd.Timedelta(days=rdays - 1)):%d-%m-%Y} to {date}"
     story = []
 
     # -------- 1. overview
     story += T.title(f"{e(tenant)} \u2013 Tenant Analysis {date}",
                      "In this report: store summary, " + e(", ".join(labels[k] for k in secs)).replace("&amp;", "&amp;") +
-                     ". Built by the Nexora engine from the head office's copy of each store's billing data (read only).")
+                     ". Built by the Nexora engine from the head office's copy of each store's billing data (read only). "
+                     f"Stock as on {date}; sales, purchases and rates {p90}.")
     tot = summ.sum(numeric_only=True)
     story.append(T.kpis([(lakh(tot.stock_value), "stock at cost, all stores and warehouses", "g"),
                          (n0(len(nil)), f"selling items at zero stock ({(nil.source == MOVE).sum()} can be moved from a branch)", "r"),
@@ -237,7 +241,7 @@ def build(res, meta, path, top_n=25):
     # -------- report sections (only the ones picked for this run)
     def _nil():
         nonlocal story
-        story += T.title(f"Nil stock \u2013 {date}", "Items that sell (3+ bills in 90 days, sold in the last 30 days) and are at zero stock now, "
+        story += T.title(f"Nil stock \u2013 as on {date}", f"Items that sell (3+ bills in 90 days, sold in the last 30 days; sales {p90}) and are at zero stock now, "
                          "with where the group already holds the item. Each item is counted once, under its best source.")
         cnt = nil.source.value_counts()
         story.append(T.kpis([(n0(len(nil)), "selling items at zero stock", "r"), (n0(cnt.get(MOVE, 0)), "move from a branch with no sale in 90 days", "g"),
@@ -282,7 +286,7 @@ def build(res, meta, path, top_n=25):
 
     def _ageing():
         nonlocal story
-        story += T.title(f"Dead &amp; non-moving stock \u2013 {date}", "Stock on hand grouped by days since the last sale at that store. "
+        story += T.title(f"Dead &amp; non-moving stock \u2013 as on {date}", "Stock on hand grouped by days since the last sale at that store. "
                          "Value at the store's own cost (stock \u00f7 sale unit \u00d7 cost), as the billing software values it.")
         core = ageing[ageing.band.isin(CORE)]
         tr = core[core.sell_q30 > 0]
@@ -329,12 +333,13 @@ def build(res, meta, path, top_n=25):
         out_ = rate[~rate.own]
         dear = rate[rate.extra > 0]
         whc = rate[rate.wh_cheaper]
-        story += T.title(f"Rate difference \u2013 supplier bills, last {meta.get('rate_days', 90)} days",
-                         "Each bill line compared with the lowest net rate any group store paid an outside supplier for the same item at the same MRP. "
-                         "Warehouses buy on wholesale terms, so they are compared only with their own bills. Own warehouses are never counted.")
+        story += T.title(f"Rate difference \u2013 supplier bills {prate}",
+                         "Each outside bill line compared with the lowest net rate (after discount and free goods) any group store paid an outside supplier "
+                         "for the same item at the same MRP in the same month. Warehouses buy on wholesale terms and are compared with their own bills. "
+                         "Supply from the own warehouse and sister stores has its own column.")
         story.append(T.kpis([(lakh(out_.v.sum()), f"bought from outside suppliers ({n0(len(out_))} lines)", "g"),
                              (rs(dear.extra.sum()), f"paid above the best rate ({dear.extra.sum() / max(1, out_.v.sum()):.2%})", "r"),
-                             (n0(len(dear)), "bill lines above the best rate", "c"), (lakh(rate[rate.own].v.sum()), "bought from own warehouses", "g"),
+                             (n0(len(dear)), "bill lines above the best rate", "c"), (lakh(rate[rate.own].v.sum()), "bought from own warehouse / sister stores", "g"),
                              (rs(((whc.cost - whc.w_cost) * whc.qty).sum()), f"paid outside above our own warehouse's rate ({len(whc)} lines)", "c")]))
         story.append(Spacer(1, 3 * mm))
         rows = []
@@ -343,7 +348,7 @@ def build(res, meta, path, top_n=25):
             xo = x[~x.own]
             rows.append([e(nm(s)) if s != "All" else "All", lakh(xo.v.sum()), rs(x.extra.sum()), f"{x.extra.sum() / max(1, xo.v.sum()):.2%}",
                          n0((x.extra > 0).sum()), lakh(x[x.own].v.sum())])
-        left = T.table(["Store", "Outside purchases", "Above best", "%", "Lines", "Own warehouses"], rows, [26, 13, 13, 8, 8, 13],
+        left = T.table(["Store", "Outside purchases", "Above best", "%", "Lines", "Own warehouse / sister"], rows, [26, 13, 13, 8, 8, 13],
                        right=(1, 2, 3, 4, 5), total=True, width=W * 0.49)
         sup = dear.groupby("sname").agg(extra=("extra", "sum"), lines=("extra", "size"), stores=("st", lambda x: ", ".join(sorted(set(x)))))
         sup = sup.join(out_.groupby("sname").v.sum().rename("v")).sort_values("extra", ascending=False).head(14)
@@ -368,7 +373,8 @@ def build(res, meta, path, top_n=25):
     def _margin():
         nonlocal story
         m = mg["months"]
-        story += T.title("Margin", "Monthly sales and gross margin per store from the billing software's monthly statistics, and item margin on "
+        ms_ = [pd.Timestamp(v) for v in sorted(m.m.dropna().unique())[-6:]] if len(m) else []
+        story += T.title(f"Margin \u2013 {ms_[0]:%b %Y} to {ms_[-1]:%b %Y} by month; items {p90}" if ms_ else f"Margin \u2013 items {p90}", "Monthly sales and gross margin per store from the billing software's monthly statistics, and item margin on "
                          "sales of the last 90 days (sale amount net of discount and tax, against cost of sales).")
         if len(m):
             months = [pd.Timestamp(v) for v in sorted(m.m.dropna().unique())[-6:]]
@@ -403,12 +409,13 @@ def build(res, meta, path, top_n=25):
         if ex is None:
             return
         st_ = ex[~ex.warehouse]
-        story += T.title(f"Excess stock \u2013 {date}", "Stock above 30 days of need. Need = the larger of the 90-day average month and the last 30 days' sale. "
-                         "Items with no sale in 90 days are all excess. Value at the store's cost. Warehouses are shown in their own table.")
+        story += T.title(f"Excess stock \u2013 as on {date}", f"Stock above 30 days of need. Keep = the largest of the average month, the last 30 days' sale "
+                         f"and the biggest single bill line (sales {p90}). Example: monthly sale 200, biggest bill 30, stock 350 \u2192 keep 200, excess 150. "
+                         "Items with no sale in 90 days are all excess. Value at the store's cost. Warehouses have their own table.")
         story.append(T.kpis([(lakh(st_.excess_value.sum()), "store stock above 30 days of need", "r"),
                              (lakh(st_[st_.q90 <= 0].excess_value.sum()), "of it with no sale in 90 days", "r"),
                              (lakh(ageing[~ageing.st.isin(ctx["wh"])].value.sum()), "store stock at cost", "g"),
-                             (lakh(ex[ex.warehouse].excess_value.sum()), "warehouse stock above 30 days (apart)", "c")]))
+                             (lakh(ex[ex.warehouse].excess_value.sum()), "warehouse stock above 30 days of its despatch", "c")]))
         story.append(Spacer(1, 3 * mm))
         rows = []
         for s_ in ctx["retail"] + ["All"]:
@@ -423,7 +430,7 @@ def build(res, meta, path, top_n=25):
         if len(w):
             rows = [[e(nm(s_)), lakh(ageing[ageing.st == s_].value.sum()), lakh(w[w.st == s_].excess_value.sum()), lakh(w[(w.st == s_) & (w.q90 <= 0)].excess_value.sum()),
                      n0((w.st == s_).sum())] for s_ in ctx["wh"]]
-            story += [P("Warehouses (not in the store total)", H2),
+            story += [P("Warehouses \u2013 own table", H2),
                       T.table(["Warehouse", "Stock at cost", "Excess over 30 days", "No sale / despatch in 90 days", "Items"], rows, [24, 12, 12, 14, 8], right=(1, 2, 3, 4))]
         top = st_.head(30)
         rows = [[str(i + 1), r.st, e(short(r["name"], 40)), q(r.monthly_avg), q(r.keep), q(r.stock), q(r.excess_units), rs(r.excess_value), r.status]
@@ -438,8 +445,9 @@ def build(res, meta, path, top_n=25):
         if mc is None or mc.empty:
             return
         months = sorted(mc.m.unique())
-        story += T.title("Month comparison", "Sales and margin from the billing software's monthly statistics; purchases from the bill lines "
-                         "(own warehouses and transfers included, shown apart in the Excel). The current month is to date.")
+        story += T.title(f"Month comparison \u2013 {pd.Period(months[0]).strftime('%b %Y')} to {pd.Period(months[-1]).strftime('%b %Y')} (to {date})",
+                         "Sales and margin from the billing software's monthly statistics; purchases = amount paid on the bill lines, "
+                         "supply from the own warehouse and transfers included (the Excel gives that part in its own column).")
         for label, col in (("Sales", "sale"), ("Purchases", "purchase")):
             rows = []
             for s_ in stores + ["All"]:
@@ -474,8 +482,8 @@ def build(res, meta, path, top_n=25):
         t, cur, prev, mb = sm["table"], sm["cur"], sm["prev"], sm["min_bills"]
         cl, pl = cur.strftime("%b %Y"), prev.strftime("%b %Y")
         story += T.title(f"Salesman bills &amp; products \u2013 {pl} vs {cl}",
-                         f"Counted in bills and products, not value. Salesman = the salesman picked on the bill. Salesmen with fewer than {mb} bills in both months "
-                         "are not listed (the store total includes them).")
+                         f"Counted in bills and products, not value. Salesman = the salesman picked on the bill. The tables list salesmen with {mb}+ bills in either month; "
+                         "the store total covers every bill.")
         sp = sm.get("store_products")
         rows = []
         for s_ in stores:
@@ -504,7 +512,7 @@ def build(res, meta, path, top_n=25):
                                                  f"Products {pl}", f"Products {cl}", f"Share {cl}"], rows, [26, 8, 8, 7, 6, 8, 8, 8, 8, 7],
                                                 right=tuple(range(1, 10)), total=True, pad=1.6)]
             if len(small):
-                story.append(P("Not listed (under %d bills in both months): " % mb + e(", ".join(f"{a} {int(b)}/{int(c)}" for a, b, c in
+                story.append(P("Under %d bills in both months (in the total): " % mb + e(", ".join(f"{a} {int(b)}/{int(c)}" for a, b, c in
                                                                                               zip(small.salesman, small.bills_prev, small.bills_now))), SMALL))
         story.append(PageBreak())
 
@@ -515,25 +523,43 @@ def build(res, meta, path, top_n=25):
             return
         g, top_n_, tot_ = sp["all"], sp["top"], sp["total"]
         hd = bool(sp["high_pattern"])
-        story += T.title(f"Suppliers \u2013 all stores together, last {sp['days']} days",
-                         "All purchases of the retail stores by supplier (own warehouse shown as a supplier), largest first; the smaller suppliers are added together. Discount = base price of the "
-                         "goods received (paid + free) minus the cost paid." + (" The last column is the value of this supplier's items that the high-discount "
-                                                                                "suppliers also supply to the group." if hd else ""))
+        hd_short = " / ".join(dict.fromkeys(n.split()[0] for n in sp.get("hd_names") or [])) or "high-discount suppliers"
+        span = f"{pd.Timestamp(sp['start']):%d-%m-%Y} to {pd.Timestamp(sp['end']):%d-%m-%Y}"
+        story += T.title(f"Suppliers \u2013 all stores together, {span}",
+                         f"Purchases of the {len(ctx['retail'])} retail stores ({e(', '.join(ctx['retail']))}) supplier-wise, largest first; the smaller suppliers are "
+                         f"added together in 'Other suppliers'. Supply from {e(sp.get('own_label', 'the own warehouse'))} (incl. transfers in) and from the sister stores is one row each. "
+                         "<b>Purchase</b> = amount paid. <b>PTR value</b> = PTR \u00d7 billed (paid) quantity. <b>Discount</b> = PTR value \u2212 amount paid, the bill discount; "
+                         "<b>Disc %</b> = discount \u00f7 PTR value. <b>Share</b> = the supplier's part of all store purchases." +
+                         (f" The last column is the value of this supplier's items that {e(hd_short)} (the high-discount suppliers) also supply to our stores." if hd else ""))
         top_, rest = g.head(top_n_), g.iloc[top_n_:]
         rows = []
         for i, r in enumerate(top_.itertuples()):
             hdv = DASH if (r.own or r.is_hd) else (f"{lakh(r.hd_value)} ({r.hd_pct:.0f}%)" if r.hd_value > 0 else "")
-            rows.append([str(i + 1), e(short(r.supplier, 46)) + (" <font color='#5E6B63'>(own)</font>" if r.own else ""), str(int(r.stores)), lakh(r.purchase),
+            rows.append([str(i + 1), e(short(r.supplier, 46)), str(int(r.stores)), lakh(r.purchase), lakh(r.base),
                          lakh(r.discount), f"{r.disc_pct:.1f}%", f"{r.share_pct:.1f}%"] + ([hdv] if hd else []))
+
         def agg_row(label, d):
             base = d.base.sum()
-            return [label[0], label[1], "", lakh(d.purchase.sum()), lakh(d.discount.sum()), f"{d.discount.sum() / base * 100:.1f}%" if base else DASH,
+            return [label[0], label[1], "", lakh(d.purchase.sum()), lakh(base), lakh(d.discount.sum()), f"{d.discount.sum() / base * 100:.1f}%" if base else DASH,
                     f"{d.purchase.sum() / tot_ * 100:.1f}%" if tot_ else DASH] + ([f"{lakh(d.hd_value.sum())} ({d.hd_value.sum() / d.purchase.sum() * 100:.0f}%)" if d.purchase.sum() else DASH] if hd else [])
         if len(rest):
             rows.append(agg_row(("", f"Other suppliers ({len(rest)})"), rest))
         rows.append(agg_row(("", "Total"), g))
-        story.append(T.table(["#", "Supplier", "Stores", "Purchase", "Discount", "Disc %", "Share"] + (["Also at high-discount suppliers"] if hd else []),
-                             rows, [3, 40, 6, 11, 10, 7, 7] + ([16] if hd else []), right=tuple(range(2, 8 if hd else 7)), total=True, pad=1.4))
+        story.append(T.table(["#", "Supplier", "Stores", "Purchase (paid)", "PTR value", "Discount", "Disc %", "Share"] + ([f"Also at {e(hd_short)}"] if hd else []),
+                             rows, [3, 36, 5, 10, 10, 9, 6, 6] + ([15] if hd else []), right=tuple(range(2, 9 if hd else 8)), total=True, pad=1.4))
+        out_ = g[~g.own]
+        pts = []
+        if g.base.sum():
+            pts.append(f"<b>Overall:</b> {g.discount.sum() / g.base.sum() * 100:.1f}% bill discount on {lakh(g.purchase.sum())} paid; "
+                       f"outside suppliers {out_.discount.sum() / out_.base.sum() * 100:.1f}%" + "".join(
+                           f", {e(r.supplier)} {r.disc_pct:.1f}%" for r in g[g.supplier == sp.get("own_label")].itertuples()) + "." if out_.base.sum() else "")
+        if hd and len(g[g.is_hd]):
+            pts.append(f"<b>{e(hd_short)}:</b> " + ", ".join(f"{e(short(r.supplier, 44))} {r.disc_pct:.1f}% on {lakh(r.purchase)}" for r in g[g.is_hd].itertuples()) + ".")
+            big = out_[~out_.is_hd & (out_.purchase >= 100000) & (out_.hd_value > 0)].sort_values("hd_pct", ascending=False).head(6)
+            pts.append(f"<b>Could move to {e(hd_short)}:</b> {lakh(out_.hd_value.sum())} of other suppliers' purchases are items they also supply"
+                       + (": " + ", ".join(f"{e(short(r.supplier, 44))} {r.hd_pct:.0f}%" for r in big.itertuples()) if len(big) else "") + ".")
+        if pts:
+            story += [P("Points to act on", H2)] + T.bullets([x for x in pts if x], BODY)
         story.append(PageBreak())
 
     def _rg():
@@ -564,7 +590,8 @@ def build(res, meta, path, top_n=25):
             if r.get("summary"):
                 rows.append([cell(r["summary"].get(c["key"]), c) for c in cols])
             meta_ = r.get("meta", {})
-            story += T.title(f"RG Life Sciences \u2013 {title_}, {meta_.get('from')} to {meta_.get('to')}",
+            fd = lambda v: pd.Timestamp(v).strftime("%d-%m-%Y") if v else ""
+            story += T.title(f"RG Life Sciences \u2013 {title_}, {fd(meta_.get('from'))} to {fd(meta_.get('to'))}",
                              "All retail stores, the warehouse's RG product list matched to each store's own codes." +
                              (f" First 40 of {len(r['rows'])} products shown, all in the Excel." if key == "products" and len(r["rows"]) > 40 else ""))
             right = tuple(i for i, c in enumerate(cols) if c.get("align", "right") == "right")
@@ -580,10 +607,14 @@ def build(res, meta, path, top_n=25):
     defs = [["Nil item", "Stock 0 or below; 3+ bills in 90 days; sold at least once in the last 30 days. Stock under another code in the same store counts."],
             ["Move from branch", "Another branch holds the item and has not sold it in 90 days \u2013 the only case where stock is moved."],
             ["Stock bands", "Days since the last sale at that store: slow 31\u201390, non-moving 91\u2013180, dead over 180, no sale on record. "
-                            "Items received in the last 90 days are shown apart as 'received, not sold'."],
+                            "Items received in the last 90 days have their own band, 'received, not sold'."],
             ["Best rate", "Lowest net rate (cost per pack after discount and free goods) paid to an outside supplier for the same item at the same MRP "
-                          "(within 0.50) in the period. Rates under 60% / over 160% of the usual rate are treated as entry errors."],
-            ["Own warehouses", "Suppliers matching the tenant's own-supplier setting. Shown, never counted as a loss."],
+                          "(within 0.50) in the same month. Rates under 60% / over 160% of the usual rate are treated as entry errors."],
+            ["Own warehouse / sister stores", "Supply from the tenant's own warehouse (incl. transfers in) and from the other group stores. "
+                                              "Shown in its own rows and columns; rates are compared among outside suppliers."],
+            ["Purchase value", "Amount paid = net cost per received unit \u00d7 (paid + free units)."],
+            ["Supplier discount", "PTR \u00d7 billed (paid) quantity minus the amount paid. Disc % = discount \u00f7 PTR value."],
+            ["Excess", "Stock above 30 days of need; keep = largest of the average month, the last 30 days and the biggest single bill line."],
             ["Margin", "Store months: sale value and cost of sales from monthly statistics. Items: sale amount (net of discount and tax) minus cost of sales, last 90 days."],
             ["Matching", "Product codes differ between stores, so the same item elsewhere is matched by name."]]
     story += [P("How to read this report", H2), T.table(["Term", "Meaning"], [[a, b] for a, b in defs], [16, 84])]

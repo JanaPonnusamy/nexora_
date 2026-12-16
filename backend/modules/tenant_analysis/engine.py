@@ -3,8 +3,11 @@
 Rules (owner-agreed on the SMS / SUCCESS reports, Dec 2026):
 - Product codes differ between stores, so the same item elsewhere is matched by
   name (spaces, pack size like 10'S, TAB/CAP words ignored).
-- Own warehouses (settings.own_supplier_pattern) are shown but never counted as
-  a loss or a supplier failure; warehouses are compared only with their own bills.
+- Supply from the own warehouse (settings.own_supplier_pattern, plus TI transfers in) and
+  from sister stores (settings.sister_supplier_pattern) is shown in its own rows; rate
+  comparisons use outside suppliers only; warehouses are compared with their own bills.
+- Purchase value = amount paid = net cost per received unit x (paid + free units).
+  Supplier discount = PTR x paid units - amount paid (bill discount; free goods are their own benefit).
 - Stock is moved from a branch only when that branch has not sold it in 90 days.
 - A store's head-office copy can hold a stale duplicate of another store
   (seen: SMA held SMAG's 900000+ codes). Such code blocks are detected and dropped.
@@ -96,6 +99,7 @@ def prepare(fr, settings, asof):
     wh = warehouses(fr["series"], settings)
     retail = [s for s in sorted(fr["stores"].st) if s not in wh]
     own = re.compile(settings.get("own_supplier_pattern") or r"(?!x)x", re.I)
+    sister = re.compile(settings.get("sister_supplier_pattern") or r"(?!x)x", re.I)
 
     sp = fr["suppliers"].drop_duplicates(["st", "sup"])
     sn = sp.set_index(["st", "sup"]).sname.astype(str).str.strip().str.lstrip("~").str.strip()
@@ -104,6 +108,13 @@ def prepare(fr, settings, asof):
     pu["sname"] = [sn.get((a, b), "") or f"Supplier {b}" for a, b in zip(pu.st, pu.sup)]
     pu.loc[pu.ser == "TI", "sname"] = "Transfer in (own warehouse)"
     pu["own"] = pu.sname.str.contains(own) | (pu.ser == "TI")
+    pu["sister"] = pu.sname.str.contains(sister) & ~pu.own
+    for c in ("qty", "free", "cost"):
+        pu[c] = pd.to_numeric(pu[c], errors="coerce").fillna(0)
+    # itemcost is the net cost per received unit (discount and free goods spread over paid + free),
+    # so the amount paid for a line is cost x (paid + free units).
+    pu["units"] = pu.qty + pu.free.clip(lower=0)
+    pu["v"] = pu.units * pu.cost
 
     pr = fr["products"].copy()
     pr["name"] = pr.name.fillna("").str.strip().str.lstrip("*~").str.strip()
@@ -114,7 +125,9 @@ def prepare(fr, settings, asof):
     lastany = pu[pu.qty > 0].groupby(["st", "pc"]).grndate.max().rename("l_any")
     p = pr.merge(fr["sales"], on=["st", "pc"], how="left").merge(fr["pt_last"], on=["st", "pc"], how="left")
     p = p.join(last, on=["st", "pc"]).join(lastany, on=["st", "pc"])
-    for c in ("q90", "b90", "q30", "amt90", "cost90"):
+    if "mx90" not in p:
+        p["mx90"] = 0
+    for c in ("q90", "b90", "q30", "amt90", "cost90", "mx90"):
         p[c] = pd.to_numeric(p[c], errors="coerce").fillna(0)
     for c in ("last_sale", "last_bill", "last_grn", "l_grndate", "l_any"):
         p[c] = pd.to_datetime(p[c], errors="coerce")
@@ -196,19 +209,21 @@ def rate_difference(ctx, days=90, low=0.6, high=1.6):
     r = pu[(pu.ser == "IV") & (pu.grndate > asof - pd.Timedelta(days=days)) & (pu.qty > 0) & (pu.cost > 0) & (pu.mrp > 0)].copy()
     r = r.merge(p[["st", "pc", "name", "key"]], on=["st", "pc"], how="left")
     r = r[r.key.fillna("") != ""]
+    r["wh_own"] = r.own
+    r["own"] = r.own | r.sister
+    r["mon"] = pd.to_datetime(r.grndate).dt.to_period("M")
     r["mrpk"] = (r.mrp * 2).round() / 2
     r["tier"] = np.where(r.st.isin(wh), "WH", "RT")
     r["med"] = r.groupby(["tier", "key", "mrpk"]).cost.transform("median")
     r["entry_err"] = (r.cost < low * r.med) | (r.cost > high * r.med)
     ok = r[~r.entry_err & ~r.own]
-    best = ok.sort_values("cost").groupby(["tier", "key", "mrpk"]).first()[["cost", "st", "sname", "grndate"]].rename(columns=lambda c: "b_" + c)
-    r = r.join(best, on=["tier", "key", "mrpk"])
-    w = r[r.own & ~r.entry_err].sort_values("cost").groupby(["key", "mrpk"]).first()[["cost", "sname"]].rename(columns=lambda c: "w_" + c)
+    best = ok.sort_values("cost").groupby(["tier", "key", "mrpk", "mon"]).first()[["cost", "st", "sname", "grndate"]].rename(columns=lambda c: "b_" + c)
+    r = r.join(best, on=["tier", "key", "mrpk", "mon"])
+    w = r[r.wh_own & ~r.entry_err].sort_values("cost").groupby(["key", "mrpk"]).first()[["cost", "sname"]].rename(columns=lambda c: "w_" + c)
     r = r.join(w, on=["key", "mrpk"])
     r["extra_u"] = (r.cost - r.b_cost).clip(lower=0).where(~r.entry_err & ~r.own, 0).fillna(0)
     r.loc[r.extra_u < 0.01, "extra_u"] = 0
-    r["extra"] = r.extra_u * r.qty
-    r["v"] = r.qty * r.cost
+    r["extra"] = r.extra_u * r.units
     r["kind"] = np.select([r.extra == 0, r.b_sname == r.sname, r.b_st == r.st],
                           ["", "Same supplier, lower rate on another bill", "Same store, cheaper elsewhere"], "Another store bought cheaper")
     r["wh_cheaper"] = ~r.own & r.w_cost.notna() & (r.w_cost < r.cost - 0.01)
@@ -234,12 +249,13 @@ def margin(ctx, low_pct=5.0):
 
 # ---------------------------------------------------------------- 5. excess stock (30-day rule)
 def excess_stock(ctx, keep_days=30):
-    """Stock above keep_days of need. Need = the larger of the 90-day average month and the last 30 days' sale,
-    scaled to keep_days. No sale in 90 days = all of it is excess. Warehouses are reported apart by the renderers."""
+    """Stock above keep_days of need. Need = the largest of the 90-day average month, the last 30 days' sale and the
+    biggest single bill line of the 90 days, scaled to keep_days (the bill line is not scaled). No sale in 90 days = all
+    of it is excess. Warehouses get their own table in the renderers."""
     p = ctx["p"]
     d = p[(p.stock > 0) & (p.value > 0)].copy()
     d["monthly_avg"] = d.q90 / 3
-    d["keep"] = (np.maximum(d.monthly_avg, d.q30) * keep_days / 30).round(0)
+    d["keep"] = np.maximum(np.maximum(d.monthly_avg, d.q30) * keep_days / 30, d.mx90).round(0)
     d["excess_units"] = (d.stock - d.keep).clip(lower=0)
     d = d[d.excess_units > 0].copy()
     d["excess_value"] = d.excess_units / d.stock * d.value
@@ -251,14 +267,13 @@ def excess_stock(ctx, keep_days=30):
 
 # ---------------------------------------------------------------- 6. month comparison
 def month_compare(ctx, months=6):
-    """Sale value, gross margin (monthly statistics) and purchases (bill lines; own warehouses also apart) per store and month."""
+    """Sale value, gross margin (monthly statistics) and purchases (bill lines, amount paid; own-warehouse part in its own column) per store and month."""
     fr, pu, asof = ctx["fr"], ctx["pu"], ctx["asof"]
     m = fr["months"].copy()
     m["m"] = pd.to_datetime(m.m).dt.to_period("M")
     m = m.groupby(["st", "m"])[["sale", "cost"]].sum()
     b = pu[(pu.ser != "PR") & (pu.qty > 0)].copy()
     b["m"] = pd.to_datetime(b.grndate).dt.to_period("M")
-    b["v"] = b.qty * b.cost
     pur = b.groupby(["st", "m"]).v.sum().rename("purchase")
     own = b[b.own].groupby(["st", "m"]).v.sum().rename("own_purchase")
     t = m.join(pur, how="outer").join(own, how="left").fillna(0).reset_index()
@@ -306,24 +321,33 @@ def supplier_key(n):
 
 
 def suppliers(ctx, days=90, top=30, high_pattern=""):
-    """Purchases of every retail store by supplier (the same supplier at different stores merged by name), discount
-    (base price of the paid + free goods minus the cost paid), share, and how much of each supplier's items the
-    high-discount suppliers (settings.high_discount_pattern) also supply to the group."""
+    """Purchases of the retail stores by supplier (the same supplier at different stores merged by name; the own
+    warehouse incl. transfers in and the sister stores as one row each). Purchase = amount paid. Discount = PTR value
+    of the paid units minus the amount paid (the bill discount). Last column: how much of each supplier's items the
+    high-discount suppliers (settings.high_discount_pattern) also supply to the stores. The warehouse's own buying is
+    the goods it later supplies to the stores, so only the stores' purchases are added up."""
     pu, p, asof = ctx["pu"], ctx["p"], ctx["asof"]
-    b = pu[(pu.ser != "PR") & (pu.qty > 0) & (pu.grndate > asof - pd.Timedelta(days=days)) & (pu.grndate <= asof)
-           & pu.st.isin(ctx["retail"])].copy()          # stores only: a warehouse's own buying would count the same goods twice
+    start = asof - pd.Timedelta(days=days)
+    b = pu[(pu.ser != "PR") & (pu.qty > 0) & (pu.grndate > start) & (pu.grndate <= asof) & pu.st.isin(ctx["retail"])].copy()
     b = b.merge(p[["st", "pc", "key"]], on=["st", "pc"], how="left")
-    b["v"] = b.qty * b.cost
     pp = pd.to_numeric(b["pp"], errors="coerce").fillna(0) if "pp" in b else pd.Series(0.0, index=b.index)
-    b["base"] = np.maximum(pp * (b.qty + b.free.fillna(0)), b.v)
+    b["base"] = np.maximum(pp * b.qty, b.v)
     b["disc"] = b.base - b.v
+    own_label = f"{' / '.join(ctx['wh'])} (own warehouse)" if ctx["wh"] else "Own warehouse"
     b["skey"] = b.sname.map(supplier_key)
+    # the same firm keyed with a town or form suffix at another store (PURANI HOSPITAL SUPPLIES / ... ERODE)
+    keys = sorted(set(b.skey), key=len)
+    root = {}
+    for k in keys:
+        root[k] = next((r for r in keys if len(r) >= 10 and len(r) < len(k) and k.startswith(r)), k)
+    b["skey"] = b.skey.map(root)
     disp = b.groupby("skey").sname.agg(lambda v: v.value_counts().index[0])
-    b["supplier"] = b.skey.map(disp)
+    b["supplier"] = np.select([b.own, b.sister], [own_label, "Sister stores"], b.skey.map(disp))
     hp = re.compile(high_pattern, re.I) if high_pattern else None
     b["is_hd"] = b.supplier.str.contains(hp) if hp else False
     hd_keys = set(pu[pu.sname.str.contains(hp)].merge(p[["st", "pc", "key"]], on=["st", "pc"]).key.dropna()) if hp else set()
-    b["at_hd"] = b.key.isin(hd_keys) & ~b.is_hd & ~b.own
+    b["at_hd"] = b.key.isin(hd_keys) & ~b.is_hd & ~b.own & ~b.sister
+    b["own"] = b.own | b.sister
     g = b.groupby("supplier").agg(stores=("st", "nunique"), lines=("v", "size"), purchase=("v", "sum"), base=("base", "sum"),
                                   discount=("disc", "sum"), own=("own", "max"), is_hd=("is_hd", "max"),
                                   hd_value=("v", lambda v: v[b.loc[v.index, "at_hd"]].sum()))
@@ -334,7 +358,9 @@ def suppliers(ctx, days=90, top=30, high_pattern=""):
     g["hd_pct"] = np.where(g.purchase > 0, g.hd_value / g.purchase.replace(0, np.nan) * 100, 0)
     items = b[b.at_hd].merge(p[["st", "pc", "name"]], on=["st", "pc"], how="left").groupby(["supplier", "name"]).agg(
         stores=("st", lambda v: ", ".join(sorted(set(v)))), qty=("qty", "sum"), value=("v", "sum")).reset_index()
-    return dict(all=g, top=top, total=tot, days=days, high_pattern=high_pattern, hd_items=items.sort_values(["supplier", "value"], ascending=[True, False]))
+    hd_names = list(g[g.is_hd].supplier)
+    return dict(all=g, top=top, total=tot, days=days, start=start + pd.Timedelta(days=1), end=asof, high_pattern=high_pattern,
+                hd_names=hd_names, own_label=own_label, hd_items=items.sort_values(["supplier", "value"], ascending=[True, False]))
 
 
 # ---------------------------------------------------------------- 9. store summary
