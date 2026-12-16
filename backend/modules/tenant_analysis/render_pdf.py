@@ -374,18 +374,20 @@ def build(res, meta, path, top_n=25):
         nonlocal story
         m = mg["months"]
         ms_ = [pd.Timestamp(v) for v in sorted(m.m.dropna().unique())[-6:]] if len(m) else []
-        story += T.title(f"Margin \u2013 {ms_[0]:%b %Y} to {ms_[-1]:%b %Y} by month; items {p90}" if ms_ else f"Margin \u2013 items {p90}", "Monthly sales and gross margin per store from the billing software's monthly statistics, and item margin on "
-                         "sales of the last 90 days (sale amount net of discount and tax, against cost of sales).")
+        story += T.title(f"Margin \u2013 {ms_[0]:%b %Y} to {ms_[-1]:%b %Y} by month; items {p90}" if ms_ else f"Margin \u2013 items {p90}", "Monthly sales and gross margin of the retail stores from the billing software's monthly statistics, and item margin on "
+                         "sales of the last 90 days (sale amount net of discount and tax, against cost of sales). The warehouse supplies the stores at cost "
+                         "and is shown on the summary page.")
         if len(m):
             months = [pd.Timestamp(v) for v in sorted(m.m.dropna().unique())[-6:]]
             rows = []
-            for s in stores:
+            m = m[m.st.isin(ctx["retail"])]
+            for s in ctx["retail"]:
                 x = m[m.st == s].set_index("m")
                 if x.empty:
                     continue
                 rows.append([e(nm(s))] + [(f"{lakh(x.loc[mm, 'sale'])}<br/><font color='#5E6B63'>{x.loc[mm, 'pct']:.1f}%</font>" if mm in x.index else DASH) for mm in months])
             tm = m[m.m.isin(months)].groupby("m")[["sale", "gp"]].sum()
-            rows.append(["All"] + [f"{lakh(tm.loc[mm, 'sale'])}<br/>{tm.loc[mm, 'gp'] / tm.loc[mm, 'sale'] * 100:.1f}%" if mm in tm.index else DASH for mm in months])
+            rows.append(["All stores"] + [f"{lakh(tm.loc[mm, 'sale'])}<br/>{tm.loc[mm, 'gp'] / tm.loc[mm, 'sale'] * 100:.1f}%" if mm in tm.index else DASH for mm in months])
             story.append(T.table(["Store"] + [pd.Timestamp(mm).strftime("%b %Y") for mm in months], rows, [22] + [12] * len(months),
                                  right=tuple(range(1, len(months) + 1)), total=True))
         if mg["no_amount"]:
@@ -395,7 +397,23 @@ def build(res, meta, path, top_n=25):
             f"<b>Sold below cost:</b> {len(below)} store-items sold for less than their cost in the last 90 days ({rs(-below.gp.sum())}).",
             f"<b>Low margin:</b> {len(mg['low'])} store-items earned under 5% on {RUPEE}1,000+ of sales.",
         ])
-        if len(below):
+        bc = res.get("below_cost") or {}
+        it_ = bc.get("items")
+        if it_ is not None and len(it_):
+            cnt = it_.assign(net=-it_.gp).groupby("cause").agg(n=("pc", "size"), loss=("net", "sum")).sort_values("loss", ascending=False)
+            story += T.bullets([f"<b>{e(k)}:</b> {int(x.n)} items, {rs(x.loss)}" for k, x in cnt.iterrows()], BODY)
+            story.append(PageBreak())
+            story += T.title(f"Sold below cost \u2013 bills and causes, {p90}",
+                             "The largest losses, with the bills, who billed them, the discount given against what the item's margin allows, the last change of "
+                             "its purchase cost and the store's own change log (price / MRP / cost edits). Every bill line is in the Excel.")
+            rows = []
+            for i, r in enumerate(it_.head(30).itertuples()):
+                log_ = e(short(r.change_log, 120)) if r.change_log else ("no entry" if bc.get("has_log") else "log syncing")
+                rows.append([str(i + 1), r.st, e(short(r.name, 30)), f"{int(r.bills)}<br/>{e(r.last_bill)} {dt(r.last)}", e(short(r.users, 22)),
+                             e(r.disc), rs(-r.gp), f"<b>{e(r.cause)}</b><br/>{e(r.why)}", e(r.cost_change) or DASH, log_])
+            story.append(T.table(["#", "Store", "Product", "Bills / last bill", "Billed by", "Disc %", "Net loss 90 d", "Cause", "Purchase cost change", "Change log (store)"],
+                                 rows, [3, 5, 16, 11, 9, 6, 6, 17, 13, 14], right=(6,), pad=1.4))
+        elif len(below):
             rows = [[str(i + 1), r.st, e(r["name"]), q(r.q90), rs(r.amt90), rs(r.cost90), rs(r.gp), f"{r.pct:.1f}%"]
                     for i, (_, r) in enumerate(below.head(30).iterrows())]
             story += [P("Sold below cost \u2013 largest 30", H4),

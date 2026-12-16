@@ -136,6 +136,15 @@ def build(res, meta, path):
         recs = [{"Flag": r.flag, "Store": r.st, "Code": r.pc, "Product": r["name"], "Qty 90 d": r.q90, "Sales 90 d": round(r.amt90, 2),
                  "Cost 90 d": round(r.cost90, 2), "Margin": round(r.gp, 2), "Margin %": round(r.pct, 2)} for _, r in it.iterrows()]
         sheet(wb, "Margin items", recs, {"Product": 32, "Flag": 18}, mark=lambda x: [("Margin", REDF)] if x["Margin"] < 0 else [])
+        bl = (res.get("below_cost") or {}).get("lines")
+        if bl is not None and len(bl):
+            names_ = mg["below"].set_index(["st", "pc"]).name
+            recs = [{"Store": r.st, "Code": r.pc, "Product": names_.get((r.st, r.pc), ""), "Bill date": r.d, "Time": r.t, "Bill no": r.bn, "Series": r.ser,
+                     "Billed by": r.usr, "Batch": r.bc, "Qty": r.qty, "MRP billed": r.mrp, "Batch MRP": r.b_mrp, "Disc %": r.dpct,
+                     "Sale ex-GST": round(r.amt, 2), "Cost of sales": round(r.cos, 2), "Loss": round(r.loss, 2), "Batch cost": r.ic, "PTR": r.pp,
+                     "Break-even disc %": None if pd.isna(r.breakeven) else round(r.breakeven, 1), "Cause": r.cause, "Detail": r.why,
+                     "Purchase cost change": r.cost_change, "Change log (store)": r.change_log} for r in bl.itertuples()]
+            sheet(wb, "Below cost bills", recs, {"Product": 30, "Cause": 26, "Detail": 34, "Purchase cost change": 36, "Change log (store)": 60})
 
     if "excess" in secs and res.get("excess") is not None:
         ex = res["excess"]

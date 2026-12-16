@@ -46,6 +46,41 @@ def sync_status(cur, tenant_id):
         FROM dbo.stores s WHERE s.tenant_id = ? ORDER BY s.store_code""", tenant_id)
 
 
+def below_cost_detail(cur, tenant_id, asof: dt.date, pairs, log=print):
+    """Sale lines of the last 90 days, batches and the store's own change log (sync.EventLog, once synced) for the
+    store-items that sold below cost. pairs = [(store_code, product_code), ...]. Read only."""
+    a = asof.isoformat()
+    by_st = {}
+    for st, pc in pairs:
+        by_st.setdefault(st, set()).add(int(pc))
+    has_log = _df(cur, "SELECT OBJECT_ID('sync.EventLog') o").o.notna().all()
+    lines, batches, events = [], [], []
+    t = time.time()
+    for st, pcs in by_st.items():
+        inl = ",".join(str(x) for x in sorted(pcs))
+        lines.append(_df(cur, f"""SELECT DISTINCT s.store_code st, x.ProductCode pc, x.TransactionDate d, x.Transactiontime t, RTRIM(x.SeriesName) ser,
+                   x.Bnumber bn, x.Batchcode bc, x.Quantity qty, x.MRP mrp, x.DiscountPercentage dpct, x.Discountamount damt,
+                   x.Transactionamount amt, x.Taxamount tax, x.CostOfSales cos, x.Itemcost ic, x.PurchasePrice pp, x.Username usr
+            FROM sync.ProductSaleInformation x {J}
+            WHERE x.tenant_id = ? AND s.store_code = ? AND x.ProductCode IN ({inl}) AND x.TransactionValidity = 0 AND x.SeriesTransID = 1
+              AND x.Quantity > 0 AND x.TransactionDate > DATEADD(day, -90, ?) AND x.TransactionDate <= ?""", tenant_id, st, a, a))
+        batches.append(_df(cur, f"""SELECT s.store_code st, x.ProductCode pc, x.BatchCode bc, x.MRP b_mrp, x.ItemCost b_ic, x.PurchasePrice b_pp,
+                   x.GrnDate b_grn, x.SaleUnit b_su
+            FROM sync.Batches x {J} WHERE x.tenant_id = ? AND s.store_code = ? AND x.ProductCode IN ({inl})""", tenant_id, st))
+        if has_log:
+            codes = ",".join(f"'{x}'" for x in sorted(pcs))
+            events.append(_df(cur, f"""SELECT s.store_code st, TRY_CAST(x.MasterCode AS int) pc, x.EventType etype, x.EventTime et, x.UserName usr,
+                       CAST(x.Description AS varchar(600)) descr, x.TransNo tno, x.Status status
+                FROM sync.EventLog x {J}
+                WHERE x.tenant_id = ? AND s.store_code = ? AND x.MasterCode IN ({codes}) AND x.EventType IN ('3', '4', '10', '61', '65', '76', '94')
+                  AND x.EventDate > DATEADD(day, -180, ?)""", tenant_id, st, a))
+    cat = lambda f: pd.concat(f, ignore_index=True) if f else pd.DataFrame()
+    out = dict(lines=cat(lines), batches=cat(batches), events=cat(events), has_log=bool(has_log))
+    log(f"below-cost detail: {len(out['lines']):,} bill lines, {len(out['events']):,} change-log rows in {time.time() - t:.1f}s"
+        + ("" if has_log else " (EventLog not synced yet)"))
+    return out
+
+
 def load(cur, tenant_id, asof: dt.date, log=print, sections=()):
     """All frames the engine needs. asof = analysis date (sales windows end here).
     sections adds the frames only some reports need (salesman)."""

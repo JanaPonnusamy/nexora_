@@ -130,3 +130,20 @@ def test_extra_sections():
     assert bool(sp.loc["Sister stores", "own"]) and sp.loc["Sister stores", "purchase"] == pytest.approx(250.0)
     assert sp.loc["GAMMA", "purchase"] == pytest.approx(180.0) and sp.loc["GAMMA", "discount"] == pytest.approx(0.0)
     assert set(res["month"].st) >= {"A"}
+
+
+def test_below_cost_causes():
+    fr = _frames()
+    ctx = engine.prepare(fr, {}, ASOF)
+    below = pd.DataFrame({"st": ["A", "A"], "pc": [2, 3], "name": ["X", "Y"], "gp": [-20.0, -5.0]})
+    cols = ["st", "pc", "d", "t", "ser", "bn", "bc", "qty", "mrp", "dpct", "damt", "amt", "tax", "cos", "ic", "pp", "usr"]
+    lines = pd.DataFrame([
+        ("A", 2, ASOF, ASOF, "C", "C1", 10, 1, 129.0, 10.0, 12.9, 110.0, 2.8, 120.0, 120.0, 91.8, "RAVI"),   # cost 120 above PTR 91.8
+        ("A", 3, ASOF, ASOF, "C", "C2", 11, 1, 29.0, 18.0, 5.2, 22.6, 0.6, 25.2, 25.2, 25.2, "KUMAR"),     # 18% off, margin allows ~8.6%
+    ], columns=cols)
+    batches = pd.DataFrame({"st": ["A", "A"], "pc": [2, 3], "bc": [10, 11], "b_mrp": [129.0, 29.0], "b_ic": [120.0, 25.2], "b_pp": [91.8, 25.2],
+                            "b_grn": [ASOF, ASOF], "b_su": [1, 1]})
+    out = engine.below_cost_causes(ctx, below, {"lines": lines, "batches": batches, "events": pd.DataFrame(), "has_log": False})
+    it = out["items"].set_index("pc")
+    assert it.loc[2, "cause"] == "Purchase cost entry error"
+    assert it.loc[3, "cause"] == "Discount above the item's margin" and "18.0% given" in it.loc[3, "why"]

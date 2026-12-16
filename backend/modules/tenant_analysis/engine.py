@@ -237,14 +237,80 @@ def margin(ctx, low_pct=5.0):
     m = m[(m.sale.fillna(0) > 0)]
     m["gp"] = m.sale - m.cost
     m["pct"] = np.where(m.sale > 0, m.gp / m.sale * 100, np.nan)
-    items = p[(p.amt90 > 0)].copy()
+    items = p[(p.amt90 > 0) & p.st.isin(ctx["retail"])].copy()          # stores; a warehouse supplies at cost
     items["gp"] = items.amt90 - items.cost90
     items["pct"] = items.gp / items.amt90 * 100
     below = items[items.gp < -0.5].sort_values("gp")
     lowm = items[(items.pct >= 0) & (items.pct < low_pct) & (items.amt90 >= 1000)].sort_values("amt90", ascending=False)
     top = items.sort_values("gp", ascending=False).head(200)
-    no_amount = sorted(set(fr["sales"].st) - set(items.st))
+    no_amount = sorted(set(fr["sales"].st) & set(ctx["retail"]) - set(items.st))
     return dict(months=m, items=items, below=below, low=lowm, top=top, no_amount=no_amount)
+
+
+def below_cost_causes(ctx, below, det):
+    """Why each store-item sold below cost, from its bill lines (det = data.below_cost_detail).
+    Per line, the first cause that fits:
+      batch cost above PTR   -> cost entry error on the purchase (cost > PTR + 5%, or cost = MRP)
+      sold under batch MRP   -> MRP / rate changed at billing
+      discount > break-even  -> the discount given is larger than the item's margin
+    plus the item's last purchase-cost change (purchase lines) and its change-log entries (EventLog)."""
+    L = det.get("lines")
+    if L is None or L.empty:
+        return dict(lines=pd.DataFrame(), items=pd.DataFrame(), has_log=det.get("has_log", False))
+    L = L.copy()
+    for c in ("qty", "mrp", "dpct", "damt", "amt", "tax", "cos", "ic", "pp"):
+        L[c] = pd.to_numeric(L[c], errors="coerce").fillna(0)
+    L["d"] = pd.to_datetime(L.d)
+    L["loss"] = L.cos - L.amt
+    L = L[L.loss > 0.005].copy()
+    b = det["batches"].copy()
+    if len(b):
+        b = b.drop_duplicates(["st", "pc", "bc"])
+        L = L.merge(b, on=["st", "pc", "bc"], how="left")
+    for c in ("b_mrp", "b_ic", "b_pp"):
+        L[c] = pd.to_numeric(L.get(c), errors="coerce")
+    full = L.amt / (1 - L.dpct.clip(upper=99) / 100)                 # line value at no discount, ex-GST
+    L["breakeven"] = (1 - L.cos / full.replace(0, np.nan)) * 100
+    cost_err = (L.ic > L.pp * 1.05) & (L.pp > 0)
+    as_mrp = (L.ic >= L.mrp * 0.97) & (L.mrp > 0)
+    under_mrp = L.b_mrp.notna() & (L.mrp < L.b_mrp * 0.98)
+    L["cause"] = np.select(
+        [cost_err | as_mrp, under_mrp, L.dpct > L.breakeven.fillna(100)],
+        ["Purchase cost entry error", "Sold under the batch MRP", "Discount above the item's margin"], "Rate edited in billing / other")
+    L["why"] = np.select(
+        [as_mrp, cost_err, under_mrp, L.cause == "Discount above the item's margin"],
+        ["batch cost " + L.ic.round(2).astype(str) + " = MRP " + L.mrp.round(2).astype(str) + " (PTR " + L.pp.round(2).astype(str) + ")",
+         "batch cost " + L.ic.round(2).astype(str) + " above PTR " + L.pp.round(2).astype(str),
+         "billed MRP " + L.mrp.round(2).astype(str) + ", batch MRP " + L.b_mrp.round(2).astype(str),
+         L.dpct.round(1).astype(str) + "% given, margin allows " + L.breakeven.round(1).astype(str) + "%"], "")
+    # last change of the purchase cost per pack before the item's last below-cost bill (purchase lines, own store)
+    pu = ctx["pu"]
+    pu = pu[(pu.qty > 0) & (pu.cost > 0)].merge(below[["st", "pc"]].drop_duplicates(), on=["st", "pc"]).sort_values("grndate")
+    chg = {}
+    for (s, c), g in pu.groupby(["st", "pc"]):
+        cs = g.cost.round(2).tolist()
+        for i in range(len(cs) - 1, 0, -1):
+            if abs(cs[i] - cs[i - 1]) > 0.01:
+                r_ = g.iloc[i]
+                chg[(s, c)] = f"{cs[i - 1]:g} → {cs[i]:g} on {pd.Timestamp(r_.grndate):%d-%m-%Y} ({str(r_.sname).strip()[:28]})"
+                break
+    ev = det.get("events")
+    evs = {}
+    if ev is not None and len(ev):
+        ev = ev.sort_values("et")
+        for (s, c), g in ev.groupby(["st", "pc"]):
+            evs[(s, c)] = "; ".join(f"{pd.Timestamp(r.et):%d-%m-%Y} {str(r.usr or '').strip()}: {str(r.descr or '').strip()[:90]}" for r in g.tail(3).itertuples())
+    L["cost_change"] = [chg.get((s, c), "") for s, c in zip(L.st, L.pc)]
+    L["change_log"] = [evs.get((s, c), "") for s, c in zip(L.st, L.pc)]
+    L = L.sort_values(["st", "pc", "d"])
+    g = L.groupby(["st", "pc"])
+    items = g.agg(bills=("bn", "nunique"), loss=("loss", "sum"), first=("d", "min"), last=("d", "max"),
+                  users=("usr", lambda v: ", ".join(sorted({str(x).strip() for x in v if str(x).strip()}))),
+                  disc=("dpct", lambda v: ", ".join(f"{x:g}%" for x in sorted(set(v.round(1))))),
+                  cause=("cause", lambda v: v.value_counts().index[0]), why=("why", "last"), last_bill=("bn", "last"),
+                  cost_change=("cost_change", "first"), change_log=("change_log", "first")).reset_index()
+    items = items.merge(below[["st", "pc", "name", "gp"]], on=["st", "pc"], how="left").sort_values("gp")
+    return dict(lines=L, items=items, has_log=det.get("has_log", False))
 
 
 # ---------------------------------------------------------------- 5. excess stock (30-day rule)

@@ -245,6 +245,14 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
     finally:
         conn.close()
     res = engine.run_all(frames, settings, asof, log, sections=sections)
+    if "margin" in sections and len(res["margin"]["below"]):
+        conn = (conn_factory or get_connection)()
+        try:
+            pairs = list(res["margin"]["below"].head(200)[["st", "pc"]].itertuples(index=False, name=None))
+            det = data.below_cost_detail(conn.cursor(), tid, asof, pairs, log)
+        finally:
+            conn.close()
+        res["below_cost"] = engine.below_cost_causes(res["ctx"], res["margin"]["below"].head(200), det)
     if "rg" in sections:
         res["rg"] = _rg(tid, asof, log)
     ctx = res["ctx"]
