@@ -784,3 +784,9 @@ export function legacyTransfers(params = {}) {
 export function legacySetTransferStatus(transferId, status) {
   return apiPost(`/api/legacy-order/transfers/${transferId}/status`, { status });
 }
+
+// Products whose row details moved since `since` (or reset = a new order):
+// GET /qty-check/{store}/details-changes (detail_bundle.changes).
+export function legacyDetailsChanges(storeName, since, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/details-changes${qs({ since })}`, options);
+}

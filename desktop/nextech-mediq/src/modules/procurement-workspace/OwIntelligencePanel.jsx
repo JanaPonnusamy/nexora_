@@ -10,7 +10,9 @@ import { DETAIL_GET, detailFetch, dropPrefetch, isSkipped, promote } from './det
 // session)` calls became direct service imports with `session` dropped.
 
 const owIntelCache = new Map();
-const OW_INTEL_TTL_MS = 30 * 60 * 1000; // history barely moves in a session (owner 2026-12-16: rows reloaded)
+// Kept for the whole order: useDetailChanges (detailPreload.js) drops a product
+// as soon as its figures move. The time is only a safety net.
+const OW_INTEL_TTL_MS = 4 * 60 * 60 * 1000;
 function owIntelCacheGet(key) {
   const hit = owIntelCache.get(key);
   if (!hit) return null;
@@ -19,7 +21,7 @@ function owIntelCacheGet(key) {
 }
 function owIntelCacheSet(key, promise) {
   owIntelCache.set(key, { promise, at: Date.now() });
-  if (owIntelCache.size > 400) owIntelCache.delete(owIntelCache.keys().next().value);
+  if (owIntelCache.size > 5000) owIntelCache.delete(owIntelCache.keys().next().value);
   promise.then((data) => {
     if (data && !data.failed && owIntelCache.get(key)?.promise === promise) owIntelReady.set(key, data);
   }, () => {});
@@ -29,6 +31,17 @@ function owIntelCacheSet(key, promise) {
 const owIntelReady = new Map();
 function owIntelReadyGet(key) {
   return owIntelCacheGet(key) ? owIntelReady.get(key) || null : (owIntelReady.delete(key), null);
+}
+
+// Drop cached details for some products (codes = Set of canonical product
+// codes) or, codes = null, every product of the store (useDetailChanges).
+export function forgetOrderIntelligence(store, codes) {
+  const prefix = `${store}|`;
+  for (const key of [...owIntelCache.keys()]) {
+    if (!key.startsWith(prefix)) continue;
+    const code = String(key.split('|')[2] ?? '').replace(/\.0$/, '');
+    if (!codes || codes.has(code)) { owIntelCache.delete(key); owIntelReady.delete(key); }
+  }
 }
 
 /** Preloaded Purchase / Sales / Trend for a row (detailPreload.js). Same key as OrderIntelligence. */

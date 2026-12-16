@@ -8,13 +8,22 @@ import { DETAIL_GET, detailFetch } from './detailQueue.js';
 import { TrendBars, TrendTip, fmtMonthLabel, trendMax } from './trendChart.jsx';
 
 const cache = new Map();
-const CACHE_MS = 30 * 60 * 1000;
+const CACHE_MS = 4 * 60 * 60 * 1000; // safety net: useDetailChanges drops what moved
 const SERIES = [{ key: 'in', label: 'In', cls: 'in' }, { key: 'out', label: 'Out', cls: 'out' }, { key: 'stock', label: 'Stock', cls: 'stock' }];
 
 function loadTrends(tenantId, storeId, productCode, priority) {
   const key = `${tenantId}|${storeId}|${productCode}`;
   return detailFetch(`trend|${key}`, () => procurementStoreTrends(tenantId, storeId, productCode, DETAIL_GET), priority)
     .then((data) => { cache.set(key, { at: Date.now(), data }); return data; });
+}
+
+// Drop cached details for some products (codes = Set of canonical product
+// codes) or, codes = null, every product of the store (useDetailChanges).
+export function forgetStoreTrends(storeId, codes) {
+  for (const key of [...cache.keys()]) {
+    const [, sid, code] = key.split('|');
+    if (sid === storeId && (!codes || codes.has(String(code).replace(/\.0$/, '')))) cache.delete(key);
+  }
 }
 
 /** Preloaded All Stores chart for a row (detailPreload.js). */

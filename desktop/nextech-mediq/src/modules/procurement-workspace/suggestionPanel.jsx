@@ -17,7 +17,7 @@ const TAG_TITLE = {
 };
 
 const cache = new Map();
-const CACHE_MS = 30 * 60 * 1000;
+const CACHE_MS = 4 * 60 * 60 * 1000; // safety net: useDetailChanges drops what moved
 
 // What a hook shows for `key` right now: its own state once it belongs to this
 // key, else a fresh cached answer (preloaded rows render on the first frame,
@@ -50,6 +50,19 @@ export function useProductSuggestions({ tenantId, storeId, productCode }) {
 }
 
 export function invalidateProductSuggestions() { cache.clear(); netCache.clear(); }
+
+// Drop cached details for some products (codes = Set of canonical product
+// codes) or, codes = null, every product of the store (useDetailChanges).
+export function forgetProductPanels(storeId, codes) {
+  for (const key of [...cache.keys()]) {
+    const [, sid, code] = key.split('|');
+    if (sid === storeId && (!codes || codes.has(String(code).replace(/\.0$/, '')))) cache.delete(key);
+  }
+  for (const key of [...netCache.keys()]) {
+    const [, sid, code] = key.split('|');
+    if (sid === storeId && (!codes || codes.has(String(code).replace(/\.0$/, '')))) netCache.delete(key);
+  }
+}
 
 // Through detailQueue.js: the selected row first, prefetch ('later') after it.
 function loadSuggestions(tenantId, storeId, productCode, priority) {

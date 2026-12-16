@@ -6,29 +6,32 @@
 // at once instead of "Loading…". Runs as detailQueue prefetch: the selected
 // row's own calls always go first, and chunks not started yet are dropped when
 // the cursor moves (and re-planned from the new position).
-import { useEffect } from 'react';
-import { legacyDetailsBundle } from '../../services/legacyOrderService.js';
+import { useEffect, useState } from 'react';
+import { legacyDetailsBundle, legacyDetailsChanges } from '../../services/legacyOrderService.js';
 import { DETAIL_GET, detailFetch } from './detailQueue.js';
-import { seedOrderIntelligence } from './OwIntelligencePanel.jsx';
-import { seedProductPanels } from './suggestionPanel.jsx';
-import { seedStoreTrends } from './storeTrends.jsx';
-import { seedOrderWhy } from './OrderWhy.jsx';
+import { forgetOrderIntelligence, seedOrderIntelligence } from './OwIntelligencePanel.jsx';
+import { forgetProductPanels, seedProductPanels } from './suggestionPanel.jsx';
+import { forgetStoreTrends, seedStoreTrends } from './storeTrends.jsx';
+import { invalidateOrderWhy, seedOrderWhy } from './OrderWhy.jsx';
 
 const AHEAD = 40;
 const BEHIND = 3;
 // Batch sizes: the rows right after the cursor come back first and fast.
 const CHUNKS = [2, 4, 8];
-const TTL_MS = 29 * 60 * 1000; // a little under the panel caches' 30 min
+const TTL_MS = 4 * 60 * 60 * 1000 - 60 * 1000; // a little under the panel caches' 4 h safety net
+const CHANGES_EVERY_MS = 60 * 1000;
 
 const loaded = new Map(); // `${store}|${row.key}` -> when it was preloaded (or asked for)
-
-/** Forget what was preloaded for a store (reload / new order). */
-export function forgetPreloaded(store) {
-  const prefix = `${store}|`;
-  for (const k of [...loaded.keys()]) if (k.startsWith(prefix)) loaded.delete(k);
-}
-
 const canonical = (code) => String(code ?? '').replace(/\.0$/, '');
+
+/** Forget what was preloaded for a store (reload / new order), or only for
+ * some products (`codes`, a Set of canonical codes). */
+export function forgetPreloaded(store, codes = null) {
+  const prefix = `${store}|`;
+  for (const k of [...loaded.keys()]) {
+    if (k.startsWith(prefix) && (!codes || codes.has(canonical(k.slice(prefix.length))))) loaded.delete(k);
+  }
+}
 
 function seed({ store, tenantId, storeId, months }, rows, items) {
   for (const row of rows) {
@@ -46,7 +49,40 @@ function seed({ store, tenantId, storeId, months }, rows, items) {
   }
 }
 
-export function useDetailPreload({ enabled, store, tenantId, storeId, months, rows, index }) {
+/** Owner 2026-12-16: row details stay cached for the whole order, not a fixed
+ * time. Once a minute HO says which products' figures moved (a sale, a GRN,
+ * a transfer synced); only those are dropped here and loaded again by the
+ * preload, and a new order drops the store's details. Returns a counter that
+ * changes whenever something was dropped. */
+export function useDetailChanges({ enabled, store, storeId }) {
+  const [epoch, setEpoch] = useState(0);
+  useEffect(() => {
+    if (!enabled || !store) return undefined;
+    let since = null;
+    let stopped = false;
+    const drop = (codes) => {
+      forgetPreloaded(store, codes);
+      forgetOrderIntelligence(store, codes);
+      if (storeId) { forgetProductPanels(storeId, codes); forgetStoreTrends(storeId, codes); }
+      if (!codes) invalidateOrderWhy();
+      setEpoch((n) => n + 1);
+    };
+    const check = () => legacyDetailsChanges(store, since ?? undefined, DETAIL_GET)
+      .then((res) => {
+        if (stopped || !res) return;
+        if (since != null && res.reset) drop(null);
+        else if (since != null && res.changed?.length) drop(new Set(res.changed.map(canonical)));
+        since = res.version;
+      })
+      .catch(() => {});
+    check();
+    const t = setInterval(check, CHANGES_EVERY_MS);
+    return () => { stopped = true; clearInterval(t); };
+  }, [enabled, store, storeId]);
+  return epoch;
+}
+
+export function useDetailPreload({ enabled, store, tenantId, storeId, months, rows, index, epoch = 0 }) {
   useEffect(() => {
     if (!enabled || !store || !rows?.length) return undefined;
     const from = index >= 0 ? index : -1;
@@ -80,5 +116,5 @@ export function useDetailPreload({ enabled, store, tenantId, storeId, months, ro
       }
     }, 250);
     return () => clearTimeout(t);
-  }, [enabled, store, tenantId, storeId, months, rows, index]);
+  }, [enabled, store, tenantId, storeId, months, rows, index, epoch]);
 }

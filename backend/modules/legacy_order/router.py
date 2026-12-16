@@ -1992,6 +1992,18 @@ def qty_check_details_bundle(
     return result
 
 
+@router.get("/qty-check/{store_name}/details-changes")
+def qty_check_details_changes(store_name: str, since: Optional[int] = Query(None, ge=0)):
+    """Products whose row details moved since the client's last version (or a
+    reset for a new order) -- MediQ keeps the details cached for the whole
+    order and drops only these (detail_bundle.changes)."""
+    from modules.legacy_order import detail_bundle
+    try:
+        return detail_bundle.changes(store_name, since)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.get("/qty-check/{store_name}/{product_code}/purchase-details")
 def qty_check_purchase_details(store_name: str, product_code: int, mode: str = "local"):
     try:

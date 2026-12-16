@@ -40,7 +40,7 @@ import {
 import { legacyCreateTransfer } from '../../services/legacyOrderService.js';
 import { StoreTrendsPanel } from './storeTrends.jsx';
 import { DETAIL_GET, detailFetch, dropPrefetch } from './detailQueue.js';
-import { forgetPreloaded, useDetailPreload } from './detailPreload.js';
+import { forgetPreloaded, useDetailChanges, useDetailPreload } from './detailPreload.js';
 import { SupplierCompareBadge, SupplierCompareCard, useSupplierCompare } from './supplierCompare.jsx';
 import WebPanel from './webPanel.jsx';
 import { SiteCheckBar, SiteMark, useSiteCheck } from './siteCheckBar.jsx';
@@ -1950,7 +1950,13 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   // when the cursor moves and re-planned from the new row.
   useEffect(() => { dropPrefetch(); }, [selectedKey, store]);
   useEffect(() => { forgetPreloaded(store); }, [store, reloadTick]);
+  const detailEpoch = useDetailChanges({
+    enabled: Boolean(store) && !hidden,
+    store,
+    storeId: cardsAvailable ? platformStore?.store_id || '' : '',
+  });
   useDetailPreload({
+    epoch: detailEpoch,
     enabled: Boolean(store) && !hidden,
     store,
     tenantId: cardsAvailable ? tenantId : '',
