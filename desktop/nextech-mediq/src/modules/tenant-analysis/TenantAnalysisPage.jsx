@@ -7,12 +7,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import {
+  deleteTenantAnalysisProfile,
   downloadTenantAnalysisFile,
+  saveTenantAnalysisProfile,
   saveTenantAnalysisSettings,
   startTenantAnalysis,
+  tenantAnalysisProfiles,
   tenantAnalysisRun,
   tenantAnalysisStatus,
 } from '../../services/tenantAnalysisService.js';
+import { ReportSettings } from './ReportSettings.jsx';
 import '../monthly-sales/monthlySales.css';
 import './tenantAnalysis.css';
 
@@ -138,14 +142,6 @@ function SettingsPanel({ tenantId, settings, stores, onSaved }) {
   );
 }
 
-const LM_BANDS = [['neg', 'Negative'], ['0-2', '0 - 2%'], ['2-5', '2 - 5%'], ['5-10', '5 - 10%']];
-
-function isoDay(offset) {
-  const d = new Date();
-  d.setDate(d.getDate() + offset);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 export function TenantAnalysisPage() {
   const { tenantId, tenants, changeTenant } = useAuth();
   const [data, setData] = useState(null);
@@ -156,11 +152,13 @@ export function TenantAnalysisPage() {
   const [showSettings, setShowSettings] = useState(false);
   const [downloading, setDownloading] = useState('');
   const [picked, setPicked] = useState(null); // report sections ticked for the next run
-  // Low margin report: period and margin bands (combine freely; presets fill the boxes)
-  const [lmFrom, setLmFrom] = useState(() => isoDay(-89));
-  const [lmTo, setLmTo] = useState(() => isoDay(0));
-  const [lmBands, setLmBands] = useState(['neg', '0-2', '2-5']);
-  const [lmMinSale, setLmMinSale] = useState(500);
+  // Per-report options (period, rows, rules, wording) and saved settings profiles
+  const [opts, setOpts] = useState({});
+  const [profiles, setProfiles] = useState([]);
+  const [profileId, setProfileId] = useState(null);
+  const [showReport, setShowReport] = useState(true);
+  const [profBusy, setProfBusy] = useState(false);
+  const [profMsg, setProfMsg] = useState('');
   const timer = useRef(null);
 
   const load = useCallback(async () => {
@@ -171,6 +169,7 @@ export function TenantAnalysisPage() {
       const d = await tenantAnalysisStatus(tenantId);
       setData(d);
       setOpenRun((d.runs || []).find((r) => OPEN.has(r.status)) || null);
+      return d;
     } catch (e) {
       setError(e?.message || 'Could not load Tenant Analysis');
     } finally {
@@ -178,7 +177,70 @@ export function TenantAnalysisPage() {
     }
   }, [tenantId]);
 
-  useEffect(() => { setData(null); setOpenRun(null); setPicked(null); load(); }, [load]);
+  const loadProfiles = useCallback(async (applyDefault) => {
+    if (!tenantId) return;
+    try {
+      const r = await tenantAnalysisProfiles(tenantId);
+      const list = r.profiles || [];
+      setProfiles(list);
+      if (applyDefault) {
+        // my default first, then the tenant's default
+        const def = list.find((p) => p.is_default && p.scope === 'user') || list.find((p) => p.is_default && p.scope === 'tenant');
+        if (def) {
+          setProfileId(def.profile_id);
+          setPicked(def.body?.sections?.length ? def.body.sections : null);
+          setOpts(def.body?.section_opts || {});
+        }
+      }
+    } catch {
+      setProfiles([]); // an HO without saved settings support
+    }
+  }, [tenantId]);
+
+  useEffect(() => {
+    setData(null); setOpenRun(null); setPicked(null); setOpts({}); setProfileId(null); setProfMsg('');
+    load();
+    loadProfiles(true);
+  }, [load, loadProfiles]);
+
+  const pickProfile = (id) => {
+    setProfileId(id);
+    setProfMsg('');
+    const p = profiles.find((x) => x.profile_id === id);
+    if (!p) { setOpts({}); setPicked(null); return; }
+    setPicked(p.body?.sections?.length ? p.body.sections : null);
+    setOpts(p.body?.section_opts || {});
+  };
+
+  const saveProfile = async ({ name, scope, isDefault, profileId: pid }) => {
+    setProfBusy(true);
+    setProfMsg('');
+    try {
+      const r = await saveTenantAnalysisProfile(tenantId, { name, scope, isDefault, profileId: pid, body: { sections: chosen, section_opts: opts } });
+      await loadProfiles(false);
+      setProfileId(r.profile_id);
+      setProfMsg(`Saved "${name}"`);
+    } catch (e) {
+      setProfMsg(e?.message || 'Not saved');
+    } finally {
+      setProfBusy(false);
+    }
+  };
+
+  const deleteProfile = async (p) => {
+    if (!window.confirm(`Delete the saved settings "${p.name}"?`)) return;
+    setProfBusy(true);
+    try {
+      await deleteTenantAnalysisProfile(tenantId, p.profile_id);
+      setProfileId(null);
+      await loadProfiles(false);
+      setProfMsg(`Deleted "${p.name}"`);
+    } catch (e) {
+      setProfMsg(e?.message || 'Not deleted');
+    } finally {
+      setProfBusy(false);
+    }
+  };
 
   // Poll an open run until it finishes, then refresh the page data.
   useEffect(() => {
@@ -200,10 +262,8 @@ export function TenantAnalysisPage() {
     setStarting(true);
     setError('');
     try {
-      const options = chosen.includes('lowmargin')
-        ? { lowmargin_from: lmFrom, lowmargin_to: lmTo, lowmargin_bands: lmBands.length ? lmBands : ['below5'], lowmargin_min_sale: Number(lmMinSale) || 0 }
-        : null;
-      const r = await startTenantAnalysis(tenantId, wait, chosen, options);
+      const used = Object.fromEntries(Object.entries(opts).filter(([k]) => chosen.includes(k)));
+      const r = await startTenantAnalysis(tenantId, wait, chosen, Object.keys(used).length ? { section_opts: used } : null);
       setOpenRun(r.run);
       if (!r.created) setError('A run for this tenant is already open; showing it.');
       load();
@@ -276,6 +336,7 @@ export function TenantAnalysisPage() {
               <span className="ms-note">The store summary page is always included. Tick only what you need; the PDF and Excel hold just those reports.</span>
               <button type="button" className="ntm-button" onClick={() => setPicked(sectionList.map((x) => x.key))}>All</button>
               <button type="button" className="ntm-button" onClick={() => setPicked(null)}>Default</button>
+              <button type="button" className="ntm-button" onClick={() => setShowReport((v) => !v)}>{showReport ? 'Hide report settings' : 'Report settings'}</button>
             </div>
             <div className="ta-sections__grid">
               {sectionList.map((x) => (
@@ -285,31 +346,10 @@ export function TenantAnalysisPage() {
                 </label>
               ))}
             </div>
-            {chosen.includes('lowmargin') ? (
-              <div className="ta-lm">
-                <span className="ta-lm__title">Low margin products</span>
-                <label className="ta-lm__field">From
-                  <input type="date" value={lmFrom} max={lmTo} onChange={(ev) => setLmFrom(ev.target.value)} />
-                </label>
-                <label className="ta-lm__field">To
-                  <input type="date" value={lmTo} min={lmFrom} max={isoDay(0)} onChange={(ev) => setLmTo(ev.target.value)} />
-                </label>
-                <span className="ta-lm__bands">
-                  {LM_BANDS.map(([key, label]) => (
-                    <label key={key} className="ta-check">
-                      <input type="checkbox" checked={lmBands.includes(key)}
-                        onChange={() => setLmBands((cur) => LM_BANDS.map(([k]) => k).filter((k) => (k === key ? !cur.includes(k) : cur.includes(k))))} />
-                      <span>{label}</span>
-                    </label>
-                  ))}
-                </span>
-                <button type="button" className="ntm-button" onClick={() => setLmBands(['neg', '0-2', '2-5'])}>Below 5%</button>
-                <button type="button" className="ntm-button" onClick={() => setLmBands(['neg', '0-2', '2-5', '5-10'])}>Up to 10%</button>
-                <label className="ta-lm__field">Min sale {'\u20b9'}
-                  <input type="number" min="0" step="100" value={lmMinSale} onChange={(ev) => setLmMinSale(ev.target.value)} />
-                </label>
-                <span className="ms-note">Period up to the last 365 days. Rate, MRP, discount and purchase-cost changes in the period are listed with each item.</span>
-              </div>
+            {showReport ? (
+              <ReportSettings sectionList={sectionList} chosen={chosen} fields={data?.section_fields || {}} opts={opts} setOpts={setOpts}
+                profiles={profiles} profileId={profileId} onPickProfile={pickProfile} onSave={saveProfile} onDelete={deleteProfile}
+                busy={profBusy} message={profMsg} />
             ) : null}
           </div>
         ) : null}

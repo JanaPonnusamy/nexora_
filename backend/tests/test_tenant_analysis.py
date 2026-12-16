@@ -197,3 +197,18 @@ def test_rate_change_same_supplier_by_name():
     assert rc.loc[2, "kind"] == "Rate up, same PTR" and rc.loc[2, "impact"] == pytest.approx(50.0)
     assert rc.loc[3, "kind"] == "Rate down" and rc.loc[3, "impact"] == pytest.approx(-5.0)
     assert rc.loc[6, "kind"] == "Scheme (free goods) changed"
+
+
+def test_report_options_and_periods():
+    from modules.tenant_analysis import service
+    st = {"nil_min_bills": 4, "section_opts": {"nil": {"recent_days": 20}, "rate": {"period": {"from": "2026-10-01", "to": "2026-10-31"}},
+                                               "month": {"period": {"from": "2026-11", "to": "2026-07"}}}}
+    assert engine.sopt(st, "nil", "min_bills", 3) == 4 and engine.sopt(st, "nil", "recent_days", 30) == 20
+    assert engine.period(st, "rate", ASOF) == (pd.Timestamp("2026-10-01").date(), pd.Timestamp("2026-10-31").date())
+    f, t = engine.period({}, "rate", pd.Timestamp("2026-12-15"), 90)
+    assert (t - f).days == 89
+    assert engine.month_span(st, "month") == (pd.Period("2026-07", "M"), pd.Period("2026-11", "M"))
+    clean = service.clean_section_opts({"nil": {"top_n": "12", "bogus": 1, "title": " Nil list "}, "lowmargin": {"bands": ["upto10"]},
+                                        "unknown": {"x": 1}, "salesman": {"month_a": "2026-11-05"}})
+    assert clean == {"nil": {"top_n": 12, "title": "Nil list"}, "lowmargin": {"bands": ["neg", "0-2", "2-5", "5-10"]},
+                     "salesman": {"month_a": "2026-11"}}

@@ -47,3 +47,17 @@
 .ta-lm__field input { height: 28px; padding: 0 6px; font-size: 13px; }
 .ta-lm__field input[type="number"] { width: 90px; }
 .ta-lm__bands { display: inline-flex; flex-wrap: wrap; gap: 6px 12px; }
+
+/* report settings: profiles bar + one block per ticked report */
+.ta-rs { display: grid; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--ntm-border, #d9d3c4); }
+.ta-rs__bar, .ta-rs__saveas { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.ta-rs__saveas { padding: 8px; border: 1px solid var(--ntm-border, #d9d3c4); border-radius: 6px; }
+.ta-rs__list { display: grid; gap: 6px; }
+.ta-rs__sec { border: 1px solid var(--ntm-border, #d9d3c4); border-radius: 6px; padding: 6px 10px; }
+.ta-rs__sec > summary { cursor: pointer; font-weight: 600; font-size: 13px; display: flex; gap: 8px; align-items: center; }
+.ta-rs__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 14px; padding-top: 8px; }
+.ta-rs__field { display: grid; gap: 3px; font-size: 12px; }
+.ta-rs__field input, .ta-rs__field textarea, .ta-rs__field select { font-size: 13px; padding: 3px 6px; min-height: 28px; }
+.ta-rs__wide { grid-column: 1 / -1; }
+.ta-rs__range { grid-column: 1 / -1; }
+.ta-rs__inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }

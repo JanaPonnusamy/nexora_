@@ -204,9 +204,13 @@ def stock_ageing(ctx):
 
 
 # ---------------------------------------------------------------- 3. rate difference
-def rate_difference(ctx, days=90, low=0.6, high=1.6):
+def rate_difference(ctx, days=90, low=0.6, high=1.6, d_from=None, d_to=None):
     pu, p, asof, wh = ctx["pu"], ctx["p"], ctx["asof"], ctx["wh"]
-    r = pu[(pu.ser == "IV") & (pu.grndate > asof - pd.Timedelta(days=days)) & (pu.qty > 0) & (pu.cost > 0) & (pu.mrp > 0)].copy()
+    if d_from is not None:
+        win = (pu.grndate >= pd.Timestamp(d_from)) & (pu.grndate < pd.Timestamp(d_to) + pd.Timedelta(days=1))
+    else:
+        win = pu.grndate > asof - pd.Timedelta(days=days)
+    r = pu[(pu.ser == "IV") & win & (pu.qty > 0) & (pu.cost > 0) & (pu.mrp > 0)].copy()
     r = r.merge(p[["st", "pc", "name", "key"]], on=["st", "pc"], how="left")
     r = r[r.key.fillna("") != ""]
     r["wh_own"] = r.own
@@ -421,7 +425,7 @@ def excess_stock(ctx, keep_days=30):
 
 
 # ---------------------------------------------------------------- 6. month comparison
-def month_compare(ctx, months=6):
+def month_compare(ctx, months=6, m_from=None, m_to=None):
     """Sale value, gross margin (monthly statistics) and purchases (bill lines, amount paid; own-warehouse part in its own column) per store and month."""
     fr, pu, asof = ctx["fr"], ctx["pu"], ctx["asof"]
     m = fr["months"].copy()
@@ -433,7 +437,11 @@ def month_compare(ctx, months=6):
     own = b[b.own].groupby(["st", "m"]).v.sum().rename("own_purchase")
     t = m.join(pur, how="outer").join(own, how="left").fillna(0).reset_index()
     last = asof.to_period("M")
-    keep = sorted(x for x in t.m.unique() if x <= last)[-months:]
+    keep = sorted(x for x in t.m.unique() if x <= last)
+    if m_from is not None or m_to is not None:
+        keep = [x for x in keep if (m_from is None or x >= m_from) and (m_to is None or x <= m_to)]
+    else:
+        keep = keep[-months:]
     t = t[t.m.isin(keep)].copy()
     t["gp"] = t.sale - t.cost
     t["gp_pct"] = np.where(t.sale > 0, t.gp / t.sale.replace(0, np.nan) * 100, np.nan)
@@ -442,15 +450,15 @@ def month_compare(ctx, months=6):
 
 
 # ---------------------------------------------------------------- 7. salesman bills and products
-def salesman(fr, asof, min_bills=10):
+def salesman(fr, asof, min_bills=10, cur=None, prev=None):
     """Bills / lines / products per salesman (the salesman picked on the bill), last full month vs the one before.
     fr['salesman'] = st, rep, m (YYYY-MM), bills, lines, products; fr['reps'] = st, rep, rname."""
     s = fr.get("salesman")
     if s is None or s.empty:
         return None
     asof = pd.Timestamp(asof)
-    cur = asof.to_period("M") - 1
-    prev = cur - 1
+    cur = pd.Period(cur, "M") if cur is not None else asof.to_period("M") - 1
+    prev = pd.Period(prev, "M") if prev is not None else cur - 1
     s = s.copy()
     s["m"] = pd.PeriodIndex(s.m.astype(str), freq="M")
     names = fr.get("reps")
@@ -511,15 +519,16 @@ def supplier_key(n):
     return re.sub(r"[^A-Z0-9]", "", n)
 
 
-def suppliers(ctx, days=90, top=30, high_pattern=""):
+def suppliers(ctx, days=90, top=30, high_pattern="", d_from=None, d_to=None):
     """Purchases of the retail stores by supplier (the same supplier at different stores merged by name; the own
     warehouse incl. transfers in and the sister stores as one row each). Purchase = amount paid. Discount = PTR value
     of the paid units minus the amount paid (the bill discount). Last column: how much of each supplier's items the
     high-discount suppliers (settings.high_discount_pattern) also supply to the stores. The warehouse's own buying is
     the goods it later supplies to the stores, so only the stores' purchases are added up."""
     pu, p, asof = ctx["pu"], ctx["p"], ctx["asof"]
-    start = asof - pd.Timedelta(days=days)
-    b = pu[(pu.ser != "PR") & (pu.qty > 0) & (pu.grndate > start) & (pu.grndate <= asof) & pu.st.isin(ctx["retail"])].copy()
+    start = pd.Timestamp(d_from) - pd.Timedelta(days=1) if d_from is not None else asof - pd.Timedelta(days=days)
+    end = pd.Timestamp(d_to) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1) if d_to is not None else asof
+    b = pu[(pu.ser != "PR") & (pu.qty > 0) & (pu.grndate > start) & (pu.grndate <= end) & pu.st.isin(ctx["retail"])].copy()
     b = b.merge(p[["st", "pc", "key"]], on=["st", "pc"], how="left")
     pp = pd.to_numeric(b["pp"], errors="coerce").fillna(0) if "pp" in b else pd.Series(0.0, index=b.index)
     b["base"] = np.maximum(pp * b.qty, b.v)
@@ -550,7 +559,7 @@ def suppliers(ctx, days=90, top=30, high_pattern=""):
     items = b[b.at_hd].merge(p[["st", "pc", "name"]], on=["st", "pc"], how="left").groupby(["supplier", "name"]).agg(
         stores=("st", lambda v: ", ".join(sorted(set(v)))), qty=("qty", "sum"), value=("v", "sum")).reset_index()
     hd_names = list(g[g.is_hd].supplier)
-    return dict(all=g, top=top, total=tot, days=days, start=start + pd.Timedelta(days=1), end=asof, high_pattern=high_pattern,
+    return dict(all=g, top=top, total=tot, days=days, start=start + pd.Timedelta(days=1), end=end, high_pattern=high_pattern,
                 hd_names=hd_names, own_label=own_label, hd_items=items.sort_values(["supplier", "value"], ascending=[True, False]))
 
 
@@ -592,6 +601,55 @@ SECTION_KEYS = [k for k, _ in SECTIONS]
 DEFAULT_SECTIONS = ["nil", "ageing", "rate", "margin"]
 
 
+# What a run or a saved report profile can set per report (MediQ builds the form from this). Every report also takes
+# "title" and "intro" (the wording on its first page). kind: int | text | date_range | month_range | month | bands.
+SECTION_FIELDS = {
+    "nil": [("top_n", "Items per store in the PDF", "int", 25), ("min_bills", "Min bills in 90 days", "int", 3),
+            ("recent_days", "Sold within the last (days)", "int", 30)],
+    "ageing": [("top_n", "Items per store in the PDF", "int", 25)],
+    "excess": [("top_n", "Items in the PDF", "int", 30), ("keep_days", "Days of stock to keep", "int", 30)],
+    "month": [("period", "Months (blank = last 6)", "month_range", None)],
+    "salesman": [("month_a", "Month (blank = last full month)", "month", None), ("month_b", "Compared with (blank = the month before)", "month", None),
+                 ("min_bills", "List salesmen with at least (bills)", "int", 10)],
+    "suppliers": [("period", "Purchase dates (blank = last 90 days)", "date_range", None), ("top", "Suppliers listed", "int", 30)],
+    "rate": [("period", "Bill dates (blank = last 90 days)", "date_range", None), ("top_n", "Lines in the PDF", "int", 50)],
+    "margin": [("period", "Months in the table (blank = last 6)", "month_range", None), ("top_n", "Items below cost in the PDF", "int", 30)],
+    "lowmargin": [("period", "Sale dates (blank = last 90 days)", "date_range", None), ("bands", "Margin bands", "bands", ["neg", "0-2", "2-5"]),
+                  ("min_sale", "Min sale in the period (\u20b9)", "int", 500), ("top_n", "Items per band in the PDF", "int", 40)],
+    "rg": [("period", "Sale dates (blank = last full month)", "date_range", None)],
+}
+_LEGACY = {("nil", "min_bills"): "nil_min_bills", ("nil", "recent_days"): "nil_recent_days", ("excess", "keep_days"): "excess_keep_days",
+           ("salesman", "min_bills"): "salesman_min_bills", ("suppliers", "top"): "supplier_top", ("lowmargin", "bands"): "lowmargin_bands",
+           ("lowmargin", "min_sale"): "lowmargin_min_sale"}
+
+
+def sopt(settings, key, name, default=None):
+    """A report option: the run's / profile's section_opts first, then the tenant's older flat setting, then the default."""
+    v = (((settings or {}).get("section_opts") or {}).get(key) or {}).get(name)
+    if v in (None, "", [], {}):
+        lk = _LEGACY.get((key, name))
+        v = (settings or {}).get(lk) if lk else None
+    return default if v in (None, "", [], {}) else v
+
+
+def period(settings, key, asof, days=90):
+    """(from, to) dates of a report's date range; blank = the `days` days up to asof."""
+    p = sopt(settings, key, "period") or {}
+    to = pd.Timestamp(p.get("to") or asof).normalize()
+    fr = pd.Timestamp(p["from"]).normalize() if p.get("from") else to - pd.Timedelta(days=days - 1)
+    return (min(fr, to).date(), max(fr, to).date())
+
+
+def month_span(settings, key):
+    """(from, to) months of a report's month range; None = not set."""
+    p = sopt(settings, key, "period") or {}
+    f = pd.Period(str(p["from"])[:7], "M") if p.get("from") else None
+    t = pd.Period(str(p["to"])[:7], "M") if p.get("to") else None
+    if f is not None and t is not None and f > t:
+        f, t = t, f
+    return f, t
+
+
 def pick_sections(sections):
     """Valid keys in report order; None / empty = the default set."""
     want = {str(x).strip().lower() for x in (sections or [])}
@@ -604,24 +662,29 @@ def run_all(frames, settings, asof, log=print, sections=None):
     ctx = prepare(frames, settings, asof)
     for c, src, lo, hi in ctx["blocks"]:
         log(f"dropped {c} codes {lo}-{hi - 1}: stale copy of {src}")
-    nil, stopped = nil_stock(ctx, settings.get("nil_min_bills", 3), settings.get("nil_recent_days", 30))
+    nil, stopped = nil_stock(ctx, int(sopt(settings, "nil", "min_bills", 3)), int(sopt(settings, "nil", "recent_days", 30)))
     ageing = stock_ageing(ctx)
-    rate = rate_difference(ctx, settings.get("rate_days", 90))
+    r_from, r_to = period(settings, "rate", asof, int(settings.get("rate_days") or 90))
+    rate = rate_difference(ctx, d_from=r_from, d_to=r_to)
     mg = margin(ctx)
     summ = summary(ctx, nil, ageing, rate, mg)
     log(f"nil {len(nil)}, ageing items {len(ageing)}, rate lines {len(rate)}, margin items {len(mg['items'])}")
-    res = dict(ctx=ctx, nil=nil, stopped=stopped, ageing=ageing, rate=rate, margin=mg, summary=summ, sections=sections)
+    res = dict(ctx=ctx, nil=nil, stopped=stopped, ageing=ageing, rate=rate, margin=mg, summary=summ, sections=sections,
+               settings=settings, periods={"rate": (r_from, r_to)})
     if "excess" in sections:
-        res["excess"] = excess_stock(ctx, settings.get("excess_keep_days", 30))
+        res["excess"] = excess_stock(ctx, int(sopt(settings, "excess", "keep_days", 30)))
         log(f"excess items {len(res['excess'])}")
     if "month" in sections:
-        res["month"] = month_compare(ctx, settings.get("month_count", 6))
+        m_from, m_to = month_span(settings, "month")
+        res["month"] = month_compare(ctx, int(settings.get("month_count") or 6), m_from, m_to)
     if "salesman" in sections:
-        res["salesman"] = salesman(frames, asof, settings.get("salesman_min_bills", 10))
+        res["salesman"] = salesman(frames, asof, int(sopt(settings, "salesman", "min_bills", 10)),
+                                   sopt(settings, "salesman", "month_a"), sopt(settings, "salesman", "month_b"))
     if "ratechange" in sections:
         res["ratechange"] = rate_change(ctx, settings.get("rate_days", 90))
         log(f"rate changes {len(res['ratechange'])}")
     if "suppliers" in sections:
-        res["suppliers"] = suppliers(ctx, settings.get("supplier_days", 90), settings.get("supplier_top", 30),
-                                     settings.get("high_discount_pattern", ""))
+        s_from, s_to = period(settings, "suppliers", asof, int(settings.get("supplier_days") or 90))
+        res["suppliers"] = suppliers(ctx, top=int(sopt(settings, "suppliers", "top", 30)),
+                                     high_pattern=settings.get("high_discount_pattern", ""), d_from=s_from, d_to=s_to)
     return res

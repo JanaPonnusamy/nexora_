@@ -33,7 +33,20 @@ CREATE TABLE dbo.tenant_analysis_runs (
 IF COL_LENGTH('dbo.tenant_analysis_runs', 'sections') IS NULL
     ALTER TABLE dbo.tenant_analysis_runs ADD sections nvarchar(400) NULL;
 IF COL_LENGTH('dbo.tenant_analysis_runs', 'options') IS NULL
-    ALTER TABLE dbo.tenant_analysis_runs ADD options nvarchar(2000) NULL;
+    ALTER TABLE dbo.tenant_analysis_runs ADD options nvarchar(max) NULL;
+IF COL_LENGTH('dbo.tenant_analysis_runs', 'options') <> -1
+    ALTER TABLE dbo.tenant_analysis_runs ALTER COLUMN options nvarchar(max) NULL;
+IF OBJECT_ID('dbo.tenant_analysis_profiles') IS NULL
+CREATE TABLE dbo.tenant_analysis_profiles (
+    profile_id varchar(40) NOT NULL PRIMARY KEY,
+    tenant_id varchar(40) NOT NULL,
+    owner nvarchar(100) NULL,            -- NULL = shared with the tenant's super admins; else this user's own
+    name nvarchar(100) NOT NULL,
+    body nvarchar(max) NULL,             -- {"sections": [...], "section_opts": {...}}
+    is_default bit NOT NULL DEFAULT 0,
+    updated_at datetime NOT NULL DEFAULT GETDATE(),
+    updated_by nvarchar(100) NULL
+);
 """
 
 # Starting settings for tenants already analysed by hand (Dec 2026). Editable from MediQ.
@@ -101,6 +114,49 @@ def all_settings(cur):
         except ValueError:
             pass
     return out
+
+
+# ---------------------------------------------------------------- saved report profiles
+def list_profiles(cur, tenant_id, user):
+    ensure(cur)
+    cur.execute("""SELECT profile_id, owner, name, body, is_default, updated_at, updated_by FROM dbo.tenant_analysis_profiles
+                   WHERE tenant_id = ? AND (owner IS NULL OR owner = ?) ORDER BY CASE WHEN owner IS NULL THEN 0 ELSE 1 END, name""",
+                tenant_id, user)
+    out = []
+    for r in cur.fetchall():
+        try:
+            body = json.loads(r[3]) if r[3] else {}
+        except ValueError:
+            body = {}
+        out.append({"profile_id": r[0], "scope": "tenant" if r[1] is None else "user", "name": r[2], "body": body,
+                    "is_default": bool(r[4]), "updated_at": None if r[5] is None else str(r[5]), "updated_by": r[6]})
+    return out
+
+
+def save_profile(cur, tenant_id, user, name, scope, body, is_default=False, profile_id=None):
+    ensure(cur)
+    owner = None if scope == "tenant" else user
+    who, args = ("owner IS NULL", ()) if owner is None else ("owner = ?", (owner,))
+    if not profile_id:
+        cur.execute(f"SELECT profile_id FROM dbo.tenant_analysis_profiles WHERE tenant_id = ? AND name = ? AND {who}", tenant_id, name, *args)
+        row = cur.fetchone()
+        profile_id = row[0] if row else str(uuid.uuid4()).upper()
+    if is_default:
+        cur.execute(f"UPDATE dbo.tenant_analysis_profiles SET is_default = 0 WHERE tenant_id = ? AND {who}", tenant_id, *args)
+    cur.execute("""MERGE dbo.tenant_analysis_profiles AS t USING (SELECT ? AS profile_id) AS s ON t.profile_id = s.profile_id
+                   WHEN MATCHED THEN UPDATE SET name = ?, owner = ?, body = ?, is_default = ?, updated_at = GETDATE(), updated_by = ?
+                   WHEN NOT MATCHED THEN INSERT (profile_id, tenant_id, owner, name, body, is_default, updated_by)
+                        VALUES (?, ?, ?, ?, ?, ?, ?);""",
+                profile_id, name, owner, json.dumps(body), 1 if is_default else 0, user,
+                profile_id, tenant_id, owner, name, json.dumps(body), 1 if is_default else 0, user)
+    return profile_id
+
+
+def delete_profile(cur, profile_id, tenant_id, user):
+    ensure(cur)
+    cur.execute("DELETE FROM dbo.tenant_analysis_profiles WHERE profile_id = ? AND tenant_id = ? AND (owner IS NULL OR owner = ?)",
+                profile_id, tenant_id, user)
+    return cur.rowcount
 
 
 def create_run(cur, tenant_id, user, wait_for_sync, trigger="MANUAL", sections=None, options=None):

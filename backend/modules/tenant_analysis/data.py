@@ -133,7 +133,7 @@ def change_events(cur, tenant_id, pairs, d_from, d_to, log=print):
     return ev
 
 
-def load(cur, tenant_id, asof: dt.date, log=print, sections=()):
+def load(cur, tenant_id, asof: dt.date, log=print, sections=(), salesman_months=()):
     """All frames the engine needs. asof = analysis date (sales windows end here).
     sections adds the frames only some reports need (salesman)."""
     a = asof.isoformat()
@@ -195,7 +195,8 @@ def load(cur, tenant_id, asof: dt.date, log=print, sections=()):
     if "salesman" in sections:
         # The salesman picked on the bill (DeliverySalesRep in the head-office copy). Lines are de-duplicated on
         # their content like the sales frame; return / adjustment series are left out.
-        first = (pd.Timestamp(asof).to_period("M") - 2).to_timestamp().date().isoformat()
+        months = [pd.Period(str(m)[:7], "M") for m in salesman_months if m] or [pd.Timestamp(asof).to_period("M") - 2]
+        first = (min(months + [pd.Timestamp(asof).to_period("M") - 2])).to_timestamp().date().isoformat()
         q("salesman", f"""SELECT st, rep, m, COUNT(DISTINCT bk) bills, COUNT(*) lines, COUNT(DISTINCT pc) products FROM (
               SELECT DISTINCT s.store_code st, LTRIM(RTRIM(CAST(h.DeliverySalesRep AS varchar(20)))) rep,
                      CONVERT(char(7), h.BillDate, 120) m, CONCAT(RTRIM(h.SeriesName), '|', h.BNumber) bk,

@@ -83,8 +83,81 @@ def status(tenant_ref):
     stores = [{"store_code": r.st, "store_name": names.get(r.st) or r.store_name, "is_active": bool(r.is_active),
                "last_completed": None if r.last_completed is None else str(r.last_completed), "open_runs": int(r.open_runs)}
               for r in sync.itertuples()]
+    fields = {k: [{"name": n, "label": l, "kind": kd, "default": engine.sopt(settings, k, n, d)} for n, l, kd, d in v]
+              for k, v in engine.SECTION_FIELDS.items()}
     return {"tenant_id": tid, "tenant_code": code, "tenant_name": name, "stores": stores, "settings": settings, "runs": runs,
-            "sections": [{"key": k, "label": v} for k, v in engine.SECTIONS], "default_sections": engine.DEFAULT_SECTIONS}
+            "sections": [{"key": k, "label": v} for k, v in engine.SECTIONS], "default_sections": engine.DEFAULT_SECTIONS,
+            "section_fields": fields}
+
+
+def profiles(tenant_ref, user):
+    conn, cur = _cur()
+    try:
+        tid, _, _ = data.tenant(cur, tenant_ref)
+        out = repo.list_profiles(cur, tid, user)
+        _commit(conn)
+        return out
+    finally:
+        conn.close()
+
+
+def save_profile(tenant_ref, user, name, scope, body, is_default=False, profile_id=None):
+    body = {"sections": engine.pick_sections((body or {}).get("sections")),
+            "section_opts": clean_section_opts((body or {}).get("section_opts"))}
+    conn, cur = _cur()
+    try:
+        tid, _, _ = data.tenant(cur, tenant_ref)
+        pid = repo.save_profile(cur, tid, user, (name or "").strip()[:100] or "My report", "tenant" if scope == "tenant" else "user",
+                                body, is_default, profile_id)
+        _commit(conn)
+        return pid
+    finally:
+        conn.close()
+
+
+def delete_profile(tenant_ref, user, profile_id):
+    conn, cur = _cur()
+    try:
+        tid, _, _ = data.tenant(cur, tenant_ref)
+        n = repo.delete_profile(cur, profile_id, tid, user)
+        _commit(conn)
+        return n
+    finally:
+        conn.close()
+
+
+def clean_section_opts(so):
+    """Keeps only the known options of each report, with the right types (from engine.SECTION_FIELDS)."""
+    out = {}
+    for key, given in (so or {}).items():
+        if key not in engine.SECTION_FIELDS or not isinstance(given, dict):
+            continue
+        o = {}
+        for n in ("title", "intro"):
+            if str(given.get(n) or "").strip():
+                o[n] = str(given[n]).strip()[:600]
+        for n, _l, kind, _d in engine.SECTION_FIELDS[key]:
+            v = given.get(n)
+            if v in (None, "", [], {}):
+                continue
+            try:
+                if kind == "int":
+                    o[n] = max(0, int(float(v)))
+                elif kind == "text":
+                    o[n] = str(v)[:300]
+                elif kind == "month":
+                    o[n] = str(pd.Period(str(v)[:7], "M"))
+                elif kind == "month_range":
+                    o[n] = {k: str(pd.Period(str(v[k])[:7], "M")) for k in ("from", "to") if v.get(k)}
+                elif kind == "date_range":
+                    o[n] = {k: pd.Timestamp(v[k]).date().isoformat() for k in ("from", "to") if v.get(k)}
+                elif kind == "bands":
+                    o[n] = [b[0] for b in engine.lm_bands(v)]
+            except (ValueError, TypeError, AttributeError):
+                continue
+        if o:
+            out[key] = o
+    return out
 
 
 def settings_for(tenant_ref):
@@ -123,7 +196,7 @@ def get_run(run_id, with_paths=False):
 
 
 # ---------------------------------------------------------------- run
-RUN_OPTIONS = ("lowmargin_from", "lowmargin_to", "lowmargin_bands", "lowmargin_min_sale")
+RUN_OPTIONS = ("lowmargin_from", "lowmargin_to", "lowmargin_bands", "lowmargin_min_sale", "section_opts")
 
 
 def clean_options(options):
@@ -136,6 +209,8 @@ def clean_options(options):
         o["lowmargin_bands"] = [b[0] for b in engine.lm_bands(o["lowmargin_bands"])]
     if "lowmargin_min_sale" in o:
         o["lowmargin_min_sale"] = float(o["lowmargin_min_sale"])
+    if "section_opts" in o:
+        o["section_opts"] = clean_section_opts(o["section_opts"])
     return o
 
 
@@ -229,12 +304,14 @@ def _execute(run_id):
             _active.discard(run_id)
 
 
-def _rg(tenant_id, asof, log):
-    """RG Life Sciences sales of the last full month (summary + products) from the Reports module."""
+def _rg(tenant_id, asof, log, d_from=None, d_to=None):
+    """RG Life Sciences sales (summary + products) from the Reports module: the chosen dates, else the last full month."""
     try:
         from modules.reports import rg_sales
         last = pd.Timestamp(asof).to_period("M") - 1
         a, b = last.start_time.date().isoformat(), last.end_time.date().isoformat()
+        if d_from is not None:
+            a, b = pd.Timestamp(d_from).date().isoformat(), pd.Timestamp(d_to).date().isoformat()
         out = {k: rg_sales.sales_report(tenant_id, a, b, view=k) for k in ("summary", "products")}
         log("RG Life sales read")
         return out
@@ -261,22 +338,26 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
         asof = asof or dt.date.today()
         sync = data.sync_status(cur, tid)
         sections = engine.pick_sections(sections or settings.get("sections"))
-        frames = data.load(cur, tid, asof, log, sections=sections)
+        frames = data.load(cur, tid, asof, log, sections=sections,
+                           salesman_months=[engine.sopt(settings, "salesman", "month_a"), engine.sopt(settings, "salesman", "month_b")])
     finally:
         conn.close()
     res = engine.run_all(frames, settings, asof, log, sections=sections)
     if "lowmargin" in sections:
         a = pd.Timestamp(asof)
-        d_to = pd.Timestamp(settings.get("lowmargin_to") or a).date()
-        d_from = pd.Timestamp(settings.get("lowmargin_from") or (pd.Timestamp(d_to) - pd.Timedelta(days=int(settings.get("lowmargin_days") or 90) - 1))).date()
+        if engine.sopt(settings, "lowmargin", "period"):
+            d_from, d_to = engine.period(settings, "lowmargin", a, int(settings.get("lowmargin_days") or 90))
+        else:
+            d_to = pd.Timestamp(settings.get("lowmargin_to") or a).date()
+            d_from = pd.Timestamp(settings.get("lowmargin_from") or (pd.Timestamp(d_to) - pd.Timedelta(days=int(settings.get("lowmargin_days") or 90) - 1))).date()
         if d_from > d_to:
             d_from, d_to = d_to, d_from
         conn = (conn_factory or get_connection)()
         try:
             cur = conn.cursor()
             lm = data.low_margin_lines(cur, tid, d_from, d_to, log)
-            res["lowmargin"] = engine.low_margin(res["ctx"], lm, engine.lm_bands(settings.get("lowmargin_bands")), d_from, d_to,
-                                                 float(settings.get("lowmargin_min_sale") or 0))
+            res["lowmargin"] = engine.low_margin(res["ctx"], lm, engine.lm_bands(engine.sopt(settings, "lowmargin", "bands")), d_from, d_to,
+                                                 float(engine.sopt(settings, "lowmargin", "min_sale", 500)))
             it = res["lowmargin"]["items"]
             pairs = list(it.head(3000)[["st", "pc"]].itertuples(index=False, name=None)) if len(it) else []
             engine.attach_changes(res["lowmargin"], data.change_events(cur, tid, pairs, d_from, d_to, log))
@@ -292,7 +373,8 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
             conn.close()
         res["below_cost"] = engine.below_cost_causes(res["ctx"], res["margin"]["below"].head(200), det)
     if "rg" in sections:
-        res["rg"] = _rg(tid, asof, log)
+        rp = engine.sopt(settings, "rg", "period")
+        res["rg"] = _rg(tid, asof, log, *(engine.period(settings, "rg", asof, 30) if rp else (None, None)))
     ctx = res["ctx"]
     names = {**{r.st: r.store_name for r in frames["stores"].itertuples()}, **(settings.get("store_names") or {})}
     notes = []

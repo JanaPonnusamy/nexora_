@@ -1,7 +1,7 @@
 // Tenant Analysis (super admin): one run = nil stock, dead & non-moving stock,
 // rate difference and margin for every store of a tenant, as one PDF + one
 // Excel built on the HO by the Nexora engine (/api/tenant-analysis).
-import { apiGet, apiPost, apiPut } from '../api/client.js';
+import { apiDelete, apiGet, apiPost, apiPut } from '../api/client.js';
 import { resolveApiBaseUrl } from './settingsStore.js';
 import { getSession } from './sessionStore.js';
 import { hoRoutingHeaders } from './hoRouting.js';
@@ -19,6 +19,20 @@ export function startTenantAnalysis(tenantId, waitForSync, sections, options) {
     sections: sections && sections.length ? sections : null,
     options: options || null,
   });
+}
+
+export function tenantAnalysisProfiles(tenantId) {
+  return apiGet(`/api/tenant-analysis/profiles?tenant_id=${enc(tenantId)}`);
+}
+
+export function saveTenantAnalysisProfile(tenantId, { name, scope, isDefault, profileId, body }) {
+  return apiPost('/api/tenant-analysis/profiles', {
+    tenant_id: tenantId, name, scope: scope || 'user', is_default: Boolean(isDefault), profile_id: profileId || null, body,
+  });
+}
+
+export function deleteTenantAnalysisProfile(tenantId, profileId) {
+  return apiDelete(`/api/tenant-analysis/profiles/${enc(profileId)}?tenant_id=${enc(tenantId)}`);
 }
 
 export function tenantAnalysisRun(runId) {

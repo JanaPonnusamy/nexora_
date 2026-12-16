@@ -100,6 +100,33 @@ def get_file(run_id: str, kind: str, user: dict = Depends(require_super_admin)):
     return FileResponse(path, media_type=_TYPES[kind], filename=os.path.basename(path))
 
 
+class ProfileRequest(BaseModel):
+    tenant_id: str
+    name: str
+    scope: str = "user"                  # "user" = only me, "tenant" = every super admin of the tenant
+    is_default: bool = False
+    profile_id: Optional[str] = None
+    body: dict = {}                      # {"sections": [...], "section_opts": {...}}
+
+
+@router.get("/profiles")
+def get_profiles(tenant_id: str = Query(...), user: dict = Depends(require_super_admin)):
+    return {"profiles": service.profiles(_tenant(user, tenant_id), _who(user))}
+
+
+@router.post("/profiles")
+def post_profile(body: ProfileRequest, user: dict = Depends(require_super_admin)):
+    pid = service.save_profile(_tenant(user, body.tenant_id), _who(user), body.name, body.scope, body.body, body.is_default, body.profile_id)
+    return {"profile_id": pid}
+
+
+@router.delete("/profiles/{profile_id}")
+def remove_profile(profile_id: str, tenant_id: str = Query(...), user: dict = Depends(require_super_admin)):
+    if not service.delete_profile(_tenant(user, tenant_id), _who(user), profile_id):
+        raise HTTPException(status_code=404, detail="Profile not found")
+    return {"deleted": profile_id}
+
+
 @router.get("/settings")
 def get_settings(tenant_id: str = Query(...), user: dict = Depends(require_super_admin)):
     return service.settings_for(_tenant(user, tenant_id))
