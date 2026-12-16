@@ -6,8 +6,11 @@ const { secureWebPreferences, isNavigationAllowed } = require('../security/windo
 const { registerIpcHandlers } = require('../ipc/registerHandlers.cjs');
 const webPanel = require('./webPanel.cjs');
 
+// Not under %TEMP%: the 6-hourly temp janitor deleted the running profile's
+// HTTP cache, every module loaded afterwards failed (ERR_CACHE_READ_FAILURE)
+// and Legacy Order Min/Max and the supplier pick went dead (2026-12-16).
 if (!app.isPackaged) {
-  app.setPath('userData', path.join(app.getPath('temp'), 'nextech-mediq-dev'));
+  app.setPath('userData', path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'nextech-mediq-dev'));
 }
 
 app.commandLine.appendSwitch('disable-gpu');

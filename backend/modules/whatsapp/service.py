@@ -459,8 +459,15 @@ def _kill_orphan_firefox(session_dir: Path) -> None:
 def _context_alive(entry: dict[str, Any] | None) -> bool:
     if not entry:
         return False
+    # page.url is cached and never raises, so a Firefox that had died still
+    # looked alive: every send and the order-image drain failed with "Target
+    # page, context or browser has been closed" until a restart (2026-12-16,
+    # five order images left unsent). Ask the browser itself.
     try:
-        _ = entry["page"].url
+        page = entry["page"]
+        if page.is_closed():
+            return False
+        page.evaluate("1")
         return True
     except Exception:
         return False
