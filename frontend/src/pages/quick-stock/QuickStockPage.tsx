@@ -23,6 +23,10 @@ function isNmwStore(storeCode: string | null | undefined) {
 export default function QuickStockPage() {
   const auth = useContext(AuthContext)
   const mediqSession = auth?.host === NEXTECH_MEDIQ_HOST && auth.isAuthenticated
+  // Inside MediQ the top-bar tenant/HO picker owns the tenant (its HO routing
+  // already sends every call to that tenant's HO), so the page follows it
+  // instead of defaulting to the first tenant of whichever HO answered.
+  const shellTenantId = mediqSession ? String(auth?.user?.tenant || '') : ''
   // NMW (warehouse) purchase/sales detail is super-admin-only; every user
   // still sees NMW's stock + MRP in the Store Grid, same as the supplier
   // stock client already shows a non-admin.
@@ -77,12 +81,16 @@ export default function QuickStockPage() {
       .listTenants()
       .then((rows) => {
         setTenants(rows)
-        if (rows.length) setTenantId((cur) => cur || rows[0].tenant_id)
+        if (rows.length) setTenantId((cur) => shellTenantId || cur || rows[0].tenant_id)
       })
       .catch(() => {
         if (!mediqSession) setUnlocked(false)
       })
-  }, [unlocked, mediqSession])
+  }, [unlocked, mediqSession, shellTenantId])
+
+  useEffect(() => {
+    if (shellTenantId) setTenantId(shellTenantId)
+  }, [shellTenantId])
 
   useEffect(() => {
     if (!unlocked || !tenantId) return
@@ -275,7 +283,7 @@ export default function QuickStockPage() {
         <label className="qs-check">
           <input type="checkbox" checked={onlyStock} onChange={(e) => setOnlyStock(e.target.checked)} /> In-stock only
         </label>
-        {tenants.length > 1 && (
+        {!shellTenantId && tenants.length > 1 && (
           <label className="qs-tenant">
             <select value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
               {tenants.map((t) => (

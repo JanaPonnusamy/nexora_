@@ -235,7 +235,8 @@ export function SupplierStockSalesPage() {
 
         {data ? (
           <div className="ms-note">
-            Stock is at cost (stock x item cost) on batches still in stock, with the supplier taken from the batch. Sales and margin are for {data.from} to {data.to} and follow
+            Stock is at cost (stock x item cost) on batches still in stock, with the supplier taken from the batch. A batch received as a warehouse transfer
+            (no supplier on the batch) is credited to the supplier carrying the warehouse's GST number. Sales and margin are for {data.from} to {data.to} and follow
             the batch each sale came from; margin = sales less cost of sales, and margin % is on sales. Sales contribution is the supplier's share of total sales in that table.
             Unticked "Show all suppliers": only the top {data.top_n} suppliers above {data.others_min_share}% of sales are listed and the rest are totalled under Others.
           </div>
