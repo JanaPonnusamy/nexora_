@@ -18,7 +18,7 @@ const AHEAD = 40;
 const BEHIND = 3;
 // Batch sizes: the rows right after the cursor come back first and fast.
 const CHUNKS = [2, 4, 8];
-const TTL_MS = 9 * 60 * 1000; // a little under the panel caches' 10 min
+const TTL_MS = 29 * 60 * 1000; // a little under the panel caches' 30 min
 
 const loaded = new Map(); // `${store}|${row.key}` -> when it was preloaded (or asked for)
 

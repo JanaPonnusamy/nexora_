@@ -18,7 +18,7 @@ from time import monotonic
 
 from modules.legacy_order import database, order_reason, repository
 
-CACHE_TTL = 10 * 60
+CACHE_TTL = 30 * 60  # matches the MediQ panel caches (owner 2026-12-16)
 MAX_CODES = 20
 WORKERS = 3
 PARTS = ("purchase", "sales", "monthly", "why", "suggestions", "network", "trends")

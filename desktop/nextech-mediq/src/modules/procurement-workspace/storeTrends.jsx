@@ -8,7 +8,7 @@ import { DETAIL_GET, detailFetch } from './detailQueue.js';
 import { TrendBars, TrendTip, fmtMonthLabel, trendMax } from './trendChart.jsx';
 
 const cache = new Map();
-const CACHE_MS = 10 * 60 * 1000;
+const CACHE_MS = 30 * 60 * 1000;
 const SERIES = [{ key: 'in', label: 'In', cls: 'in' }, { key: 'out', label: 'Out', cls: 'out' }, { key: 'stock', label: 'Stock', cls: 'stock' }];
 
 function loadTrends(tenantId, storeId, productCode, priority) {

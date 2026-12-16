@@ -17,7 +17,7 @@ const TAG_TITLE = {
 };
 
 const cache = new Map();
-const CACHE_MS = 10 * 60 * 1000;
+const CACHE_MS = 30 * 60 * 1000;
 
 // What a hook shows for `key` right now: its own state once it belongs to this
 // key, else a fresh cached answer (preloaded rows render on the first frame,

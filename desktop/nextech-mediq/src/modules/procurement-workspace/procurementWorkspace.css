@@ -1432,6 +1432,12 @@ button.pw-site-chip:disabled { cursor: default; }
 
 /* Product Summary panel: one compact tile grid (no half-empty columns). */
 .ow-panel.pw-facts-panel { flex: 0 0 auto; height: auto; padding: 6px 8px; }
+/* The Why / Why AI cards can run long: in the side dock the summary takes at
+   most ~38% of the screen height and scrolls, so Monthly Trend, Purchase / GRN and
+   Bill / Sales stay on screen (owner 2026-12-16). In the bottom dock it
+   scrolls inside the dock's height. */
+.pw-detail-panels > .ow-panel.pw-facts-panel { max-height: 38vh; overflow-y: auto; flex-shrink: 0; }
+.pw-bottom-dock > .ow-panel.pw-facts-panel { overflow-y: auto; }
 .pw-facts-panel .pw-dhead-main { gap: 4px; }
 .pw-facts-panel .pw-dhead-title { padding: 0; min-height: 0; }
 .pw-facts--tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); gap: 3px; margin: 0; }

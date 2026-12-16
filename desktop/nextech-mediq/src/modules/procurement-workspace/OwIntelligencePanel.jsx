@@ -10,7 +10,7 @@ import { DETAIL_GET, detailFetch, dropPrefetch, isSkipped, promote } from './det
 // session)` calls became direct service imports with `session` dropped.
 
 const owIntelCache = new Map();
-const OW_INTEL_TTL_MS = 10 * 60 * 1000;
+const OW_INTEL_TTL_MS = 30 * 60 * 1000; // history barely moves in a session (owner 2026-12-16: rows reloaded)
 function owIntelCacheGet(key) {
   const hit = owIntelCache.get(key);
   if (!hit) return null;
