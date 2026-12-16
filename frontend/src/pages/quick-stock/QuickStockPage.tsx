@@ -50,7 +50,7 @@ export default function QuickStockPage() {
   const [activeTargets, setActiveTargets] = useState<QuickStockColumnTarget[]>([])
   // Replaces the old "hide purchase" checkbox: the third band shows either
   // Sales or Purchase, never both at once, sharing one row of grid space.
-  const [detailMode, setDetailMode] = useState<'sales' | 'purchase'>('sales')
+  const [detailMode, setDetailMode] = useState<'sales' | 'purchase'>(superAdmin ? 'purchase' : 'sales')
   const [showLinks, setShowLinks] = useState(false)
   const [batchDrawer, setBatchDrawer] = useState<BatchDrawerState | null>(null)
   const debQuery = useDebouncedValue(query, 250)
@@ -151,7 +151,10 @@ export default function QuickStockPage() {
   const productsByStore = new Map<string, QuickStockProduct[]>(result.stores.map((s) => [s.store_id, s.products]))
   // Render every known branch frame always; only the rows inside change —
   // the grid of cards itself never appears/disappears based on search state.
-  const frames: { store_id: string; label: string; name: string | null; products: QuickStockProduct[] }[] = stores.map((s) => ({
+  // If the store list came back empty, fall back to the stores the search
+  // answered for, so results are never hidden behind a zero-column grid.
+  const shells: QuickStockStoreShell[] = stores.length ? stores : result.stores
+  const frames: { store_id: string; label: string; name: string | null; products: QuickStockProduct[] }[] = shells.map((s) => ({
     store_id: s.store_id,
     label: s.store_code ?? s.store_name ?? 'Store',
     name: s.store_name ?? null,
