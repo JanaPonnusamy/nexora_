@@ -295,11 +295,25 @@ def below_cost_causes(ctx, below, det):
                 chg[(s, c)] = f"{cs[i - 1]:g} → {cs[i]:g} on {pd.Timestamp(r_.grndate):%d-%m-%Y} ({str(r_.sname).strip()[:28]})"
                 break
     ev = det.get("events")
-    evs = {}
+    evs, off = {}, {}
     if ev is not None and len(ev):
         ev = ev.sort_values("et")
-        for (s, c), g in ev.groupby(["st", "pc"]):
+        ev["et"] = pd.to_datetime(ev.et)
+        # "DoNotCheckCostInBill-No:Yes" = the billing software's below-cost block switched off for the item
+        for r in ev[ev.descr.fillna("").str.contains("DoNotCheckCostInBill-No:Yes", regex=False)].itertuples():
+            off[(r.st, r.pc)] = (r.et, str(r.usr or "").strip())
+        rest = ev[~ev.descr.fillna("").str.contains("DoNotCheckCostInBill", regex=False)]      # that one has its own column
+        for (s, c), g in rest.groupby(["st", "pc"]):
             evs[(s, c)] = "; ".join(f"{pd.Timestamp(r.et):%d-%m-%Y} {str(r.usr or '').strip()}: {str(r.descr or '').strip()[:90]}" for r in g.tail(3).itertuples())
+    def _off(r):
+        o = off.get((r.st, r.pc))
+        if not o:
+            return ""
+        when = pd.to_datetime(r.t, errors="coerce")
+        gap = (when - o[0]).total_seconds() if pd.notna(when) else None
+        near = f", {gap:.0f} s before this bill" if gap is not None and 0 <= gap <= 600 else ""
+        return f"switched off {o[0]:%d-%m-%Y %H:%M} by {o[1]}{near}"
+    L["cost_check"] = [_off(r) for r in L.itertuples()]
     L["cost_change"] = [chg.get((s, c), "") for s, c in zip(L.st, L.pc)]
     L["change_log"] = [evs.get((s, c), "") for s, c in zip(L.st, L.pc)]
     L = L.sort_values(["st", "pc", "d"])
@@ -308,7 +322,8 @@ def below_cost_causes(ctx, below, det):
                   users=("usr", lambda v: ", ".join(sorted({str(x).strip() for x in v if str(x).strip()}))),
                   disc=("dpct", lambda v: ", ".join(f"{x:g}%" for x in sorted(set(v.round(1))))),
                   cause=("cause", lambda v: v.value_counts().index[0]), why=("why", "last"), last_bill=("bn", "last"),
-                  cost_change=("cost_change", "first"), change_log=("change_log", "first")).reset_index()
+                  cost_change=("cost_change", "first"), change_log=("change_log", "first"),
+                  cost_check=("cost_check", lambda v: next((x for x in v if "before this bill" in x), next((x for x in v if x), "")))).reset_index()
     items = items.merge(below[["st", "pc", "name", "gp"]], on=["st", "pc"], how="left").sort_values("gp")
     return dict(lines=L, items=items, has_log=det.get("has_log", False))
 

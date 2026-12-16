@@ -408,11 +408,19 @@ def build(res, meta, path, top_n=25):
                              "its purchase cost and the store's own change log (price / MRP / cost edits). Every bill line is in the Excel.")
             rows = []
             for i, r in enumerate(it_.head(30).itertuples()):
-                log_ = e(short(r.change_log, 120)) if r.change_log else ("no entry" if bc.get("has_log") else "log syncing")
+                log_ = e(short(r.change_log, 120)) if r.change_log else (DASH if bc.get("has_log") else "log syncing")
+                cc = e(r.cost_check) if r.cost_check else ("on" if bc.get("has_log") else "log syncing")
                 rows.append([str(i + 1), r.st, e(short(r.name, 30)), f"{int(r.bills)}<br/>{e(r.last_bill)} {dt(r.last)}", e(short(r.users, 22)),
-                             e(r.disc), rs(-r.gp), f"<b>{e(r.cause)}</b><br/>{e(r.why)}", e(r.cost_change) or DASH, log_])
-            story.append(T.table(["#", "Store", "Product", "Bills / last bill", "Billed by", "Disc %", "Net loss 90 d", "Cause", "Purchase cost change", "Change log (store)"],
-                                 rows, [3, 5, 16, 11, 9, 6, 6, 17, 13, 14], right=(6,), pad=1.4))
+                             e(r.disc), rs(-r.gp), f"<b>{e(r.cause)}</b><br/>{e(r.why)}", cc, e(r.cost_change) or DASH, log_])
+            story.append(T.table(["#", "Store", "Product", "Bills / last bill", "Billed by", "Disc %", "Net loss 90 d", "Cause", "Below-cost block",
+                                  "Purchase cost change", "Change log (store)"],
+                                 rows, [3, 5, 14, 10, 8, 5, 6, 15, 12, 11, 11], right=(6,), pad=1.4))
+            pr_ = ctx["p"]
+            if "nocost" in pr_:
+                nc = pr_[pr_.st.isin(ctx["retail"]) & (pd.to_numeric(pr_.nocost, errors="coerce").fillna(0) > 0)]
+                story += [P("Items the billing software lets staff sell below cost", H2), P(
+                    "The 'do not check cost in bill' switch on the product turns off the block on below-cost sales. " +
+                    ", ".join(f"{e(nm(s))} {int((nc.st == s).sum())} ({int(((nc.st == s) & (nc.stock > 0)).sum())} in stock)" for s in ctx["retail"]) + ".", BODY)]
         elif len(below):
             rows = [[str(i + 1), r.st, e(r["name"]), q(r.q90), rs(r.amt90), rs(r.cost90), rs(r.gp), f"{r.pct:.1f}%"]
                     for i, (_, r) in enumerate(below.head(30).iterrows())]

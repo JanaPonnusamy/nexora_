@@ -143,7 +143,7 @@ def build(res, meta, path):
                      "Billed by": r.usr, "Batch": r.bc, "Qty": r.qty, "MRP billed": r.mrp, "Batch MRP": r.b_mrp, "Disc %": r.dpct,
                      "Sale ex-GST": round(r.amt, 2), "Cost of sales": round(r.cos, 2), "Loss": round(r.loss, 2), "Batch cost": r.ic, "PTR": r.pp,
                      "Break-even disc %": None if pd.isna(r.breakeven) else round(r.breakeven, 1), "Cause": r.cause, "Detail": r.why,
-                     "Purchase cost change": r.cost_change, "Change log (store)": r.change_log} for r in bl.itertuples()]
+                     "Below-cost block": r.cost_check, "Purchase cost change": r.cost_change, "Change log (store)": r.change_log} for r in bl.itertuples()]
             sheet(wb, "Below cost bills", recs, {"Product": 30, "Cause": 26, "Detail": 34, "Purchase cost change": 36, "Change log (store)": 60})
 
     if "excess" in secs and res.get("excess") is not None:

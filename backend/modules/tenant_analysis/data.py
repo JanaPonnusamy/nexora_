@@ -94,8 +94,10 @@ def load(cur, tenant_id, asof: dt.date, log=print, sections=()):
 
     q("stores", "SELECT store_code st, CAST(store_id AS varchar(40)) store_id, store_name FROM dbo.stores "
                 "WHERE tenant_id = ? AND is_active = 1", tenant_id)
+    has_cc = _df(cur, "SELECT COL_LENGTH('sync.Products', 'DoNotCheckCostInBill') n").n.notna().all()
     q("products", f"""SELECT s.store_code st, x.ProductCode pc, x.ProductName name, x.MRP mrp, x.TotalStock stock,
                              x.ItemCost cost, x.SaleUnit su, x.ProductType ptype, x.isActive act
+                             {", CAST(x.DoNotCheckCostInBill AS int) nocost" if has_cc else ""}
                       FROM sync.Products x {J} WHERE x.tenant_id = ? AND s.is_active = 1""", tenant_id)
     # A store's head-office copy can hold the same bill line twice under new IDs (SMGH, Dec 2026:
     # ~29% of Nov lines), so sale lines are de-duplicated on their content first.

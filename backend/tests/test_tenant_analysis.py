@@ -143,7 +143,10 @@ def test_below_cost_causes():
     ], columns=cols)
     batches = pd.DataFrame({"st": ["A", "A"], "pc": [2, 3], "bc": [10, 11], "b_mrp": [129.0, 29.0], "b_ic": [120.0, 25.2], "b_pp": [91.8, 25.2],
                             "b_grn": [ASOF, ASOF], "b_su": [1, 1]})
-    out = engine.below_cost_causes(ctx, below, {"lines": lines, "batches": batches, "events": pd.DataFrame(), "has_log": False})
+    events = pd.DataFrame([("A", 2, "4", ASOF - pd.Timedelta(seconds=15), "VINOTH", "1.DoNotCheckCostInBill-No:Yes;2.CashDiscountEligibility-No:Yes;", None, "2 Fields Modified")],
+                          columns=["st", "pc", "etype", "et", "usr", "descr", "tno", "status"])
+    out = engine.below_cost_causes(ctx, below, {"lines": lines, "batches": batches, "events": events, "has_log": True})
     it = out["items"].set_index("pc")
     assert it.loc[2, "cause"] == "Purchase cost entry error"
     assert it.loc[3, "cause"] == "Discount above the item's margin" and "18.0% given" in it.loc[3, "why"]
+    assert it.loc[2, "cost_check"].endswith("by VINOTH, 15 s before this bill") and it.loc[3, "cost_check"] == ""
