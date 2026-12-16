@@ -768,7 +768,51 @@ def supplier_overview(tenant_id, store_id, from_date, to_date, nm_days=90, expir
 #   in-stock batch at Stock x ItemCost; sales through the batch each sale line
 #   drew from) but kept per store so the service can show whole / store-wise /
 #   both. store_id=None reads every store of the tenant.
+#   A batch with no SupplierCode (NMC books every warehouse transfer that way)
+#   is resolved through its PurchaseTrans row: a normal purchase gives the
+#   supplier code, a TI transfer goes to the warehouse's supplier found by GST
+#   (warehouse_supplier_name) instead of "(Unknown supplier)".
 # ---------------------------------------------------------------------------
+
+def warehouse_supplier_name(tenant_id):
+    """Name the stores use for the tenant warehouse as a supplier, found by GST:
+    the GSTIN on the supplier each normal-purchase store maps to the warehouse
+    (procurement.store_supplier_map), then the commonest supplier name carrying
+    that GSTIN anywhere in the tenant (Nathan: 33AAMFN9491J1ZM -> "NATHAN
+    MEDICALS C", the same row NMA/NMS/NMV/NMG purchases already land on).
+    Falls back to the warehouse store's name, or None with no warehouse."""
+    sql = """
+        WITH wh AS (
+            SELECT TOP 1 store_code, store_name FROM dbo.stores
+            WHERE tenant_id = ? AND is_warehouse = 1
+        ),
+        gst AS (
+            SELECT TOP 1 REPLACE(UPPER(sp.GSTNumber), ' ', '') AS Gst
+            FROM procurement.store_supplier_map m
+            INNER JOIN wh ON wh.store_code = m.source_store_code
+            INNER JOIN sync.Suppliers sp
+                ON sp.tenant_id = m.tenant_id AND sp.store_id = m.store_id
+               AND sp.suppliercode = LTRIM(RTRIM(m.local_supplier_code))
+            WHERE m.tenant_id = ? AND m.local_supplier_code NOT LIKE 'ST[_]%'
+              AND LEN(REPLACE(sp.GSTNumber, ' ', '')) = 15
+            GROUP BY REPLACE(UPPER(sp.GSTNumber), ' ', '')
+            ORDER BY COUNT(*) DESC
+        )
+        SELECT (SELECT TOP 1 RTRIM(sp.suppliername)
+                FROM sync.Suppliers sp
+                INNER JOIN gst ON REPLACE(UPPER(sp.GSTNumber), ' ', '') = gst.Gst
+                WHERE sp.tenant_id = ? AND NULLIF(RTRIM(sp.suppliername), '') IS NOT NULL
+                GROUP BY RTRIM(sp.suppliername)
+                ORDER BY COUNT(*) DESC) AS ByGst,
+               (SELECT store_name FROM wh) AS StoreName
+    """
+    try:
+        _, rows = _run(sql, (tenant_id, tenant_id, tenant_id))
+    except Exception:
+        return None
+    r = rows[0] if rows else {}
+    return r.get("ByGst") or r.get("StoreName")
+
 
 def supplier_stock_sales(tenant_id, store_id, from_date, to_date):
     sc = " AND {a}.store_id = ? " if store_id else ""
@@ -776,18 +820,52 @@ def supplier_stock_sales(tenant_id, store_id, from_date, to_date):
     b_sql, b_p = sf("b")
     s_sql, s_p = sf("ps")
     bb_sql, bb_p = sf("bx")
-    name = "COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), '(Unknown supplier)')"
+    z_sql, z_p = sf("bz")
+    name = ("COALESCE(NULLIF(RTRIM(sp.Suppliername), ''), "
+            "CASE WHEN ptsrc.IsTransfer = 1 THEN wh.Name END, '(Unknown supplier)')")
+
+    # How each code-less batch came in, built once (~2 s warm) into a temp
+    # table: as a CTE it was evaluated for both stock and sales and doubled
+    # the report's run time. Driven from the batches (= '' also matches
+    # all-space codes) so the IX_Batches_Supplier_GrnDate seek keeps it small.
+    # The table is created by an unparameterised batch: a parameterised one
+    # runs through sp_executesql and its temp table dies with it.
+    create = """
+        CREATE TABLE #ptsrc (store_id UNIQUEIDENTIFIER, ProductCode INT, BatchCode INT,
+                             IsTransfer INT, SupplierCode VARCHAR(15));
+        CREATE CLUSTERED INDEX IX_ptsrc ON #ptsrc (store_id, ProductCode, BatchCode);
+    """
+    prep = f"""
+        INSERT INTO #ptsrc (store_id, ProductCode, BatchCode, IsTransfer, SupplierCode)
+        SELECT bz.store_id, bz.ProductCode, bz.BatchCode,
+               MAX(CASE WHEN LTRIM(RTRIM(pt.InvoiceSeries)) = 'TI' THEN 1 ELSE 0 END) AS IsTransfer,
+               MAX(CASE WHEN LTRIM(RTRIM(pt.InvoiceSeries)) <> 'TI'
+                        THEN NULLIF(RTRIM(pt.SupplierCode), '') END) AS SupplierCode
+        FROM sync.Batches bz
+        INNER JOIN sync.PurchaseTrans pt
+            ON pt.tenant_id = bz.tenant_id AND pt.store_id = bz.store_id
+           AND pt.ProductCode = bz.ProductCode AND pt.BatchCode = bz.BatchCode
+        WHERE bz.tenant_id = ? {z_sql} AND (bz.SupplierCode = '' OR bz.SupplierCode IS NULL)
+        GROUP BY bz.store_id, bz.ProductCode, bz.BatchCode
+    """
 
     sql = f"""
-        WITH stock AS (
+        WITH wh AS (SELECT CAST(? AS NVARCHAR(200)) AS Name),
+        ptsrc AS (SELECT * FROM #ptsrc),
+        stock AS (
             SELECT b.store_id, {name} AS Supplier,
                    COUNT(DISTINCT b.ProductCode) AS Items,
                    SUM({_BATCH_COST}) AS StockValue
             FROM sync.Batches b
+            CROSS JOIN wh
             INNER JOIN sync.Products p
                 ON p.tenant_id = b.tenant_id AND p.store_id = b.store_id AND p.ProductCode = b.ProductCode
+            LEFT JOIN ptsrc
+                ON NULLIF(RTRIM(b.SupplierCode), '') IS NULL
+               AND ptsrc.store_id = b.store_id AND ptsrc.ProductCode = b.ProductCode AND ptsrc.BatchCode = b.BatchCode
             LEFT JOIN sync.Suppliers sp
-                ON sp.tenant_id = b.tenant_id AND sp.store_id = b.store_id AND sp.suppliercode = b.SupplierCode
+                ON sp.tenant_id = b.tenant_id AND sp.store_id = b.store_id
+               AND sp.suppliercode = COALESCE(NULLIF(RTRIM(b.SupplierCode), ''), ptsrc.SupplierCode)
             WHERE b.tenant_id = ? {b_sql}
               AND p.isActive = 1 AND ISNULL(b.Stock, 0) > 0
             GROUP BY b.store_id, {name}
@@ -803,11 +881,16 @@ def supplier_stock_sales(tenant_id, store_id, from_date, to_date):
                    SUM(ps.Transactionamount) AS Sales,
                    SUM(ps.CostOfSales) AS SalesCost
             FROM sync.ProductSaleInformation ps
+            CROSS JOIN wh
             LEFT JOIN bsup
                 ON bsup.tenant_id = ps.tenant_id AND bsup.store_id = ps.store_id
                AND bsup.ProductCode = ps.Productcode AND bsup.BatchCode = ps.Batchcode
+            LEFT JOIN ptsrc
+                ON NULLIF(RTRIM(bsup.SupplierCode), '') IS NULL
+               AND ptsrc.store_id = ps.store_id AND ptsrc.ProductCode = ps.Productcode AND ptsrc.BatchCode = ps.Batchcode
             LEFT JOIN sync.Suppliers sp
-                ON sp.tenant_id = ps.tenant_id AND sp.store_id = ps.store_id AND sp.suppliercode = bsup.SupplierCode
+                ON sp.tenant_id = ps.tenant_id AND sp.store_id = ps.store_id
+               AND sp.suppliercode = COALESCE(NULLIF(RTRIM(bsup.SupplierCode), ''), ptsrc.SupplierCode)
             WHERE ps.tenant_id = ? {s_sql}
               AND CAST(ps.TransactionDate AS DATE) BETWEEN ? AND ?
               AND ps.seriesname NOT IN ('n', 'sa', 'er')
@@ -824,5 +907,15 @@ def supplier_stock_sales(tenant_id, store_id, from_date, to_date):
         LEFT JOIN stock ON stock.store_id = k.store_id AND stock.Supplier = k.Supplier
         LEFT JOIN sales ON sales.store_id = k.store_id AND sales.Supplier = k.Supplier
     """
-    params = [tenant_id] + b_p + [tenant_id] + bb_p + [tenant_id] + s_p + [from_date, to_date]
-    return _run(sql, tuple(params))
+    params = ([warehouse_supplier_name(tenant_id), tenant_id] + b_p
+              + [tenant_id] + bb_p + [tenant_id] + s_p + [from_date, to_date])
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(create)
+        cursor.execute(prep, tuple([tenant_id] + z_p))
+        cursor.execute(sql, tuple(params))
+        columns = [d[0] for d in cursor.description]
+        return columns, [dict(zip(columns, r)) for r in cursor.fetchall()]
+    finally:
+        conn.close()
