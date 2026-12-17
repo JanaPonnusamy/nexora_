@@ -22,7 +22,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (BaseDocTemplate, Frame, PageBreak, PageTemplate, Paragraph, Spacer, Table,
                                 TableStyle)
 
-from modules.tenant_analysis.engine import BANDS, BUY, BRANCH, CORE, DEFAULT_SECTIONS, MOVE, SECTIONS, WAREHOUSE, month_span, sopt
+from modules.tenant_analysis.engine import BANDS, BUY, BRANCH, CORE, DEFAULT_SECTIONS, MOVE, SECTIONS, WAREHOUSE, month_span, shown_in, sopt
 
 PAGE = landscape(A4)
 W = PAGE[0] - 24 * mm
@@ -202,14 +202,14 @@ def build(res, meta, path, top_n=25):
     tenant = meta.get("tenant_name") or meta.get("tenant_code")
     stores = ctx["retail"] + ctx["wh"]
     nil, ageing, rate, mg, summ = res["nil"], res["ageing"], res["rate"], res["margin"], res["summary"]
-    secs = res.get("sections") or list(DEFAULT_SECTIONS)
+    rset = res.get("settings") or {}
+    secs = [k for k in (res.get("sections") or list(DEFAULT_SECTIONS)) if shown_in(rset, k, "pdf")]
     labels = dict(SECTIONS)
     p90 = f"{(asof - pd.Timedelta(days=89)):%d-%m-%Y} to {date}"
     rp = (res.get("periods") or {}).get("rate")
     prate = (f"{pd.Timestamp(rp[0]):%d-%m-%Y} to {pd.Timestamp(rp[1]):%d-%m-%Y}" if rp else
              f"{(asof - pd.Timedelta(days=meta.get('rate_days', 90) - 1)):%d-%m-%Y} to {date}")
-    rset = res.get("settings") or {}
-    tn = lambda key, default: max(1, int(sopt(rset, key, "top_n", default)))
+    tn = lambda key, default, name="top_n": max(1, int(sopt(rset, key, name, default)))
 
     def sec_title(key, title, sub=None, when=None):
         """A report's first-page title and intro; the saved wording (report settings) replaces the default, the period stays."""
@@ -225,7 +225,8 @@ def build(res, meta, path, top_n=25):
     story += T.title(f"{e(tenant)} \u2013 Tenant Analysis {date}",
                      "In this report: store summary, " + e(", ".join(labels[k] for k in secs)).replace("&amp;", "&amp;") +
                      ". Built by the Nexora engine from the head office's copy of each store's billing data (read only). "
-                     f"Stock as on {date}; sales, purchases and rates {p90}.")
+                     f"Stock as on {date}; sales, purchases and rates {p90} unless a report states its own period. "
+                     "Long lists show a sample (the first rows, set per report in Report settings); the Excel holds every row.")
     tot = summ.sum(numeric_only=True)
     story.append(T.kpis([(lakh(tot.stock_value), "stock at cost, all stores and warehouses", "g"),
                          (n0(len(nil)), f"selling items at zero stock ({(nil.source == MOVE).sum()} can be moved from a branch)", "r"),
@@ -251,49 +252,132 @@ def build(res, meta, path, top_n=25):
     story.append(PageBreak())
 
     # -------- report sections (only the ones picked for this run)
+    def offers(lst, n=3):
+        lst = lst if isinstance(lst, list) else []
+        return "<br/>".join(f"{e(o[0])} {q(o[1])}" for o in lst[:n]) + (f"<br/>+{len(lst) - n} more" if len(lst) > n else "") or DASH
+
     def _nil():
         nonlocal story
-        story += sec_title("nil", f"Nil stock \u2013 as on {date}", when=f"as on {date}", sub=f"Items that sell (3+ bills in 90 days, sold in the last 30 days; sales {p90}) and are at zero stock now, "
-                         "with where the group already holds the item. Each item is counted once, under its best source.")
-        cnt = nil.source.value_counts()
-        story.append(T.kpis([(n0(len(nil)), "selling items at zero stock", "r"), (n0(cnt.get(MOVE, 0)), "move from a branch with no sale in 90 days", "g"),
-                             (n0(cnt.get(WAREHOUSE, 0)), "a warehouse holds it", "g"), (n0(cnt.get(BRANCH, 0)), "a branch holds it but also sells it", "c"),
-                             (n0(cnt.get(BUY, 0)), "nowhere in the group \u2013 buy", "c")]))
-        story.append(Spacer(1, 3 * mm))
-        rows = []
-        for s in ctx["retail"] + ["All"]:
-            d = nil if s == "All" else nil[nil.st == s]
-            c = d.source.value_counts()
-            rows.append([e(nm(s)) if s != "All" else "All stores", n0(len(d)), n0(d.regular.sum())] + [n0(c.get(x, 0)) for x in (MOVE, WAREHOUSE, BRANCH, BUY)])
-        story.append(T.table(["Store", "Nil items", "Regular (2+ bills/week)", MOVE, WAREHOUSE, BRANCH, BUY], rows, [26, 9, 12, 12, 12, 12, 12],
-                             right=tuple(range(1, 7)), total=True))
-        reg = nil[nil.regular]
-        story += [P("Points to act on", H2)] + T.bullets([
-            f"<b>Move before buying:</b> {cnt.get(MOVE, 0)} nil items lie in a branch that has not sold them in 90 days.",
-            f"<b>Order from the warehouse first:</b> {cnt.get(WAREHOUSE, 0)} items are in a group warehouse.",
-            f"<b>Regular sellers at zero:</b> {len(reg)} items sell on 2+ bills a week" + (": " + ", ".join(
-                f"{e(short(r['name'], 22))} ({r.st})" for _, r in reg.head(15).iterrows()) if len(reg) else "") + ".",
-            f"<b>Stopped selling:</b> {len(res['stopped'])} items had 3+ bills in 90 days but no sale in the last 30 days and no stock "
-            "(listed in the Excel; check for re-coded items).",
-        ])
-        story.append(PageBreak())
-        head = ["#", "Product", "MRP", "90d qty / bills", "30d qty", "Last sold", "Last bought (date, supplier, cost)", "Warehouse",
-                "Other branches (stock, 90d sold)", "Best source"]
-        for s in ctx["retail"]:
-            d = nil[nil.st == s].head(tn("nil", top_n))
-            if d.empty:
-                continue
-            story += [P(f"Nil stock \u2013 {e(nm(s))}", H3), P(f"{(nil.st == s).sum()} nil items; first {len(d)} shown, all in the Excel", SUB), Spacer(1, 2 * mm)]
-            rows, shade = [], []
-            for i, (_, r) in enumerate(d.iterrows()):
-                lb = f"{dt(r.l_grndate)} \u00b7 {e(short(str(r.l_sname).title(), 26))}<br/>{rs(r.l_cost, 2)}" if pd.notna(r.l_grndate) else DASH
-                oth = "<br/>".join((f"<b>{o[0]} {q(o[1])}</b> (no sale)" if o[2] == 0 else f"{o[0]} {q(o[1])} (sold {q(o[2])})") for o in r.branches) or DASH
-                whs = "<br/>".join(f"{o[0]} {q(o[1])}" for o in r.wh_stock) or DASH
-                if r.move:
-                    shade.append((i, 8))
-                rows.append([str(i + 1), e(r["name"]) + (" <font color='#B4632A'><b>2+/wk</b></font>" if r.regular else ""),
-                             f"{r.mrp:,.2f}" if pd.notna(r.mrp) else "", f"{q(r.q90)} / {int(r.b90)}", q(r.q30), dt(r.last_sold), lb, whs, oth, r.source])
-            story += [T.table(head, rows, [3, 22, 6, 8, 5, 6, 21, 7, 19, 12], right=(2, 3, 4), shade=shade, pad=1.6), PageBreak()]
+        today = sopt(rset, "nil", "today", True) not in (False, 0, "0", "false")
+        npd = res.get("nil_period")
+        has_days = "nil_days" in nil
+        first = True
+        if today:
+            story += sec_title("nil", f"Nil stock today \u2013 as on {date}", when=f"as on {date}", sub=f"Items that sell (3+ bills in 90 days, sold in the last 30 days; sales {p90}) and are at zero stock now: "
+                               "how long they have been at zero, where the group already holds the item and which suppliers list it in stock. "
+                               "Each item is counted once, under its best source.")
+            first = False
+            cnt = nil.source.value_counts()
+            withp = nil.portal.map(bool) if "portal" in nil else pd.Series(False, index=nil.index)
+            story.append(T.kpis([(n0(len(nil)), "selling items at zero stock", "r"),
+                                 (f"{nil.nil_days.median():.0f} days" if has_days and len(nil) else DASH, "typical time at zero so far (median)", "c"),
+                                 (n0(cnt.get(MOVE, 0)), "move from a branch with no sale in 90 days", "g"),
+                                 (n0(cnt.get(WAREHOUSE, 0)), "a warehouse holds it", "g"),
+                                 (n0(withp.sum()), "a supplier's stock list shows it in stock", "g"),
+                                 (n0(cnt.get(BUY, 0)), "nowhere in the group \u2013 buy", "c")]))
+            story.append(Spacer(1, 3 * mm))
+            rows = []
+            for s_ in ctx["retail"] + ["All"]:
+                d = nil if s_ == "All" else nil[nil.st == s_]
+                c = d.source.value_counts()
+                rows.append([e(nm(s_)) if s_ != "All" else "All stores", n0(len(d)), n0(d.regular.sum()),
+                             (f"{d.nil_days.mean():.0f}" if has_days and len(d) else DASH), n0((d.nil_days > 7).sum()) if has_days else DASH]
+                            + [n0(c.get(x, 0)) for x in (MOVE, WAREHOUSE, BRANCH, BUY)] + [n0(withp[d.index].sum())])
+            story.append(T.table(["Store", "Nil items", "Regular (2+ bills/week)", "Avg days at zero", "Zero for 8+ days", MOVE, WAREHOUSE, BRANCH, BUY,
+                                  "In a supplier's stock"], rows, [22, 7, 9, 8, 8, 10, 10, 10, 10, 9], right=tuple(range(1, 10)), total=True))
+            reg = nil[nil.regular]
+            story += [P("Points to act on", H2)] + T.bullets([
+                f"<b>Move before buying:</b> {cnt.get(MOVE, 0)} nil items lie in a branch that has not sold them in 90 days.",
+                f"<b>Order from the warehouse first:</b> {cnt.get(WAREHOUSE, 0)} items are in a group warehouse.",
+                f"<b>Regular sellers at zero:</b> {len(reg)} items sell on 2+ bills a week" + (": " + ", ".join(
+                    f"{e(short(r['name'], 22))} ({r.st}" + (f", {int(r.nil_days)} d" if has_days else "") + ")" for _, r in reg.head(15).iterrows()) if len(reg) else "") + ".",
+                f"<b>Supplier stock lists:</b> {int(withp.sum())} nil items are in stock at a supplier (latest portal / mail stock list).",
+                f"<b>Stopped selling:</b> {len(res['stopped'])} items had 3+ bills in 90 days but no sale in the last 30 days and no stock "
+                "(listed in the Excel; check for re-coded items).",
+            ])
+            story.append(PageBreak())
+            head = ["#", "Product", "MRP", "At zero since", "90d qty / bills", "Last sold", "Last bought (date, supplier, cost)", "Warehouse",
+                    "Other branches (stock, 90d sold)", "Supplier stock lists", "Best source"]
+            for s_ in ctx["retail"]:
+                d = nil[nil.st == s_].head(tn("nil", top_n))
+                if d.empty:
+                    continue
+                story += [P(f"Nil stock today \u2013 {e(nm(s_))}", H3), P(f"{(nil.st == s_).sum()} nil items; first {len(d)} shown (sample), all in the Excel", SUB), Spacer(1, 2 * mm)]
+                rows, shade = [], []
+                for i, (_, r) in enumerate(d.iterrows()):
+                    lb = f"{dt(r.l_grndate)} \u00b7 {e(short(str(r.l_sname).title(), 24))}<br/>{rs(r.l_cost, 2)}" if pd.notna(r.l_grndate) else DASH
+                    oth = "<br/>".join((f"<b>{o[0]} {q(o[1])}</b> (no sale)" if o[2] == 0 else f"{o[0]} {q(o[1])} (sold {q(o[2])})") for o in r.branches) or DASH
+                    whs = "<br/>".join(f"{o[0]} {q(o[1])}" for o in r.wh_stock) or DASH
+                    nd = int(r.nil_days) if has_days else 0
+                    since_ = (f"{dt(r.nil_from)}<br/>" + ("today" if nd == 0 else f"{'over ' if r.nil_more else ''}{nd} day{'s' if nd != 1 else ''}")) if has_days else DASH
+                    if r.move:
+                        shade.append((i, 8))
+                    if has_days and r.nil_days > 7:
+                        shade.append((i, 3))
+                    rows.append([str(i + 1), e(r["name"]) + (" <font color='#B4632A'><b>2+/wk</b></font>" if r.regular else ""),
+                                 f"{r.mrp:,.2f}" if pd.notna(r.mrp) else "", since_, f"{q(r.q90)} / {int(r.b90)}", dt(r.last_sold), lb, whs, oth,
+                                 offers(r.get("portal")), r.source])
+                story += [T.table(head, rows, [3, 19, 5, 7, 7, 6, 16, 6, 14, 10, 9], right=(2, 4), shade=shade, pad=1.6), PageBreak()]
+        if npd is not None and sopt(rset, "nil", "by_period", True) not in (False, 0, "0", "false"):
+            it, sm = npd["items"], npd["summary"]
+            span = f"{pd.Timestamp(npd['d_from']):%d-%m-%Y} to {pd.Timestamp(npd['d_to']):%d-%m-%Y}"
+            days = (pd.Timestamp(npd["d_to"]) - pd.Timestamp(npd["d_from"])).days + 1
+            fb = int(sopt(rset, "nil", "freq_bills", 6))
+            intro = (f"Items that sell (at least {fb} bills in the 90 days to {date}) but were at zero stock on some days of the period "
+                     f"({days} days), most frequent first. A day counts when the stock at the end of the day was 0 or below; the day stock is "
+                     "rebuilt from the billing software's month opening stock and every purchase, sale, transfer and adjustment line, and a month "
+                     "is used when its lines give the billing software's month-end stock. Bills missed = days at zero \u00d7 its bills per in-stock day. "
+                     "Days to refill = from the day it ran out to the day stock came in. Sale lost = days at zero \u00d7 its sale per day "
+                     "when in stock (estimate). Suggested minimum = sale per day \u00d7 (usual days to refill + 50%) \u2013 for the order rule book.")
+            unc = npd.get("unchecked")
+            if unc is not None and len(unc):
+                intro += (f" {len(unc)} items whose bill and purchase lines do not match the month-end stock need a stock check first; "
+                          "they are listed in the Excel (sheet \u2018Nil days \u2013 check stock\u2019).")
+            if first:
+                story += sec_title("nil", f"Nil stock days \u2013 {span}", when=span, sub=intro)
+            else:
+                story += T.title(f"Nil stock days \u2013 {span}", intro)
+            avg_ref = (sm.refill * sm.refills).sum() / sm.refills.sum() if sm.refills.sum() else float("nan")
+            story.append(T.kpis([(n0(int(it.nil_days.sum())), f"store-days at zero stock ({len(it)} items)", "r"),
+                                 (n0(int(it.frequent.sum())), "of them sell on 2+ bills a week", "r"),
+                                 (n0(int(it.times.sum())), "times an item ran out in the period", "c"),
+                                 (f"{avg_ref:.1f} days" if pd.notna(avg_ref) else DASH, "average days to refill", "c"),
+                                 (rs(it.lost_value.sum()), "sale lost while at zero (estimate)", "r")]))
+            story.append(Spacer(1, 3 * mm))
+            rows = [[e(nm(r.st)), n0(r["items"]), n0(r.store_days), n0(r.frequent), n0(r.frequent_days), n0(r.times), n0(r.refills),
+                     f"{r.refill:.1f}" if pd.notna(r.refill) else DASH, n0(r.now_nil), rs(r.lost)] for _, r in sm.iterrows()]
+            rows.append(["All stores", n0(sm["items"].sum()), n0(sm.store_days.sum()), n0(sm.frequent.sum()), n0(sm.frequent_days.sum()),
+                         n0(sm.times.sum()), n0(sm.refills.sum()), f"{avg_ref:.1f}" if pd.notna(avg_ref) else DASH, n0(sm.now_nil.sum()), rs(sm.lost.sum())])
+            story.append(T.table(["Store", "Items at zero some days", "Store-days at zero", "Frequent sellers (2+/wk)", "Their days at zero",
+                                  "Times ran out", "Refills", "Avg days to refill", "At zero now", "Sale lost (est.)"],
+                                 rows, [22, 9, 9, 9, 9, 8, 7, 8, 8, 10], right=tuple(range(1, 10)), total=True))
+            fr_ = it[it.frequent].sort_values("lost_value", ascending=False)
+            story += [P("Points to act on", H2)] + T.bullets([
+                f"<b>Keep these in stock:</b> {len(fr_)} items sell on 2+ bills a week yet were at zero for {n0(fr_.nil_days.sum())} store-days" +
+                (": " + ", ".join(f"{e(short(r['name'], 22))} ({r.st}, {int(r.nil_days)} d)" for _, r in fr_.head(12).iterrows()) if len(fr_) else "") + ".",
+                f"<b>Raise the minimum:</b> the suggested minimum stock covers the usual refill time plus half; for the {len(fr_)} frequent "
+                "sellers it is the number to load into the order rule book so they are ordered before they run out (all items in the Excel).",
+                f"<b>Slow refills:</b> {int((it.refill_days > 7).sum())} items took over a week to come back after running out.",
+                f"<b>Still at zero:</b> {int(it.now_nil.sum())} of these items are at zero stock today.",
+            ])
+            story.append(PageBreak())
+            head = ["#", "Product", "90d qty / bills", f"Days at zero (of {days})", "Bills missed (est.)", "Times ran out", "Avg days to refill",
+                    "At zero now since", "Sale / day in stock", "Sale lost (est.)", "Suggested min", "Supplier stock lists"]
+            for s_ in ctx["retail"]:
+                d = it[it.st == s_].head(tn("nil", 30, "top_n2"))
+                if d.empty:
+                    continue
+                story += [P(f"Nil stock days \u2013 {e(nm(s_))}, {span}", H3),
+                          P(f"{(it.st == s_).sum()} items; first {len(d)} by bills missed shown (sample), all in the Excel", SUB), Spacer(1, 2 * mm)]
+                rows, shade = [], []
+                for i, (_, r) in enumerate(d.iterrows()):
+                    if r.nil_pct >= 30:
+                        shade.append((i, 3))
+                    rows.append([str(i + 1), e(r["name"]) + (" <font color='#B4632A'><b>2+/wk</b></font>" if r.frequent else ""),
+                                 f"{q(r.q90)} / {int(r.b90)}", f"{int(r.nil_days)} ({r.nil_pct:.0f}%)", f"{r.bills_missed:,.1f}", n0(r.times),
+                                 f"{r.refill_days:.1f}" if pd.notna(r.refill_days) else DASH, dt(r.nil_from) if r.now_nil else DASH,
+                                 f"{r.per_day:,.2f}", rs(r.lost_value), q(r.keep_min), offers(r.get("portal"))])
+                story += [T.table(head, rows, [3, 24, 8, 8, 6, 6, 7, 8, 7, 8, 6, 12], right=(2, 3, 4, 5, 6, 8, 9, 10), shade=shade, pad=1.6), PageBreak()]
 
 
     def _ageing():
@@ -385,7 +469,7 @@ def build(res, meta, path, top_n=25):
     def _margin():
         nonlocal story
         m = mg["months"]
-        mf_, mt_ = month_span(rset, "margin")
+        mf_, mt_ = month_span(rset, "margin", asof)
         allm = [pd.Timestamp(v) for v in sorted(m.m.dropna().unique())]
         if mf_ is not None or mt_ is not None:
             allm = [v for v in allm if (mf_ is None or v.to_period("M") >= mf_) and (mt_ is None or v.to_period("M") <= mt_)]
@@ -765,6 +849,9 @@ def build(res, meta, path, top_n=25):
 
     # -------- 6. how to read
     defs = [["Nil item", "Stock 0 or below; 3+ bills in 90 days; sold at least once in the last 30 days. Stock under another code in the same store counts."],
+            ["Days at zero", "Day stock rebuilt from today's stock and every purchase, sale, transfer and adjustment line; a day counts when the "
+                             "stock at its end was 0 or below. Days to refill = from running out to the next stock in."],
+            ["Supplier stock lists", "The supplier's own stock list as last read (portal harvest or mail import), matched to the item by name."],
             ["Move from branch", "Another branch holds the item and has not sold it in 90 days \u2013 the only case where stock is moved."],
             ["Stock bands", "Days since the last sale at that store: slow 31\u201390, non-moving 91\u2013180, dead over 180, no sale on record. "
                             "Items received in the last 90 days have their own band, 'received, not sold'."],

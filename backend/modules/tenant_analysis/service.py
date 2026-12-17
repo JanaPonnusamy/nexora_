@@ -83,17 +83,31 @@ def status(tenant_ref):
     stores = [{"store_code": r.st, "store_name": names.get(r.st) or r.store_name, "is_active": bool(r.is_active),
                "last_completed": None if r.last_completed is None else str(r.last_completed), "open_runs": int(r.open_runs)}
               for r in sync.itertuples()]
-    fields = {k: [{"name": n, "label": l, "kind": kd, "default": engine.sopt(settings, k, n, d)} for n, l, kd, d in v]
+    fields = {k: [{"name": n, "label": l, "kind": kd, "default": engine.sopt(settings, k, n, d),
+                   "group": engine.FIELD_GROUPS.get(k, {}).get(n)} for n, l, kd, d in v]
               for k, v in engine.SECTION_FIELDS.items()}
     return {"tenant_id": tid, "tenant_code": code, "tenant_name": name, "stores": stores, "settings": settings, "runs": runs,
             "sections": [{"key": k, "label": v} for k, v in engine.SECTIONS], "default_sections": engine.DEFAULT_SECTIONS,
-            "section_fields": fields}
+            "section_fields": fields, "presets": [{"key": k, "label": v} for k, v in engine.PRESETS.items()],
+            "settings_version": 2}
 
 
 def profiles(tenant_ref, user):
     conn, cur = _cur()
     try:
-        tid, _, _ = data.tenant(cur, tenant_ref)
+        tid, code, _ = data.tenant(cur, tenant_ref)
+        settings = repo.get_settings(cur, tid, code)
+        if not settings.get("profiles_seeded"):
+            # the starting saved settings, once per tenant (a deleted one stays deleted)
+            have = repo.list_profiles(cur, tid, user)
+            has_default = any(p["is_default"] and p["scope"] == "tenant" for p in have)
+            for pname, body, default in repo.SEED_PROFILES:
+                if any(p["name"] == pname and p["scope"] == "tenant" for p in have):
+                    continue
+                repo.save_profile(cur, tid, "Nexora", pname, "tenant", {"sections": engine.pick_sections(body["sections"]),
+                                  "section_opts": clean_section_opts(body["section_opts"])}, default and not has_default)
+            settings["profiles_seeded"] = True
+            repo.save_settings(cur, tid, settings, "Nexora")
         out = repo.list_profiles(cur, tid, user)
         _commit(conn)
         return out
@@ -136,6 +150,9 @@ def clean_section_opts(so):
         for n in ("title", "intro"):
             if str(given.get(n) or "").strip():
                 o[n] = str(given[n]).strip()[:600]
+        for n in ("in_pdf", "in_xlsx"):
+            if given.get(n) is False:
+                o[n] = False                      # on is the default, only "off" is kept
         for n, _l, kind, _d in engine.SECTION_FIELDS[key]:
             v = given.get(n)
             if v in (None, "", [], {}):
@@ -145,8 +162,12 @@ def clean_section_opts(so):
                     o[n] = max(0, int(float(v)))
                 elif kind == "text":
                     o[n] = str(v)[:300]
+                elif kind == "bool":
+                    o[n] = bool(v) and str(v).lower() not in ("0", "false")
                 elif kind == "month":
                     o[n] = str(pd.Period(str(v)[:7], "M"))
+                elif kind in ("month_range", "date_range") and isinstance(v, dict) and v.get("preset") in engine.PRESETS:
+                    o[n] = {"preset": v["preset"]}
                 elif kind == "month_range":
                     o[n] = {k: str(pd.Period(str(v[k])[:7], "M")) for k in ("from", "to") if v.get(k)}
                 elif kind == "date_range":
@@ -155,6 +176,8 @@ def clean_section_opts(so):
                     o[n] = [b[0] for b in engine.lm_bands(v)]
             except (ValueError, TypeError, AttributeError):
                 continue
+            if o.get(n) in ({}, []):
+                del o[n]
         if o:
             out[key] = o
     return out
@@ -338,8 +361,21 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
         asof = asof or dt.date.today()
         sync = data.sync_status(cur, tid)
         sections = engine.pick_sections(sections or settings.get("sections"))
+        firsts = [engine.month_span(settings, k, asof)[0] for k in ("month", "margin") if k in sections]
+        firsts = [f for f in firsts if f is not None]
         frames = data.load(cur, tid, asof, log, sections=sections,
-                           salesman_months=[engine.sopt(settings, "salesman", "month_a"), engine.sopt(settings, "salesman", "month_b")])
+                           salesman_months=[engine.sopt(settings, "salesman", "month_a"), engine.sopt(settings, "salesman", "month_b")],
+                           months_from=min(firsts).start_time.date() if firsts else None)
+        if "nil" in sections:
+            # day stock of the retail stores (nil since / nil days in the period) + the supplier stock lists
+            n_from, _n_to = engine.period(settings, "nil", asof, 31)
+            since = min(pd.Timestamp(n_from) - pd.Timedelta(days=60), pd.Timestamp(asof) - pd.Timedelta(days=120)).to_period("M").start_time.date()
+            wh = {str(w).upper() for w in settings.get("warehouses") or []}
+            retail = [st for st in frames["stores"].st if str(st).upper() not in wh]
+            frames["moves"] = data.stock_moves(cur, tid, retail, since, log)
+            frames["opening"] = data.stock_open(cur, tid, retail, since, log)
+            frames["moves_since"] = since
+            frames["portal"] = data.portal_stock(tid, log)
     finally:
         conn.close()
     res = engine.run_all(frames, settings, asof, log, sections=sections)

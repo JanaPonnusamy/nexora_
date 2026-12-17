@@ -332,8 +332,8 @@ export function TenantAnalysisPage() {
         {sectionList.length ? (
           <div className="ta-sections">
             <div className="ta-sections__head">
-              <span className="ta-hero__title">Reports in the PDF</span>
-              <span className="ms-note">The store summary page is always included. Tick only what you need; the PDF and Excel hold just those reports.</span>
+              <span className="ta-hero__title">Reports</span>
+              <span className="ms-note">Tick the reports to run. Each goes into both the PDF and the Excel (change per report in Report settings); the store summary page is always included.</span>
               <button type="button" className="ntm-button" onClick={() => setPicked(sectionList.map((x) => x.key))}>All</button>
               <button type="button" className="ntm-button" onClick={() => setPicked(null)}>Default</button>
               <button type="button" className="ntm-button" onClick={() => setShowReport((v) => !v)}>{showReport ? 'Hide report settings' : 'Report settings'}</button>

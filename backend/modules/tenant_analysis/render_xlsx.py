@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from modules.tenant_analysis.engine import CORE, DEFAULT_SECTIONS
+from modules.tenant_analysis.engine import CORE, DEFAULT_SECTIONS, shown_in
 
 DARK = PatternFill("solid", fgColor="1E5B45")
 LIGHT = PatternFill("solid", fgColor="E3EFE8")
@@ -62,11 +62,15 @@ def _oth(lst, sold_idx=2, label="sold"):
     return "; ".join(f"{o[0]} {o[1]:g} ({'no sale 90d' if o[sold_idx] == 0 else f'{label} {o[sold_idx]:g}'})" for o in lst)
 
 
+def _sup(lst):
+    return "; ".join(f"{o[0]} {o[1]:g}" for o in lst) if isinstance(lst, list) else ""
+
+
 def build(res, meta, path):
     names = meta.get("names") or {}
     nm = lambda s: names.get(s) or s
     ctx, nil, ageing, rate, mg, summ = res["ctx"], res["nil"], res["ageing"], res["rate"], res["margin"], res["summary"]
-    secs = res.get("sections") or list(DEFAULT_SECTIONS)
+    secs = [k for k in (res.get("sections") or list(DEFAULT_SECTIONS)) if shown_in(res.get("settings") or {}, k, "xlsx")]
     wb = Workbook()
     recs = [{"Store": nm(r.st), "Code": r.st, "Type": r.kind, "Stock at cost": round(r.stock_value), "Non-moving 91-180 d": round(r.nonmoving),
              "Dead > 180 d / no sale": round(r.dead), "Expired in stock": round(r.expired), "Expires < 4 months": round(r.exp4),
@@ -87,16 +91,54 @@ def build(res, meta, path):
 
     if "nil" in secs:
         recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "Regular (2+ bills/week)": "Yes" if r.regular else "",
+                 "At zero since": r.get("nil_from"), "Days at zero": None if pd.isna(r.get("nil_days")) else int(r.get("nil_days")),
+                 "Supplier stock lists": _sup(r.get("portal")), "Suppliers with stock": len(r.get("portal")) if isinstance(r.get("portal"), list) else 0,
                  "90d qty": r.q90, "90d bills": int(r.b90), "30d qty": r.q30, "Last sold": r.last_sold, "Stock now": r.stock,
                  "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else "", "Last cost": r.l_cost,
                  "Warehouse stock": "; ".join(f"{o[0]} {o[1]:g}" for o in r.wh_stock), "Other branches": _oth(r.branches),
                  "Branch can move (no sale 90d)": ", ".join(o[0] for o in r.move), "Best source": r.source} for _, r in nil.iterrows()]
-        sheet(wb, "Nil items", recs, {"Product": 32, "Last supplier": 28, "Other branches": 40, "Best source": 22},
+        sheet(wb, "Nil items", recs, {"Product": 32, "Last supplier": 28, "Other branches": 40, "Best source": 22, "Supplier stock lists": 34},
               mark=lambda x: [("Other branches", COP)] if x["Branch can move (no sale 90d)"] else [])
         st = res["stopped"]
         recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "90d qty": r.q90, "90d bills": int(r.b90), "Last sold": r.last_sold,
                  "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else ""} for _, r in st.iterrows()]
         sheet(wb, "Stopped selling", recs, {"Product": 32, "Last supplier": 28})
+        npd = res.get("nil_period")
+        if npd is not None:
+            span = f"{pd.Timestamp(npd['d_from']):%d-%m-%Y} to {pd.Timestamp(npd['d_to']):%d-%m-%Y}"
+            recs = [{"Store": nm(r.st), "Items at zero some days": int(r["items"]), "Store-days at zero": int(r.store_days),
+                     "Frequent sellers (2+/wk)": int(r.frequent), "Their days at zero": int(r.frequent_days), "Times ran out": int(r.times),
+                     "Refills": int(r.refills), "Avg days to refill": None if pd.isna(r.refill) else round(r.refill, 1), "At zero now": int(r.now_nil),
+                     "Sale lost (est.)": round(r.lost)} for _, r in npd["summary"].iterrows()]
+            sh_ = sheet(wb, "Nil days by store", recs, {"Store": 30})
+            sh_.insert_rows(1, 1)
+            sh_["A1"] = f"Nil stock days {span}: store-days at zero stock (end-of-day stock 0 or below), items that sell on at least the chosen number of bills in 90 days."
+            sh_.auto_filter.ref = None
+            recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "Frequent (2+ bills/week)": "Yes" if r.frequent else "",
+                     "90d qty": r.q90, "90d bills": int(r.b90), "Period days": int(r.period_days), "Days at zero": int(r.nil_days),
+                     "Share of period %": round(r.nil_pct, 1), "Bills missed (est.)": round(r.bills_missed, 1), "Times ran out": int(r.times),
+                     "Avg days to refill": None if pd.isna(r.refill_days) else round(r.refill_days, 1),
+                     "At zero now since": r.nil_from if r.now_nil else None, "Sale per day in stock": round(r.per_day, 2),
+                     "Sale lost qty (est.)": round(r.lost_qty, 1), "Sale lost value (est.)": round(r.lost_value, 2),
+                     "Suggested min stock": r.keep_min, "Stock now": r.stock, "Last sold": r.last_sold,
+                     "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else "",
+                     "Supplier stock lists": _sup(r.get("portal"))} for _, r in npd["items"].iterrows()]
+            sh_ = sheet(wb, "Nil days items", recs, {"Product": 32, "Last supplier": 26, "Supplier stock lists": 34},
+                        mark=lambda x: [("Days at zero", REDF)] if x["Share of period %"] >= 30 else [])
+            sh_.insert_rows(1, 1)
+            sh_["A1"] = (f"Nil stock days {span}. Sale lost = days at zero x sale per day when in stock (estimate). "
+                         "Suggested min = sale per day x (usual days to refill + 50%), for the order rule book.")
+            sh_.freeze_panes = "D3"
+            sh_.auto_filter.ref = None
+            unc = npd.get("unchecked")
+            if unc is not None and len(unc):
+                recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "Stock now": r.stock, "90d qty": r.q90, "90d bills": int(r.b90),
+                         "Last sold": r.last_sold} for _, r in unc.iterrows()]
+                sh_ = sheet(wb, "Nil days - check stock", recs, {"Product": 34})
+                sh_.insert_rows(1, 1)
+                sh_["A1"] = ("Opening stock + bill / purchase lines of a month do not give that month's closing stock in the billing software "
+                             "(often a purchase keyed in loose units instead of packs): check the stock before ordering.")
+                sh_.auto_filter.ref = None
 
     if "ageing" in secs:
         keep = ageing[ageing.band != "Moving"].sort_values(["st", "value"], ascending=[True, False])

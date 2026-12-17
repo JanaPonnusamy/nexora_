@@ -137,7 +137,7 @@ def prepare(fr, settings, asof):
     k = p[p.key != ""].groupby(["st", "key"]).agg(k_stock=("stock", lambda s: s.clip(lower=0).sum()), k_q90=("q90", "sum"),
                                                   k_q30=("q30", "sum"), k_last=("last_sold", "max"))
     return dict(p=p, pu=pu, k=k, ks={s: g.droplevel(0) for s, g in k.groupby(level=0)}, blocks=blocks,
-                wh=wh, retail=retail, asof=asof, fr=fr, own=own)
+                wh=wh, retail=retail, asof=asof, fr=fr, own=own, sister=sister)
 
 
 def _others(ctx, st, kk, stock_only=True):
@@ -169,6 +169,198 @@ def nil_stock(ctx, min_bills=3, recent_days=30):
     n["regular"] = n.b90 >= 26
     n["so"] = n.source.map({s: i for i, s in enumerate(SOURCE_ORDER)})
     return n.sort_values(["st", "so", "b90"], ascending=[True, True, False]), stopped
+
+
+def stock_runs(mv, items, opening, since, end):
+    """Zero-stock runs per store-item from the day movements (data.stock_moves), anchored every month on the billing
+    software's own month figures (data.stock_open: OpeningStock / StockInHand), so a wrongly keyed line can never carry
+    into another month. A day is nil when the stock at its end is 0 or below.
+    A month counts as checked (ok) when opening + its movements = its closing stock (today's stock for this month),
+    within one unit. A nil run is reliable (ok) when all its months are checked and nothing was sold while it lasted.
+    items = st, pc, stock (today). Returns st, pc, start, end (inclusive days), known (began after `since`),
+    refilled (stock came back), ok."""
+    since = pd.Timestamp(since).to_period("M").start_time
+    end = pd.Timestamp(end).normalize()
+    cur_m = end.to_period("M")
+    months = pd.period_range(since.to_period("M"), cur_m, freq="M")
+    cols = ["st", "pc", "start", "end", "known", "refilled", "ok"]
+    it = items[["st", "pc", "stock"]].drop_duplicates(["st", "pc"]).copy()
+    it["stock"] = pd.to_numeric(it.stock, errors="coerce").fillna(0)
+    op = opening.merge(it[["st", "pc"]], on=["st", "pc"]).copy()
+    op["mon"] = pd.to_datetime(op.m).dt.to_period("M")
+    for c in ("o", "c"):
+        op[c] = pd.to_numeric(op[c], errors="coerce")
+    prev = op.assign(mon=op.mon + 1).rename(columns={"c": "prev_c"})[["st", "pc", "mon", "prev_c"]]
+    nxt = op.assign(mon=op.mon - 1).rename(columns={"o": "next_o"})[["st", "pc", "mon", "next_o"]]
+    op = op[op.mon.isin(months)]
+    m = mv.merge(it[["st", "pc"]], on=["st", "pc"])
+    m = m[m.d >= since].copy()
+    m["mon"] = m.d.dt.to_period("M")
+    keys = pd.concat([op[["st", "pc"]], m[["st", "pc"]]]).drop_duplicates()
+    # every item x month of the window (a month with no row and no movement keeps the stock it had)
+    grid = keys.merge(pd.DataFrame({"mon": months}), how="cross")
+    grid = grid.merge(op[["st", "pc", "mon", "o", "c"]], on=["st", "pc", "mon"], how="left")
+    grid = grid.merge(prev, on=["st", "pc", "mon"], how="left").merge(nxt, on=["st", "pc", "mon"], how="left")
+    msum = m.groupby(["st", "pc", "mon"]).q.sum().rename("msum")
+    grid = grid.join(msum, on=["st", "pc", "mon"])
+    grid["moved"] = grid.msum.notna()
+    grid["msum"] = grid.msum.fillna(0)
+    grid["o"] = grid.o.fillna(grid.prev_c)
+    grid = grid.join(it.set_index(["st", "pc"]).stock, on=["st", "pc"])
+    grid["target"] = np.where(grid.mon == cur_m, grid.stock, grid.c.fillna(grid.next_o))
+    grid = grid.sort_values(["st", "pc", "mon"]).reset_index(drop=True)
+    gk = grid.groupby(["st", "pc"], sort=False)
+    # no row and no movement: the stock did not change -> carry the last known closing forward (then back for the first months)
+    still = grid.o.isna() & ~grid.moved
+    grid["close_known"] = grid.o + grid.msum
+    carry = gk.close_known.transform(lambda v: v.ffill().bfill())
+    grid.loc[still, "o"] = carry[still]
+    grid.loc[still & grid.target.isna(), "target"] = carry[still & grid.target.isna()]
+    grid["close"] = grid.o + grid.msum
+    grid["ok"] = grid.o.notna() & grid.target.notna() & ((grid.close - grid.target).abs() < 1)
+    grid["ms"] = [max(x.start_time, since) for x in grid.mon]
+    grid["me"] = [min(x.end_time.normalize(), end) for x in grid.mon]
+    # segments: from the month start at the opening stock, then one per movement day
+    m = m.merge(grid[["st", "pc", "mon", "o", "ok", "me"]], on=["st", "pc", "mon"]).sort_values(["st", "pc", "d"]).reset_index(drop=True)
+    g = m.groupby(["st", "pc", "mon"], sort=False)
+    m["s"] = m.o + g.q.cumsum()
+    m["e"] = (g.d.shift(-1) - pd.Timedelta(days=1)).fillna(m.me)
+    first = g.d.min().rename("d1")
+    g0 = grid.join(first, on=["st", "pc", "mon"])
+    g0["e"] = (g0.d1 - pd.Timedelta(days=1)).fillna(g0.me)
+    seg0 = pd.DataFrame({"st": g0.st, "pc": g0.pc, "b": g0.ms, "e": g0.e, "s": g0.o, "ok": g0.ok, "q": 0.0})
+    seg0 = seg0[(seg0.e >= seg0.b) & seg0.s.notna()]
+    flat = it[~it.set_index(["st", "pc"]).index.isin(keys.set_index(["st", "pc"]).index)]
+    seg_n = pd.DataFrame({"st": flat.st, "pc": flat.pc, "b": since, "e": end, "s": flat.stock, "ok": True, "q": 0.0})
+    seg = pd.concat([seg0, m.rename(columns={"d": "b"})[["st", "pc", "b", "e", "s", "ok", "q"]], seg_n], ignore_index=True)
+    seg = seg[seg.e >= seg.b].sort_values(["st", "pc", "b"]).reset_index(drop=True)
+    if seg.empty:
+        return pd.DataFrame(columns=cols)
+    seg["nil"] = seg.s <= 0
+    newp = (seg.st != seg.st.shift()) | (seg.pc != seg.pc.shift())
+    seg["rid"] = (newp | (seg.nil != seg.nil.shift())).cumsum()
+    seg["sold_in"] = (seg.q < 0) & (seg.rid == seg.rid.shift())     # a sale on a later day of a zero-stock run
+    r = seg[seg.nil].groupby("rid").agg(st=("st", "first"), pc=("pc", "first"), start=("b", "min"), end=("e", "max"),
+                                        ok=("ok", "all"), sold_in=("sold_in", "any")).reset_index(drop=True)
+    r["ok"] = r.ok & ~r.sold_in
+    r["known"] = r.start > since
+    r["refilled"] = r.end < end
+    return r[cols]
+
+
+def _overlap(r, a, b):
+    s = r.start.where(r.start > a, a)
+    e = r.end.where(r.end < b, b)
+    return ((e - s).dt.days + 1).clip(lower=0)
+
+
+def nil_since(n, runs, asof, since):
+    """Adds nil_from / nil_days (days at zero stock up to asof) to today's nil list. Runs that began before the movement
+    window show the window start with nil_more = True ("more than")."""
+    asof = pd.Timestamp(asof).normalize()
+    op = runs[~runs.refilled & runs.ok].drop_duplicates(["st", "pc"], keep="last").set_index(["st", "pc"])
+    st = [op.start.get((s, c)) for s, c in zip(n.st, n.pc)]
+    n["nil_from"] = pd.to_datetime(pd.Series(st, index=n.index))
+    n["nil_more"] = [bool(op.known.get((s, c)) is False) for s, c in zip(n.st, n.pc)]
+    # no checked run (stock lines do not add up to the month stock): the last sale is when it ran out
+    if "last_sold" in n:
+        n["nil_from"] = n.nil_from.fillna(pd.to_datetime(n.last_sold).dt.normalize())
+    n["nil_from"] = n.nil_from.fillna(pd.Timestamp(since))
+    n["nil_days"] = (asof - n.nil_from).dt.days.clip(lower=0)
+    return n
+
+
+def sup_short(name):
+    """Short supplier name for narrow columns: R.P.P.AGENCIES -> RPP, SRI MURUGAN MEDICAL AGENCIES -> Sri Murugan."""
+    n = re.sub(r"\b(PVT|PRIVATE|LTD|LIMITED|THE|AND)\b", " ", str(name or "").upper())
+    toks = [t for t in re.split(r"[\s.,()&/\-]+", n) if t]
+    lead = []
+    while toks and len(toks[0]) == 1:
+        lead.append(toks.pop(0))
+    if lead:
+        return "".join(lead)
+    if not toks:
+        return ""
+    w = toks[0]
+    if w in ("SRI", "SHRI", "SREE", "NEW", "MS") and len(toks) > 1:
+        w += " " + toks[1]
+    return w if len(w) <= 4 else w.title()[:16]
+
+
+def portal_offers(ctx, portal):
+    """{name key: [(short supplier, stock), ...]} from the supplier stock lists (portal harvest / mail import),
+    in stock only, own warehouse and sister stores left to their own columns. The same supplier read at several
+    stores counts once (latest list, else the largest stock)."""
+    if portal is None or portal.empty:
+        return {}
+    x = portal.merge(ctx["p"][["st", "pc", "key"]], on=["st", "pc"])
+    x = x[(x.key != "") & (x.stock > 0)].copy()
+    nm = x.sname.fillna("").astype(str)
+    x = x[~nm.str.contains(ctx["own"]) & ~nm.str.contains(ctx.get("sister") or re.compile(r"(?!x)x"))].copy()
+    if x.empty:
+        return {}
+    x["sup"] = [sup_short(a) or str(b) for a, b in zip(x.sname, x.sup)]
+    x = x.sort_values(["upd", "stock"], ascending=[False, False], na_position="last").drop_duplicates(["key", "sup"])
+    out = {}
+    for r in x.sort_values("stock", ascending=False).itertuples():
+        out.setdefault(r.key, []).append((r.sup, float(r.stock)))
+    return out
+
+
+def nil_period(ctx, runs, d_from, d_to, min_bills=6, min_days=2):
+    """Store-days at zero stock in [d_from, d_to] for items that sell (min_bills bills in the 90 days to asof): the
+    "sells often but is not kept in stock" list. Per item: nil days, times it ran out, average days to refill (runs
+    that began and ended inside the movement window), estimated sale lost (nil days x sale per in-stock day of the
+    90 days, on at least 30 in-stock days; capped at the 90 days' sale) and a suggested minimum stock (sale per day x
+    (usual refill days + 50%)). Items whose day stock does not add up to the month stock are left out (attrs unchecked)."""
+    p, asof = ctx["p"], pd.Timestamp(ctx["asof"]).normalize()
+    a, b = pd.Timestamp(d_from).normalize(), pd.Timestamp(d_to).normalize()
+    pop = p[p.st.isin(ctx["retail"]) & (p.b90 >= min_bills)].copy()
+    pop["dup"] = [ctx["k"].k_stock.get((s, kk), 0) > 0 and st_ <= 0 for s, kk, st_ in zip(pop.st, pop.key, pop.stock)]
+    pop = pop[~pop.dup]
+    r = runs.merge(pop[["st", "pc"]], on=["st", "pc"])
+    r["in_p"] = _overlap(r, a, b)
+    # items whose day stock does not add up to the month stock in the period are left to the "not checked" count
+    bad = r[~r.ok & (r.in_p > 0)][["st", "pc"]].drop_duplicates()
+    unchecked = bad.merge(pop[[c for c in ("st", "pc", "name", "stock", "q90", "b90", "last_sold") if c in pop]], on=["st", "pc"])
+    r = r[~r.set_index(["st", "pc"]).index.isin(bad.set_index(["st", "pc"]).index)]
+    r["in_90"] = _overlap(r, asof - pd.Timedelta(days=89), asof)
+    r["len"] = (r.end - r.start).dt.days + 1
+    went = r[r.known & (r.start >= a) & (r.start <= b)]
+    back = r[r.known & r.refilled & (r.end >= a) & (r.end <= b)]
+    agg = r.groupby(["st", "pc"]).agg(nil_days=("in_p", "sum"), nil90=("in_90", "sum"))
+    agg = agg.join(went.groupby(["st", "pc"]).size().rename("times")).join(back.groupby(["st", "pc"])["len"].mean().rename("refill_days"))
+    agg = agg.join(r[~r.refilled].groupby(["st", "pc"]).start.max().rename("nil_from"))
+    x = pop.join(agg, on=["st", "pc"], how="inner")
+    x = x[x.nil_days >= max(1, min_days)].copy()
+    days = (b - a).days + 1
+    x["period_days"] = days
+    x["nil_pct"] = x.nil_days / days * 100
+    x["times"] = x.times.fillna(0).astype(int)
+    x["per_day"] = x.q90 / (90 - x.nil90).clip(lower=30)          # sale per in-stock day (at least a month's base)
+    x["unit_sale"] = np.where(x.q90 > 0, x.amt90 / x.q90.replace(0, np.nan), 0)
+    x["lost_qty"] = np.minimum(x.nil_days * x.per_day, x.q90)       # never more than the 90 days' sale
+    x["lost_value"] = (x.lost_qty * x.unit_sale).fillna(0)
+    x["now_nil"] = x.nil_from.notna()
+    x["keep_min"] = np.ceil(x.per_day * (x.refill_days.fillna(3) * 1.5).clip(lower=2))
+    x["bills_missed"] = np.minimum(x.nil_days * x.b90 / (90 - x.nil90).clip(lower=30), x.b90)   # customers turned away (estimate)
+    x["frequent"] = x.b90 >= 26
+    x.attrs["unchecked"] = unchecked
+    return x.sort_values(["st", "bills_missed", "lost_value"], ascending=[True, False, False])
+
+
+def nil_period_summary(ctx, x, runs, d_from, d_to):
+    """Per store: items, store-days at zero stock, frequent sellers among them, average refill days, sale lost."""
+    a, b = pd.Timestamp(d_from).normalize(), pd.Timestamp(d_to).normalize()
+    rows = []
+    for s in ctx["retail"]:
+        d = x[x.st == s]
+        r = runs[(runs.st == s) & runs.known & runs.refilled & (runs.end >= a) & (runs.end <= b)].merge(d[["st", "pc"]], on=["st", "pc"])
+        rows.append(dict(st=s, items=len(d), store_days=int(d.nil_days.sum()), frequent=int(d.frequent.sum()),
+                         frequent_days=int(d[d.frequent].nil_days.sum()), times=int(d.times.sum()),
+                         refill=float(((r.end - r.start).dt.days + 1).mean()) if len(r) else np.nan, refills=len(r),
+                         now_nil=int(d.now_nil.sum()), lost=float(d.lost_value.sum())))
+    return pd.DataFrame(rows)
 
 
 # ---------------------------------------------------------------- 2. stock ageing
@@ -433,8 +625,18 @@ def month_compare(ctx, months=6, m_from=None, m_to=None):
     m = fr["months"].copy()
     m["m"] = pd.to_datetime(m.m).dt.to_period("M")
     m = m.groupby(["st", "m"])[["sale", "cost"]].sum()
-    b = pu[(pu.ser != "PR") & (pu.qty > 0)].copy()
-    b["m"] = pd.to_datetime(b.grndate).dt.to_period("M")
+    pm = fr.get("purch_m")
+    if pm is not None and len(pm):
+        # month totals read for a longer range than the purchase lines (data.load purch_m)
+        b = pm.copy()
+        b["m"] = pd.PeriodIndex(b.m.astype(str), freq="M")
+        b["ser"] = b.ser.fillna("").str.strip().str.upper()
+        b = b[b.ser != "PR"]
+        sp = fr["suppliers"].drop_duplicates(["st", "sup"]).set_index(["st", "sup"]).sname.astype(str).str.strip().str.lstrip("~").str.strip()
+        b["own"] = [bool(ctx["own"].search(sp.get((a_, c_), "") or "")) or r_ == "TI" for a_, c_, r_ in zip(b.st, b.sup, b.ser)]
+    else:
+        b = pu[(pu.ser != "PR") & (pu.qty > 0)].copy()
+        b["m"] = pd.to_datetime(b.grndate).dt.to_period("M")
     pur = b.groupby(["st", "m"]).v.sum().rename("purchase")
     own = b[b.own].groupby(["st", "m"]).v.sum().rename("own_purchase")
     t = m.join(pur, how="outer").join(own, how="left").fillna(0).reset_index()
@@ -604,25 +806,79 @@ DEFAULT_SECTIONS = ["nil", "ageing", "rate", "margin"]
 
 
 # What a run or a saved report profile can set per report (MediQ builds the form from this). Every report also takes
-# "title" and "intro" (the wording on its first page). kind: int | text | date_range | month_range | month | bands.
+# "title" and "intro" (the wording on its first page) and "in_pdf" / "in_xlsx" (both on by default).
+# kind: int | text | bool | date_range | month_range | month | bands. A range is {"from", "to"} or {"preset": PRESETS key},
+# so a saved profile keeps meaning "last 31 days" instead of fixed dates.
 SECTION_FIELDS = {
-    "nil": [("top_n", "Items per store in the PDF", "int", 25), ("min_bills", "Min bills in 90 days", "int", 3),
-            ("recent_days", "Sold within the last (days)", "int", 30)],
-    "ageing": [("top_n", "Items per store in the PDF", "int", 25)],
-    "excess": [("top_n", "Items in the PDF", "int", 30), ("keep_days", "Days of stock to keep", "int", 30)],
-    "month": [("period", "Months (blank = last 6)", "month_range", None)],
-    "salesman": [("month_a", "Month (blank = last full month)", "month", None), ("month_b", "Compared with (blank = the month before)", "month", None),
+    "nil": [("today", "Show today's nil stock list", "bool", True),
+            ("min_bills", "Item sells on at least (bills in 90 days)", "int", 3), ("recent_days", "Sold within the last (days)", "int", 30),
+            ("top_n", "Items per store in the PDF (sample)", "int", 25),
+            ("by_period", "Show nil days in a period", "bool", True),
+            ("period", "Period", "date_range", {"preset": "last_31_days"}),
+            ("freq_bills", "Item sells on at least (bills in 90 days)", "int", 6),
+            ("min_days", "At zero stock for at least (days)", "int", 2),
+            ("top_n2", "Items per store in the PDF (sample)", "int", 30)],
+    "ageing": [("top_n", "Items per store in the PDF (sample)", "int", 25)],
+    "excess": [("top_n", "Items in the PDF (sample)", "int", 30), ("keep_days", "Days of stock to keep", "int", 30)],
+    "month": [("period", "Months to compare", "month_range", {"preset": "last_6_months"})],
+    "salesman": [("month_a", "Month", "month", None), ("month_b", "Compared with", "month", None),
                  ("min_bills", "List salesmen with at least (bills)", "int", 10)],
-    "suppliers": [("period", "Purchase dates (blank = last 90 days)", "date_range", None), ("top", "Suppliers listed", "int", 30)],
-    "rate": [("period", "Bill dates (blank = last 90 days)", "date_range", None), ("top_n", "Lines in the PDF", "int", 50)],
-    "margin": [("period", "Months in the table (blank = last 6)", "month_range", None), ("top_n", "Items below cost in the PDF", "int", 30)],
-    "lowmargin": [("period", "Sale dates (blank = last 90 days)", "date_range", None), ("bands", "Margin bands", "bands", ["neg", "0-2", "2-5"]),
-                  ("min_sale", "Min sale in the period (\u20b9)", "int", 500), ("top_n", "Items per band in the PDF", "int", 40)],
-    "rg": [("period", "Sale dates (blank = last full month)", "date_range", None)],
+    "suppliers": [("period", "Purchase dates", "date_range", {"preset": "last_90_days"}), ("top", "Suppliers listed", "int", 30)],
+    "rate": [("period", "Bill dates", "date_range", {"preset": "last_90_days"}), ("top_n", "Lines in the PDF (sample)", "int", 50)],
+    "ratechange": [],
+    "margin": [("period", "Months in the table", "month_range", {"preset": "last_6_months"}), ("top_n", "Items below cost in the PDF (sample)", "int", 30)],
+    "lowmargin": [("period", "Sale dates", "date_range", {"preset": "last_90_days"}), ("bands", "Margin bands", "bands", ["neg", "0-2", "2-5"]),
+                  ("min_sale", "Min sale in the period (\u20b9)", "int", 500), ("top_n", "Items per band in the PDF (sample)", "int", 40)],
+    "rg": [("period", "Sale dates", "date_range", {"preset": "last_month"})],
 }
+COMMON_FIELDS = ("title", "intro", "in_pdf", "in_xlsx")
+# Sub-headings in the settings form; a group's first yes/no field switches the group on or off.
+FIELD_GROUPS = {"nil": {"today": "Nil stock today", "min_bills": "Nil stock today", "recent_days": "Nil stock today", "top_n": "Nil stock today",
+                        "by_period": "Nil days in a period – sells often, not kept in stock", "period": "Nil days in a period – sells often, not kept in stock",
+                        "freq_bills": "Nil days in a period – sells often, not kept in stock", "min_days": "Nil days in a period – sells often, not kept in stock",
+                        "top_n2": "Nil days in a period – sells often, not kept in stock"}}
 _LEGACY = {("nil", "min_bills"): "nil_min_bills", ("nil", "recent_days"): "nil_recent_days", ("excess", "keep_days"): "excess_keep_days",
            ("salesman", "min_bills"): "salesman_min_bills", ("suppliers", "top"): "supplier_top", ("lowmargin", "bands"): "lowmargin_bands",
            ("lowmargin", "min_sale"): "lowmargin_min_sale"}
+
+# Relative periods a range can be saved as (resolved against the run's date). Indian financial year = April-March.
+PRESETS = {
+    "today": "Today", "yesterday": "Yesterday", "last_7_days": "Last 7 days", "last_30_days": "Last 30 days",
+    "last_31_days": "Last 31 days", "last_90_days": "Last 90 days", "this_month": "This month (to date)", "last_month": "Last month",
+    "last_3_months": "Last 3 full months", "last_6_months": "Last 6 full months", "last_12_months": "Last 12 full months",
+    "this_year": "This year (to date)", "last_year": "Last calendar year", "this_fy": "This financial year (Apr\u2013)",
+    "last_fy": "Last financial year",
+}
+
+
+def preset_range(key, asof):
+    """(from, to) Timestamps of a preset, relative to asof."""
+    t = pd.Timestamp(asof).normalize()
+    m0 = t.to_period("M")
+    fy = t.year if t.month >= 4 else t.year - 1
+    days = {"today": 1, "last_7_days": 7, "last_30_days": 30, "last_31_days": 31, "last_90_days": 90}
+    if key in days:
+        return t - pd.Timedelta(days=days[key] - 1), t
+    if key == "yesterday":
+        return t - pd.Timedelta(days=1), t - pd.Timedelta(days=1)
+    if key == "this_month":
+        return m0.start_time, t
+    full = {"last_month": 1, "last_3_months": 3, "last_6_months": 6, "last_12_months": 12}
+    if key in full:
+        return (m0 - full[key]).start_time, (m0 - 1).end_time.normalize()
+    if key == "this_year":
+        return pd.Timestamp(t.year, 1, 1), t
+    if key == "last_year":
+        return pd.Timestamp(t.year - 1, 1, 1), pd.Timestamp(t.year - 1, 12, 31)
+    if key == "this_fy":
+        return pd.Timestamp(fy, 4, 1), t
+    if key == "last_fy":
+        return pd.Timestamp(fy - 1, 4, 1), pd.Timestamp(fy, 3, 31)
+    raise KeyError(key)
+
+
+def _field_default(key, name):
+    return next((d for n, _l, _k, d in SECTION_FIELDS.get(key, []) if n == name), None)
 
 
 def sopt(settings, key, name, default=None):
@@ -634,22 +890,34 @@ def sopt(settings, key, name, default=None):
     return default if v in (None, "", [], {}) else v
 
 
-def period(settings, key, asof, days=90):
-    """(from, to) dates of a report's date range; blank = the `days` days up to asof."""
-    p = sopt(settings, key, "period") or {}
+def period(settings, key, asof, days=90, name="period"):
+    """(from, to) dates of a report's date range: saved dates, a saved preset, else the field's default preset,
+    else the `days` days up to asof."""
+    p = sopt(settings, key, name) or _field_default(key, name) or {}
+    if p.get("preset") in PRESETS:
+        fr, to = preset_range(p["preset"], asof)
+        return fr.date(), to.date()
     to = pd.Timestamp(p.get("to") or asof).normalize()
     fr = pd.Timestamp(p["from"]).normalize() if p.get("from") else to - pd.Timedelta(days=days - 1)
     return (min(fr, to).date(), max(fr, to).date())
 
 
-def month_span(settings, key):
-    """(from, to) months of a report's month range; None = not set."""
-    p = sopt(settings, key, "period") or {}
+def month_span(settings, key, asof=None):
+    """(from, to) months of a report's month range: saved months, a saved preset, else the field's default preset."""
+    p = sopt(settings, key, "period") or _field_default(key, "period") or {}
+    if p.get("preset") in PRESETS:
+        fr, to = preset_range(p["preset"], asof if asof is not None else pd.Timestamp.today())
+        return fr.to_period("M"), to.to_period("M")
     f = pd.Period(str(p["from"])[:7], "M") if p.get("from") else None
     t = pd.Period(str(p["to"])[:7], "M") if p.get("to") else None
     if f is not None and t is not None and f > t:
         f, t = t, f
     return f, t
+
+
+def shown_in(settings, key, out):
+    """Whether a picked report goes into the PDF (out = 'pdf') or the Excel ('xlsx'); both by default."""
+    return sopt(settings, key, "in_" + out, True) not in (False, 0, "0", "false")
 
 
 def pick_sections(sections):
@@ -673,11 +941,31 @@ def run_all(frames, settings, asof, log=print, sections=None):
     log(f"nil {len(nil)}, ageing items {len(ageing)}, rate lines {len(rate)}, margin items {len(mg['items'])}")
     res = dict(ctx=ctx, nil=nil, stopped=stopped, ageing=ageing, rate=rate, margin=mg, summary=summ, sections=sections,
                settings=settings, periods={"rate": (r_from, r_to)})
+    if "nil" in sections:
+        mv = frames.get("moves")
+        offers = portal_offers(ctx, frames.get("portal"))
+        nil["portal"] = [offers.get(k, []) for k in nil.key]
+        if mv is not None:
+            since = pd.Timestamp(frames.get("moves_since") or mv.d.min())
+            end = max(pd.Timestamp(asof).normalize(), mv.d.max() if len(mv) else pd.Timestamp(asof))
+            opening = frames.get("opening")
+            if opening is None:
+                opening = pd.DataFrame(columns=["st", "pc", "m", "o", "c"])
+            runs = stock_runs(mv, ctx["p"][ctx["p"].st.isin(ctx["retail"])], opening, since, end)
+            nil_since(nil, runs, asof, since)
+            if sopt(settings, "nil", "by_period", True) not in (False, 0, "0", "false"):
+                n_from, n_to = period(settings, "nil", asof, 31)
+                npd = nil_period(ctx, runs, n_from, n_to, int(sopt(settings, "nil", "freq_bills", 6)), int(sopt(settings, "nil", "min_days", 2)))
+                npd["portal"] = [offers.get(k, []) for k in npd.key]
+                res["nil_period"] = dict(items=npd, summary=nil_period_summary(ctx, npd, runs[runs.ok], n_from, n_to), d_from=n_from, d_to=n_to,
+                                         since=since, offers=bool(offers), unchecked=npd.attrs.get("unchecked"))
+                res["periods"]["nil"] = (n_from, n_to)
+                log(f"nil days {n_from:%d-%m-%Y} to {n_to:%d-%m-%Y}: {len(npd)} items, {int(npd.nil_days.sum())} store-days")
     if "excess" in sections:
         res["excess"] = excess_stock(ctx, int(sopt(settings, "excess", "keep_days", 30)))
         log(f"excess items {len(res['excess'])}")
     if "month" in sections:
-        m_from, m_to = month_span(settings, "month")
+        m_from, m_to = month_span(settings, "month", asof)
         res["month"] = month_compare(ctx, int(settings.get("month_count") or 6), m_from, m_to)
     if "salesman" in sections:
         res["salesman"] = salesman(frames, asof, int(sopt(settings, "salesman", "min_bills", 10)),

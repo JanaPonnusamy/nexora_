@@ -212,3 +212,49 @@ def test_report_options_and_periods():
                                         "unknown": {"x": 1}, "salesman": {"month_a": "2026-11-05"}})
     assert clean == {"nil": {"top_n": 12, "title": "Nil list"}, "lowmargin": {"bands": ["neg", "0-2", "2-5", "5-10"]},
                      "salesman": {"month_a": "2026-11"}}
+
+
+def test_period_presets_and_clean():
+    from modules.tenant_analysis import service
+    a = pd.Timestamp("2026-12-17")
+    assert engine.preset_range("last_31_days", a) == (pd.Timestamp("2026-11-17"), a)
+    assert engine.preset_range("last_month", a) == (pd.Timestamp("2026-11-01"), pd.Timestamp("2026-11-30"))
+    assert engine.preset_range("last_fy", pd.Timestamp("2026-02-10")) == (pd.Timestamp("2024-04-01"), pd.Timestamp("2025-03-31"))
+    st = {"section_opts": {"month": {"period": {"preset": "last_3_months"}}}}
+    assert engine.month_span(st, "month", a) == (pd.Period("2026-09", "M"), pd.Period("2026-11", "M"))
+    assert engine.period({}, "nil", a, 31) == (pd.Timestamp("2026-11-17").date(), a.date())
+    clean = service.clean_section_opts({"nil": {"period": {"preset": "last_month"}, "today": False, "in_xlsx": False, "in_pdf": True},
+                                        "rate": {"period": {"preset": "bogus"}}})
+    assert clean == {"nil": {"period": {"preset": "last_month"}, "today": False, "in_xlsx": False}}
+    assert engine.shown_in(clean, "nil", "pdf") is True
+    assert engine.shown_in({"section_opts": clean}, "nil", "xlsx") is False
+
+
+def test_stock_runs_and_nil_period():
+    d = pd.Timestamp
+    # today's stock 0; sold out on 05-12, refilled 09-12 (+10), sold out again 14-12 (-10)
+    mv = pd.DataFrame({"st": ["A"] * 4, "pc": [1] * 4, "d": [d("2026-12-01"), d("2026-12-05"), d("2026-12-09"), d("2026-12-14")],
+                       "q": [-2.0, -3.0, 10.0, -10.0]})
+    items = pd.DataFrame({"st": ["A", "A"], "pc": [1, 2], "stock": [0, 0]})
+    # month anchors: Nov opening 5 / closing 5 (no Nov movement), Dec opening 5 / closing = today's 0
+    op = pd.DataFrame({"st": ["A", "A"], "pc": [1, 1], "m": [d("2026-11-01"), d("2026-12-01")], "o": [5.0, 5.0], "c": [5.0, 0.0]})
+    runs = engine.stock_runs(mv, items, op, d("2026-11-20"), d("2026-12-17"))
+    r1 = runs[runs.pc == 1].reset_index(drop=True)
+    assert list(r1.start) == [d("2026-12-05"), d("2026-12-14")] and list(r1.end) == [d("2026-12-08"), d("2026-12-17")]
+    assert list(r1.refilled) == [True, False] and r1.known.all() and r1.ok.all()
+    r2 = runs[runs.pc == 2].iloc[0]            # no movement and no stock: at zero for the whole window, start unknown
+    assert r2.start == d("2026-11-01") and not r2.known
+    # a purchase keyed in loose units: Dec lines no longer give the month's closing stock -> the run is not checked
+    bad = engine.stock_runs(mv.assign(q=[-2.0, -3.0, 100.0, -10.0]), items, op, d("2026-11-20"), d("2026-12-17"))
+    assert not bad[bad.pc == 1].ok.any() if len(bad[bad.pc == 1]) else True
+    p = pd.DataFrame({"st": ["A", "A"], "pc": [1, 2], "name": ["X", "Y"], "key": ["X", "Y"], "stock": [0, 0], "b90": [30, 2],
+                      "q90": [90.0, 2.0], "amt90": [900.0, 20.0]})
+    ctx = {"p": p, "asof": d("2026-12-17"), "retail": ["A"], "k": pd.DataFrame({"k_stock": [0, 0]}, index=pd.MultiIndex.from_tuples([("A", "X"), ("A", "Y")]))}
+    x = engine.nil_period(ctx, runs, d("2026-12-01"), d("2026-12-17"), min_bills=6, min_days=1).set_index("pc")
+    assert x.attrs["unchecked"].empty
+    assert list(x.index) == [1]                # item 2 sells too rarely
+    assert x.loc[1, "nil_days"] == 4 + 4 and x.loc[1, "times"] == 2 and x.loc[1, "refill_days"] == 4
+    assert x.loc[1, "frequent"] and x.loc[1, "now_nil"] and x.loc[1, "lost_value"] > 0
+    n = engine.nil_since(pd.DataFrame({"st": ["A"], "pc": [1]}), runs, d("2026-12-17"), d("2026-11-20"))
+    assert n.nil_days.iloc[0] == 3 and not n.nil_more.iloc[0]
+    assert engine.sup_short("R.P.P.AGENCIES") == "RPP" and engine.sup_short("SRI MURUGAN MEDICAL AGENCIES") == "Sri Murugan"

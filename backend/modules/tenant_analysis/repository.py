@@ -64,7 +64,25 @@ DEFAULTS = {
 BASE = {"own_supplier_pattern": "", "store_names": {}, "warehouses": [], "nil_min_bills": 3, "nil_recent_days": 30,
         "rate_days": 90, "auto_daily_time": "", "wait_timeout_minutes": 180,
         "sections": [], "high_discount_pattern": "", "sister_supplier_pattern": "", "excess_keep_days": 30, "month_count": 6, "salesman_min_bills": 10,
-        "supplier_days": 90, "supplier_top": 30, "lowmargin_bands": ["below5"], "lowmargin_days": 90, "lowmargin_min_sale": 500}
+        "supplier_days": 90, "supplier_top": 30, "lowmargin_bands": ["below5"], "lowmargin_days": 90, "lowmargin_min_sale": 500,
+        "profiles_seeded": False}
+
+# Saved settings every tenant starts with (shared with the tenant; the first one loads when the page opens). Periods are
+# presets, so they move with the date. (name, body, default)
+_P = lambda k: {"preset": k}
+SEED_PROFILES = [
+    ("Standard review", {"sections": ["nil", "ageing", "excess", "month", "suppliers", "rate", "ratechange", "margin", "lowmargin"],
+                         "section_opts": {"nil": {"period": _P("last_31_days")}, "month": {"period": _P("last_6_months")},
+                                          "suppliers": {"period": _P("last_90_days")}, "rate": {"period": _P("last_90_days")},
+                                          "margin": {"period": _P("last_6_months")},
+                                          "lowmargin": {"period": _P("last_90_days"), "bands": ["neg", "0-2", "2-5"]}}}, True),
+    ("Last month review", {"sections": ["nil", "ageing", "excess", "month", "salesman", "suppliers", "rate", "ratechange", "margin", "lowmargin", "rg"],
+                           "section_opts": {"nil": {"period": _P("last_month")}, "month": {"period": _P("last_12_months")},
+                                            "suppliers": {"period": _P("last_month")}, "rate": {"period": _P("last_month")},
+                                            "margin": {"period": _P("last_12_months")}, "rg": {"period": _P("last_month")},
+                                            "lowmargin": {"period": _P("last_month"), "bands": ["neg", "0-2", "2-5", "5-10"]}}}, False),
+    ("Nil stock focus", {"sections": ["nil"], "section_opts": {"nil": {"period": _P("last_31_days"), "top_n": 50, "top_n2": 50}}}, False),
+]
 
 
 def ensure(cur):

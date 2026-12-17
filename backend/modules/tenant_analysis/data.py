@@ -103,6 +103,82 @@ def low_margin_lines(cur, tenant_id, d_from, d_to, log=print):
     return df
 
 
+_SALE_SERIES = "'C','M','W','X','CR','D','R'"
+_ADJ_SERIES = "'SA','ER','SEA'"
+
+
+def stock_moves(cur, tenant_id, stores, since, log=print):
+    """Net stock movement per store-item and day since `since` (sale units), the same series rules as
+    PurchaseTrans.StockAtPurchase (checked against the month-end stock: 97-99% equal):
+    purchases +(qty + free) x sale unit (all series: IV, TI, PR returns < 0); sale lines C/M/W/X/CR/D/R -qty
+    (R = sale return, already < 0), TO -qty, SA/ER/SEA +qty + free. Walking back from today's stock gives the
+    stock at the end of every day. Read only."""
+    if not stores:
+        return pd.DataFrame(columns=["st", "pc", "d", "q"])
+    t = time.time()
+    inl = ",".join("?" for _ in stores)
+    df = _df(cur, f"""SELECT st, pc, d, SUM(q) q FROM (
+            SELECT s.store_code st, x.ProductCode pc, CAST(x.grndate AS date) d,
+                   (ISNULL(x.stockreceived, 0) + ISNULL(x.FreeQty, 0)) * ISNULL(NULLIF(x.SaleUnit, 0), 1) q
+            FROM sync.PurchaseTrans x {J}
+            WHERE x.tenant_id = ? AND s.store_code IN ({inl}) AND x.grndate >= ? AND x.ProductCode IS NOT NULL
+            UNION ALL
+            SELECT s.store_code, x.ProductCode, CAST(x.TransactionDate AS date),
+                   CASE WHEN RTRIM(x.SeriesName) IN ({_SALE_SERIES}, 'TO') THEN -ISNULL(x.Quantity, 0)
+                        ELSE ISNULL(x.Quantity, 0) + ISNULL(x.Freequantity, 0) END
+            FROM sync.ProductSaleInformation x {J}
+            WHERE x.tenant_id = ? AND s.store_code IN ({inl}) AND x.TransactionDate >= ? AND ISNULL(x.TransactionValidity, 0) = 0
+              AND x.ProductCode IS NOT NULL AND RTRIM(x.SeriesName) IN ({_SALE_SERIES}, {_ADJ_SERIES}, 'TO')) u
+        GROUP BY st, pc, d HAVING ABS(SUM(q)) > 0.0001""", tenant_id, *stores, since.isoformat(), tenant_id, *stores, since.isoformat())
+    df["d"] = pd.to_datetime(df.d)
+    df["q"] = pd.to_numeric(df.q, errors="coerce").fillna(0)
+    log(f"stock movements since {since:%d-%m-%Y}: {len(df):,} store-item-days in {time.time() - t:.1f}s")
+    return df
+
+
+def stock_open(cur, tenant_id, stores, since, log=print):
+    """Month opening / closing stock per store-item (sync.ProductTrans OpeningStock / StockInHand, sale units) from the
+    month before `since`: the anchors the day stock is rebuilt from. Read only."""
+    if not stores:
+        return pd.DataFrame(columns=["st", "pc", "m", "o", "c"])
+    t = time.time()
+    first = (pd.Timestamp(since).to_period("M") - 1).start_time.date().isoformat()
+    inl = ",".join("?" for _ in stores)
+    df = _df(cur, f"""SELECT s.store_code st, x.ProductCode pc, x.MonthOfStatistics m, x.OpeningStock o, x.StockInHand c
+        FROM sync.ProductTrans x {J}
+        WHERE x.tenant_id = ? AND s.store_code IN ({inl}) AND x.MonthOfStatistics >= ?""", tenant_id, *stores, first)
+    df["m"] = pd.to_datetime(df.m)
+    df = df.sort_values("m").drop_duplicates(["st", "pc", "m"], keep="last")
+    log(f"month stock rows since {first}: {len(df):,} in {time.time() - t:.1f}s")
+    return df
+
+
+def portal_stock(tenant_id, log=print):
+    """Supplier stock lists (portal harvest / mail import) in the tenant's order database: one row per store, supplier
+    and supplier item linked to a store product code. Empty when the tenant has none. Read only."""
+    try:
+        from modules.legacy_order import database
+        tok = database.set_active_tenant(tenant_id)
+        try:
+            with database.get_central_connection() as conn:
+                cur = conn.cursor()
+                df = _df(cur, """SELECT RTRIM(SS.storename) st, SS.StoreProductCode spc, RTRIM(SS.suppliercode) sup, SS.stock stock,
+                        SS.transactiondate upd,
+                        (SELECT TOP 1 os.SupplierNAME FROM OrderSuppliers os WHERE os.suppliercode = SS.suppliercode AND os.storename = SS.storename) sname
+                    FROM SupplierStock SS WHERE ISNULL(SS.StoreProductCode, '') <> ''""")
+        finally:
+            database.reset_active_tenant(tok)
+    except Exception as ex:          # no order database on this HO / tenant
+        log(f"supplier stock lists not available: {ex}")
+        return pd.DataFrame(columns=["st", "pc", "sup", "stock", "upd", "sname"])
+    df["pc"] = pd.to_numeric(df.spc, errors="coerce")
+    df["stock"] = pd.to_numeric(df.stock, errors="coerce").fillna(0)
+    df = df[df.pc.notna()].drop(columns="spc")
+    df["pc"] = df.pc.astype("int64")
+    log(f"supplier stock lists: {len(df):,} linked lines")
+    return df
+
+
 def change_events(cur, tenant_id, pairs, d_from, d_to, log=print):
     """The store's own change log (sync.EventLog) for these store-items in the period: price / MRP changes, master and
     purchase corrections (cost, discount limits, cost check), rate edits in billing. Empty until EventLog is synced."""
@@ -133,10 +209,13 @@ def change_events(cur, tenant_id, pairs, d_from, d_to, log=print):
     return ev
 
 
-def load(cur, tenant_id, asof: dt.date, log=print, sections=(), salesman_months=()):
+def load(cur, tenant_id, asof: dt.date, log=print, sections=(), salesman_months=(), months_from=None):
     """All frames the engine needs. asof = analysis date (sales windows end here).
-    sections adds the frames only some reports need (salesman)."""
+    sections adds the frames only some reports need (salesman). months_from = first month a month table needs
+    (month comparison / margin over a longer range than the usual 13 months)."""
     a = asof.isoformat()
+    m13 = (pd.Timestamp(asof).to_period("M") - 12).start_time.date()
+    mfrom = min(m13, pd.Timestamp(months_from).date()) if months_from is not None else m13
     out = {}
 
     def q(name, sql, *args):
@@ -179,8 +258,16 @@ def load(cur, tenant_id, asof: dt.date, log=print, sections=(), salesman_months=
         FROM sync.ProductTrans x {J} WHERE x.tenant_id = ? AND s.is_active = 1 GROUP BY s.store_code, x.ProductCode""", tenant_id)
     q("months", f"""SELECT s.store_code st, x.MonthOfStatistics m, SUM(x.SaleValue) sale, SUM(x.CostOfSales) cost
         FROM sync.ProductTrans x {J}
-        WHERE x.tenant_id = ? AND s.is_active = 1 AND x.MonthOfStatistics > DATEADD(month, -13, ?)
-        GROUP BY s.store_code, x.MonthOfStatistics""", tenant_id, a)
+        WHERE x.tenant_id = ? AND s.is_active = 1 AND x.MonthOfStatistics >= ? AND x.MonthOfStatistics <= ?
+        GROUP BY s.store_code, x.MonthOfStatistics""", tenant_id, mfrom.isoformat(), a)
+    if "month" in sections and mfrom < m13:
+        # purchases per month for a range longer than the purchase lines read below (12 months)
+        q("purch_m", f"""SELECT s.store_code st, CONVERT(char(7), x.grndate, 120) m, LTRIM(RTRIM(x.SupplierCode)) sup, RTRIM(x.InvoiceSeries) ser,
+                SUM((ISNULL(x.stockreceived, 0) + CASE WHEN x.FreeQty > 0 THEN x.FreeQty ELSE 0 END) * ISNULL(x.itemcost, 0)) v
+            FROM sync.PurchaseTrans x {J}
+            WHERE x.tenant_id = ? AND s.is_active = 1 AND x.grndate >= ? AND x.grndate <= ? AND x.stockreceived > 0
+            GROUP BY s.store_code, CONVERT(char(7), x.grndate, 120), LTRIM(RTRIM(x.SupplierCode)), RTRIM(x.InvoiceSeries)""",
+          tenant_id, mfrom.isoformat(), a)
     q("purch", f"""SELECT s.store_code st, x.ProductCode pc, x.grndate, RTRIM(x.InvoiceSeries) ser, x.Grnnumber grn,
                           LTRIM(RTRIM(x.SupplierCode)) sup, x.stockreceived qty, x.FreeQty free, x.itemcost cost,
                           x.mrp, x.ID id, x.purchaseprice pp
