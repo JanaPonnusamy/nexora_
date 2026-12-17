@@ -286,7 +286,7 @@ function SectionEditor({ s, fields, o, setOpt, resetSection, common, storeList }
             {lead ? <Field f={lead} value={o[lead.name]} onChange={(val) => setOpt(s.key, lead.name, val)} /> : null}
             <div className="ta-grp__body">
               {g.fields.filter((f) => f !== lead).map((f) => (
-                <div key={f.name} className={['date_range', 'month_range', 'month', 'bands'].includes(f.kind) ? 'ta-grp__wide' : ''}>
+                <div key={f.name} className={['date_range', 'month_range', 'month', 'bands', 'stores'].includes(f.kind) ? 'ta-grp__wide' : ''}>
                   <Field f={f} value={o[f.name]} disabled={!on} storeList={storeList} onChange={(val) => setOpt(s.key, f.name, val)} />
                 </div>
               ))}

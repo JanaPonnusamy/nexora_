@@ -952,7 +952,7 @@ for _k, _f in SECTION_FIELDS.items():
     if _k != "common":
         _f.append(("stores", "Stores in this report", "stores", None))
 # Sub-headings in the settings form; a group's first yes/no field switches the group on or off.
-FIELD_GROUPS = {"nil": {"today": "Nil stock today", "min_bills": "Nil stock today", "recent_days": "Nil stock today", "top_n": "Nil stock today",
+FIELD_GROUPS = {"nil": {"today": "Nil stock today", "min_bills": "Nil stock today", "recent_days": "Nil stock today", "top_n": "Nil stock today", "min_nil_days": "Nil stock today",
                         "by_period": "Nil days in a period – sells often, not kept in stock", "period": "Nil days in a period – sells often, not kept in stock",
                         "freq_bills": "Nil days in a period – sells often, not kept in stock", "min_days": "Nil days in a period – sells often, not kept in stock",
                         "top_n2": "Nil days in a period – sells often, not kept in stock"}}
