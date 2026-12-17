@@ -70,7 +70,7 @@ BASE = {"own_supplier_pattern": "", "store_names": {}, "warehouses": [], "nil_mi
 # Saved settings every tenant starts with (shared with the tenant; the first one loads when the page opens). Periods are
 # presets, so they move with the date. (name, body, default)
 _P = lambda k: {"preset": k}
-SEED_VERSION = 2
+SEED_VERSION = 3
 SEED_PROFILES = [
     ("Standard review", {"sections": ["nil", "ageing", "excess", "month", "suppliers", "rate", "ratechange", "margin", "lowmargin", "ordercycle"],
                          "section_opts": {"common": {"period": _P("last_90_days")}, "nil": {"period": _P("last_31_days")},

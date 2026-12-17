@@ -101,6 +101,10 @@ def profiles(tenant_ref, user):
             # the starting saved settings, once per seed version (a deleted one stays deleted; one the tenant edited is kept)
             have = repo.list_profiles(cur, tid, user)
             has_default = any(p["is_default"] and p["scope"] == "tenant" and p.get("updated_by") != "Nexora" for p in have)
+            names = {n for n, _b, _d in repo.SEED_PROFILES}
+            for p in have:              # an earlier starting setting no longer offered (never edited by the tenant)
+                if p["scope"] == "tenant" and p.get("updated_by") == "Nexora" and p["name"] not in names:
+                    repo.delete_profile(cur, p["profile_id"], tid, user)
             for pname, body, default in repo.SEED_PROFILES:
                 old = next((p for p in have if p["name"] == pname and p["scope"] == "tenant"), None)
                 if old and old.get("updated_by") != "Nexora":
