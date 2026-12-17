@@ -123,6 +123,14 @@ def get_configuration(task_id):
         task = cursor.fetchone()
         if not task:
             return None
+        # A report-driven partial run (modules/sync/partial_sync.py) syncs only its tables.
+        only = None
+        cursor.execute("SELECT COL_LENGTH('dbo.sync_execution', 'table_filter')")
+        if cursor.fetchone()[0] is not None:
+            cursor.execute("SELECT table_filter FROM dbo.sync_execution WHERE execution_id = ?", (task_id,))
+            tf = cursor.fetchone()
+            if tf and tf[0]:
+                only = {t.strip().lower() for t in str(tf[0]).split(",") if t.strip()}
 
         cursor.execute(
             """
@@ -135,6 +143,8 @@ def get_configuration(task_id):
         )
         tcols = [c[0] for c in cursor.description]
         tables = [dict(zip(tcols, r)) for r in cursor.fetchall()]
+        if only:
+            tables = [t for t in tables if str(t["table_name"]).lower() in only]
 
         for table in tables:
             table["sync_table_id"] = str(table["sync_table_id"])

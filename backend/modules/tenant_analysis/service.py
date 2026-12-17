@@ -272,7 +272,21 @@ def _spawn(run_id):
 
 
 def _wait_for_sync(run, settings, log):
-    """Block until every active store finished a sync after the request, or the timeout. Returns stale store codes."""
+    """Sync only the tables the picked reports read (partial sync, every active store) and wait for it; if that cannot
+    be queued, wait for every store's next full sync. Returns the store codes that did not finish in time."""
+    try:
+        from modules.sync import partial_sync
+        tables = partial_sync.tables_for_sections(run.get("sections") or [])
+        if tables:
+            got = partial_sync.request(run["tenant_id"], tables=tables, reason="tenant analysis")
+            ids = [g["execution_id"] for g in got if g.get("execution_id")]
+            log(f"partial sync of {', '.join(tables)} queued for {len(ids)} stores")
+            fin = {s["execution_id"]: s["status"] for s in partial_sync.wait(ids, 60 * int(settings.get("wait_timeout_minutes") or 180))}
+            stale = [g["store_code"] for g in got if fin.get(g.get("execution_id")) != "COMPLETED"]
+            log("partial sync finished" + (f"; not finished: {', '.join(stale)}" if stale else " on every store"))
+            return stale
+    except Exception as ex:          # older sync schema: fall back to waiting for the full sync
+        log(f"partial sync not possible ({ex}); waiting for the next full sync")
     requested = run["requested_at"]
     deadline = time.time() + 60 * int(settings.get("wait_timeout_minutes") or 180)
     while True:

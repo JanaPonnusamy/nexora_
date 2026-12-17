@@ -39,7 +39,7 @@ def sync_status(cur, tenant_id):
     return _df(cur, """
         SELECT s.store_code st, CAST(s.store_id AS varchar(40)) store_id, s.store_name, s.is_active,
                (SELECT MAX(e.completed_at) FROM dbo.sync_execution e
-                 WHERE e.store_id = s.store_id AND e.execution_status = 'COMPLETED') last_completed,
+                 WHERE e.store_id = s.store_id AND e.execution_status = 'COMPLETED' AND ISNULL(e.execution_type, '') <> 'PARTIAL') last_completed,
                (SELECT COUNT(*) FROM dbo.sync_execution e
                  WHERE e.store_id = s.store_id AND e.execution_status IN ('RUNNING', 'QUEUED', 'PENDING')
                    AND e.started_at >= DATEADD(hour, -2, GETDATE())) open_runs

@@ -549,6 +549,17 @@ def _start_sync_scheduler_on_startup():
         print("[SCHEDULER] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_index_maintenance_on_startup():
+    # Weekly index check of the platform DB and every tenant's order DB (Monday 10-12 by default).
+    # See modules/db_monitor/index_maintenance.py; INDEX_MAINTENANCE=0 turns it off.
+    try:
+        from modules.db_monitor import index_maintenance
+        index_maintenance.start_background_loop()
+    except Exception:
+        import traceback
+        print("[INDEX_MAINTENANCE] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_legacy_auto_sync_on_startup():
     # Keeps OrderNMC current from NEXORA_PLATFORM for the stores listed in
     # LEGACY_AUTO_SYNC_STORES (no-op when unset). See legacy_order/auto_sync.py.

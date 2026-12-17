@@ -196,7 +196,7 @@ class SyncAdminRepository:
         SELECT s.store_id, s.store_code, s.store_name,
             reg.connection_type,
             CASE WHEN reg.last_heartbeat >= DATEADD(SECOND, -90, GETDATE()) THEN 'Online' ELSE 'Offline' END AS agent_status,
-            (SELECT MAX(h.completed_at) FROM dbo.sync_execution h WHERE h.store_id = s.store_id AND h.execution_status = 'COMPLETED') AS last_sync,
+            (SELECT MAX(h.completed_at) FROM dbo.sync_execution h WHERE h.store_id = s.store_id AND h.execution_status = 'COMPLETED' AND ISNULL(h.execution_type, '') <> 'PARTIAL') AS last_sync,
             (SELECT COUNT(*) FROM dbo.sync_execution e WHERE e.store_id = s.store_id AND e.execution_status = 'RUNNING') AS running,
             lb.BillAt AS last_sale_bill,
             lb.BNumber AS last_bill_no,
@@ -796,7 +796,7 @@ class SyncAdminRepository:
             reg.connection_type,
             reg.last_heartbeat,
             CASE WHEN reg.last_heartbeat >= DATEADD(SECOND, -90, GETDATE()) THEN 'Online' ELSE 'Offline' END AS agent_status,
-            (SELECT MAX(h.completed_at) FROM dbo.sync_execution h WHERE h.store_id = s.store_id AND h.execution_status = 'COMPLETED') AS last_sync,
+            (SELECT MAX(h.completed_at) FROM dbo.sync_execution h WHERE h.store_id = s.store_id AND h.execution_status = 'COMPLETED' AND ISNULL(h.execution_type, '') <> 'PARTIAL') AS last_sync,
             (SELECT COUNT(*) FROM dbo.sync_execution e WHERE e.store_id = s.store_id AND e.execution_status IN ('QUEUED','PENDING','RUNNING')) AS pending_queue,
             (SELECT MAX(si.Billtime) FROM sync.SaleInformation si WHERE si.store_id = s.store_id) AS last_sale_bill
         FROM dbo.stores s
