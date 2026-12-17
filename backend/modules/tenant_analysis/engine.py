@@ -213,13 +213,16 @@ def stock_runs(mv, items, opening, since, end):
     # no row and no movement: the stock did not change -> carry the last known closing forward (then back for the first months)
     still = grid.o.isna() & ~grid.moved
     grid["close_known"] = grid.o + grid.msum
-    carry = gk.close_known.transform(lambda v: v.ffill().bfill())
+    carry = gk.close_known.ffill()
+    carry = carry.fillna(carry.groupby([grid.st, grid.pc]).bfill())
     grid.loc[still, "o"] = carry[still]
     grid.loc[still & grid.target.isna(), "target"] = carry[still & grid.target.isna()]
     grid["close"] = grid.o + grid.msum
     grid["ok"] = grid.o.notna() & grid.target.notna() & ((grid.close - grid.target).abs() < 1)
-    grid["ms"] = [max(x.start_time, since) for x in grid.mon]
-    grid["me"] = [min(x.end_time.normalize(), end) for x in grid.mon]
+    mstart = {x: max(x.start_time, since) for x in months}
+    mend = {x: min(x.end_time.normalize(), end) for x in months}
+    grid["ms"] = grid.mon.map(mstart)
+    grid["me"] = grid.mon.map(mend)
     # segments: from the month start at the opening stock, then one per movement day
     m = m.merge(grid[["st", "pc", "mon", "o", "ok", "me"]], on=["st", "pc", "mon"]).sort_values(["st", "pc", "d"]).reset_index(drop=True)
     g = m.groupby(["st", "pc", "mon"], sort=False)
