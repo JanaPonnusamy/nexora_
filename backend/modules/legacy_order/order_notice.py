@@ -680,6 +680,7 @@ def send_async(store_name, job_id=None):
 # off the same image. Opt-in per HO: ORDER_NOTICE_DRAIN_TENANTS=<tenant id>,...
 
 DRAIN_SECONDS = 30
+_WA_NOT_READY = "HO WhatsApp is not logged in: scan the QR (WhatsApp > profile > Launch)"
 _drain_started = False
 
 
@@ -736,7 +737,14 @@ def drain_once():
                     break
                 seen.add((item["store_name"], item["order_id"]))
                 # Not linked / still loading: leave it waiting, try next round.
-                if wa.check_status(profile_id).get("state") != "ready":
+                state = wa.check_status(profile_id).get("state")
+                if state != "ready":
+                    # 2026-12-17 the profile was logged out all day and nothing
+                    # said so: the waiting image now carries the reason.
+                    if item.get("last_error") != _WA_NOT_READY:
+                        _note_error(item["store_name"], item["order_id"], _WA_NOT_READY)
+                        logger.warning("[ORDER_NOTICE] %s order %s waits: HO WhatsApp state %s",
+                                       item["store_name"], item["order_id"], state)
                     return done
                 if not _drain_item(wa, profile_id, item):
                     break

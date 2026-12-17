@@ -504,11 +504,26 @@ export default function LegacyOrderPage() {
         ])))
         setCompareStore((current) => current || (storeList[0]?.store_name ?? ''))
         void Promise.all(storeList.map((store) => legacyOrderService.getOrderEngine(store.store_name)
-          .then((r) => [store.store_name, r.engine, (r.compare_mode ?? (r.compare_today_previous ? 'TODAY' : 'NONE')) as CompareMode] as const)
-          .catch(() => [store.store_name, 'RULEBOOK' as OrderEngine, 'NONE' as CompareMode] as const)))
+          .then((r) => [store.store_name, r.engine, (r.compare_mode ?? (r.compare_today_previous ? 'TODAY' : 'NONE')) as CompareMode, r.order_defaults] as const)
+          .catch(() => [store.store_name, 'RULEBOOK' as OrderEngine, 'NONE' as CompareMode, null] as const)))
           .then((rows) => {
             setEngines(Object.fromEntries(rows.map(([name, engine]) => [name, engine])))
             setCompareModeState(Object.fromEntries(rows.map(([name, , mode]) => [name, mode])))
+            // The store's saved Min / Max / Recency ("Save as default"), not the
+            // HO-wide 13/18 (owner 2026-12-17: the saved days did not load).
+            setSettings((cur) => {
+              const next = { ...cur }
+              for (const [name, , , saved] of rows) {
+                if (!saved || !next[name]) continue
+                next[name] = {
+                  ...next[name],
+                  minDays: saved.min_days ?? next[name].minDays,
+                  maxDays: saved.max_days ?? next[name].maxDays,
+                  recencyDays: saved.recency_days ?? next[name].recencyDays,
+                }
+              }
+              return next
+            })
           })
         void Promise.all(storeList.map((store) => legacyOrderService.getFastRule(store.store_name)
           .then((r) => [store.store_name, r] as const).catch(() => [store.store_name, FAST_DEFAULT] as const)))

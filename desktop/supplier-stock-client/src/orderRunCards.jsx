@@ -7,7 +7,10 @@ import { useEffect, useState } from 'react';
 import { api } from './api/client.js';
 
 const RUN_POLL_MS = 10 * 1000;
-const IMAGE_TRIES = 12;
+// HO queues the image only after the order is written, the store PCs are
+// opened (20 s) and it is drawn: on 12-17 NMC's took ~50 s, so the old 1 min
+// was too short. Up to 5 min.
+const IMAGE_TRIES = 60;
 const IMAGE_WAIT_MS = 5000;
 
 /** The newest running order job of one of `storeCodes` (or null), from HO's

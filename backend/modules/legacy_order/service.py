@@ -13,7 +13,7 @@ import os
 import threading
 import uuid
 
-from modules.legacy_order import database, device_sync, order_process, repository, sync_engine
+from modules.legacy_order import database, device_sync, order_process, order_run_live, repository, sync_engine
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,8 @@ def _new_job(kind, store_name, total_steps):
             "started_by": None,
             "source": None,
         }
+        job = dict(_jobs[job_id])
+    order_run_live.note(job)
     if kind == "order":
         # Owner 2026-12-16: the store PM follows the order from the trigger --
         # open the Stock Client on the store's PCs now (it shows the progress
@@ -141,6 +143,8 @@ def _update(job_id, **fields):
                 "message": message,
             })
         job.update(fields)
+        snapshot = dict(job)
+    order_run_live.note(snapshot)
 
 
 def _log(job_id, message):
@@ -184,7 +188,9 @@ def _check_checkpoint(job_id, store_name, checkpoint):
 def get_job(job_id):
     with _lock:
         job = _jobs.get(job_id)
-        return dict(job) if job else None
+        if job:
+            return dict(job)
+    return order_run_live.remote_job(job_id)
 
 
 class PreviousOrderNotFinalized(ValueError):
@@ -250,7 +256,11 @@ def list_jobs(limit=20):
         jobs = sorted(_jobs.values(), key=lambda j: j["started_at"], reverse=True)
         if tenant:
             jobs = [j for j in jobs if (j.get("tenant_id") or None) == tenant]
-        return [dict(j) for j in jobs[:limit]]
+        jobs = [dict(j) for j in jobs[:limit]]
+        local_ids = set(_jobs)
+    # An order running on another HO that shares this OrderNMC (owner
+    # 2026-12-17: NMC's PM PC talks to .80, the orders run on .73).
+    return order_run_live.running_elsewhere(local_ids) + jobs
 
 
 def _running_job_kind(store_name):
