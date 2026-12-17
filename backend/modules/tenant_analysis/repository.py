@@ -70,18 +70,25 @@ BASE = {"own_supplier_pattern": "", "store_names": {}, "warehouses": [], "nil_mi
 # Saved settings every tenant starts with (shared with the tenant; the first one loads when the page opens). Periods are
 # presets, so they move with the date. (name, body, default)
 _P = lambda k: {"preset": k}
+SEED_VERSION = 2
 SEED_PROFILES = [
-    ("Standard review", {"sections": ["nil", "ageing", "excess", "month", "suppliers", "rate", "ratechange", "margin", "lowmargin"],
-                         "section_opts": {"nil": {"period": _P("last_31_days")}, "month": {"period": _P("last_6_months")},
-                                          "suppliers": {"period": _P("last_90_days")}, "rate": {"period": _P("last_90_days")},
-                                          "margin": {"period": _P("last_6_months")},
-                                          "lowmargin": {"period": _P("last_90_days"), "bands": ["neg", "0-2", "2-5"]}}}, True),
-    ("Last month review", {"sections": ["nil", "ageing", "excess", "month", "salesman", "suppliers", "rate", "ratechange", "margin", "lowmargin", "rg"],
-                           "section_opts": {"nil": {"period": _P("last_month")}, "month": {"period": _P("last_12_months")},
-                                            "suppliers": {"period": _P("last_month")}, "rate": {"period": _P("last_month")},
-                                            "margin": {"period": _P("last_12_months")}, "rg": {"period": _P("last_month")},
-                                            "lowmargin": {"period": _P("last_month"), "bands": ["neg", "0-2", "2-5", "5-10"]}}}, False),
-    ("Nil stock focus", {"sections": ["nil"], "section_opts": {"nil": {"period": _P("last_31_days"), "top_n": 50, "top_n2": 50}}}, False),
+    ("Standard review", {"sections": ["nil", "ageing", "excess", "month", "suppliers", "rate", "ratechange", "margin", "lowmargin", "ordercycle"],
+                         "section_opts": {"common": {"period": _P("last_90_days")}, "nil": {"period": _P("last_31_days")},
+                                          "month": {"period": _P("last_6_months")}, "margin": {"period": _P("last_6_months")},
+                                          "lowmargin": {"bands": ["neg", "0-2", "2-5"]}}}, True),
+    ("Monthly MD review", {"sections": ["month", "nil", "ageing", "excess", "suppliers", "rate", "ratechange", "margin", "lowmargin", "salesman", "rg",
+                                        "rulebook", "aiqty"],
+                           "section_opts": {"common": {"period": _P("last_month")}, "month": {"period": _P("last_12_months")},
+                                            "margin": {"period": _P("last_12_months")}, "ageing": {"min_days": 181, "min_value": 5000},
+                                            "lowmargin": {"bands": ["neg", "0-2", "2-5", "5-10"]}}}, False),
+    ("Purchase manager weekly", {"sections": ["ordercycle", "nil", "rate", "ratechange", "suppliers", "rulebook", "aiqty"],
+                                 "section_opts": {"common": {"period": _P("last_7_days")}, "nil": {"period": _P("last_7_days"), "min_days": 1},
+                                                  "rate": {"period": _P("last_30_days")}, "ratechange": {"period": _P("last_30_days")},
+                                                  "suppliers": {"period": _P("last_30_days")}}}, False),
+    ("Stock health (nil, expiry, non-moving)", {"sections": ["nil", "ageing", "excess"],
+                                                "section_opts": {"nil": {"period": _P("last_31_days"), "min_nil_days": 2, "top_n": 40, "top_n2": 40},
+                                                                 "ageing": {"min_days": 91, "expiry_months": 3, "top_n": 40}}}, False),
+    ("Nil stock focus", {"sections": ["nil", "ordercycle"], "section_opts": {"nil": {"period": _P("last_31_days"), "top_n": 50, "top_n2": 50}}}, False),
 ]
 
 

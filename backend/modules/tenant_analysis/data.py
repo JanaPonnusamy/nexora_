@@ -153,6 +153,111 @@ def stock_open(cur, tenant_id, stores, since, log=print):
     return df
 
 
+def order_rules(tenant_id, stores, log=print):
+    """Each store's order settings from the tenant's order database (dbo.LegacyOrderEngine: engine, saved Min / Max days,
+    recency) with the rule book's effective values (rulebook_order.rule_params). Read only."""
+    rows = []
+    try:
+        from modules.legacy_order import database, rulebook_order
+        tok = database.set_active_tenant(tenant_id)
+        try:
+            with database.get_central_connection() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT OBJECT_ID('dbo.LegacyOrderEngine')")
+                saved = {}
+                if cur.fetchone()[0] is not None:
+                    cur.execute("SELECT StoreName, Engine, MinDays, MaxDays, RecencyDays FROM dbo.LegacyOrderEngine")
+                    saved = {str(r[0]).strip().upper(): r for r in cur.fetchall()}
+            for st in stores:
+                r = saved.get(str(st).upper())
+                try:
+                    eff = rulebook_order.rule_params(st)
+                except Exception:          # store not in the order database
+                    eff = dict(rulebook_order.DEFAULT_PARAMS)
+                rows.append(dict(st=st, engine=(r[1] if r else "RULEBOOK"), min_days=eff.get("min_days"), max_days=eff.get("max_days"),
+                                 recency=eff.get("recency_days"), window=eff.get("window_days")))
+        finally:
+            database.reset_active_tenant(tok)
+    except Exception as ex:
+        log(f"order rule settings not available: {ex}")
+    log(f"order rule settings: {len(rows)} stores")
+    return pd.DataFrame(rows)
+
+
+def ai_order_info(cur, tenant_id, log=print):
+    """The active AI order-qty model (NEXORA_PLATFORM dbo.ai_order_qty_models) and the latest scored order per store with
+    one worked line (tenant order database dbo.AiOrderSuggestion). Read only."""
+    out = {"model": None, "orders": pd.DataFrame(), "example": None}
+    try:
+        cur.execute("SELECT OBJECT_ID('dbo.ai_order_qty_models'), COL_LENGTH('dbo.ai_order_qty_models', 'tenant_id')")
+        t, has_t = cur.fetchone()
+        if t is not None:
+            where = "is_active = 1" + (" AND (tenant_id IS NULL OR tenant_id = ?)" if has_t else "")
+            cur.execute(f"SELECT TOP 1 version, alpha, created_at, {'tenant_id' if has_t else 'NULL'} FROM dbo.ai_order_qty_models WHERE {where} "
+                        "ORDER BY " + ("CASE WHEN tenant_id IS NULL THEN 1 ELSE 0 END, " if has_t else "") + "model_id DESC",
+                        *((tenant_id,) if has_t else ()))
+            r = cur.fetchone()
+            if r:
+                out["model"] = dict(version=r[0], alpha=float(r[1] or 0), created=r[2], own=bool(r[3]))
+    except Exception as ex:
+        log(f"AI model info not available: {ex}")
+    try:
+        from modules.legacy_order import database
+        tok = database.set_active_tenant(tenant_id)
+        try:
+            with database.get_central_connection() as conn:
+                c2 = conn.cursor()
+                c2.execute("SELECT OBJECT_ID('dbo.AiOrderSuggestion')")
+                if c2.fetchone()[0] is not None:
+                    out["orders"] = _df(c2, """SELECT a.StoreName st, a.OrderId oid, COUNT(*) lines, SUM(a.AiQty) ai_packs, MAX(a.CreatedAt) at
+                        FROM dbo.AiOrderSuggestion a
+                        JOIN (SELECT StoreName, MAX(OrderId) oid FROM dbo.AiOrderSuggestion GROUP BY StoreName) l ON l.StoreName = a.StoreName AND l.oid = a.OrderId
+                        GROUP BY a.StoreName, a.OrderId""")
+                    ex_ = _df(c2, """SELECT TOP 1 a.StoreName st, a.ProductCode pc, a.AiQty ai, a.AiDemand demand, a.CoverDays cover, a.Stock stock,
+                               a.Pending pending, a.Sales28 s28, a.Detail detail
+                        FROM dbo.AiOrderSuggestion a WHERE a.Sales28 >= 20 AND a.AiQty > 0 AND a.CreatedAt >= DATEADD(day, -7, GETDATE())
+                        ORDER BY a.CreatedAt DESC, a.Sales28 DESC""")
+                    out["example"] = ex_.iloc[0].to_dict() if len(ex_) else None
+        finally:
+            database.reset_active_tenant(tok)
+    except Exception as ex:
+        log(f"AI order suggestions not available: {ex}")
+    return out
+
+
+def order_cycle(tenant_id, asof, gap_days=2, log=print):
+    """The last complete order cycle per store from the tenant's order database: every order line of the latest order day at
+    least `gap_days` before asof (all orders of that day; a product's final state wins: assigned to a supplier, or not ordered).
+    Read only."""
+    cut = (pd.Timestamp(asof).normalize() - pd.Timedelta(days=int(gap_days) - 1)).strftime("%Y%m%d") + "000000"
+    try:
+        from modules.legacy_order import database
+        tok = database.set_active_tenant(tenant_id)
+        try:
+            with database.get_central_connection() as conn:
+                cur = conn.cursor()
+                lines = _df(cur, """WITH o AS (
+                        SELECT StoreName, OrderId, ProductCode, ProductName, TotalStock, SaleUnit, OrderQty, Status, OrSupplier, OrSupplierCode, MRP
+                        FROM dbo.OrderManagementBackup WHERE OrderId < ?
+                        UNION ALL
+                        SELECT StoreName, OrderId, ProductCode, ProductName, TotalStock, SaleUnit, OrderQty, Status, OrSupplier, OrSupplierCode, MRP
+                        FROM dbo.OrderManagement WHERE OrderId < ?),
+                    d AS (SELECT StoreName, MAX(OrderId) / 1000000 dd FROM o GROUP BY StoreName)
+                    SELECT RTRIM(o.StoreName) st, o.OrderId oid, CAST(o.ProductCode AS bigint) pc, o.ProductName oname, o.TotalStock stock_o,
+                           o.SaleUnit su_o, o.OrderQty qty, CAST(o.Status AS int) status, RTRIM(o.OrSupplier) osup, RTRIM(o.OrSupplierCode) osup_code, o.MRP mrp_o
+                    FROM o JOIN d ON d.StoreName = o.StoreName AND o.OrderId / 1000000 = d.dd""", int(cut), int(cut))
+        finally:
+            database.reset_active_tenant(tok)
+    except Exception as ex:
+        log(f"order cycle not available: {ex}")
+        return pd.DataFrame()
+    for c in ("stock_o", "su_o", "qty", "mrp_o"):
+        lines[c] = pd.to_numeric(lines[c], errors="coerce").fillna(0)
+    lines["day"] = pd.to_datetime((lines.oid // 1000000).astype(str), format="%Y%m%d", errors="coerce")
+    log(f"order cycle lines: {len(lines):,} ({', '.join(f'{s} {d:%d-%m}' for s, d in lines.groupby('st').day.max().items())})")
+    return lines
+
+
 def portal_stock(tenant_id, log=print):
     """Supplier stock lists (portal harvest / mail import) in the tenant's order database: one row per store, supplier
     and supplier item linked to a store product code. Empty when the tenant has none. Read only."""
@@ -163,7 +268,7 @@ def portal_stock(tenant_id, log=print):
             with database.get_central_connection() as conn:
                 cur = conn.cursor()
                 df = _df(cur, """SELECT RTRIM(SS.storename) st, SS.StoreProductCode spc, RTRIM(SS.suppliercode) sup, SS.stock stock,
-                        SS.transactiondate upd,
+                        SS.transactiondate upd, SS.discound disc, SS.ptr ptr,
                         (SELECT TOP 1 os.SupplierNAME FROM OrderSuppliers os WHERE os.suppliercode = SS.suppliercode AND os.storename = SS.storename) sname
                     FROM SupplierStock SS WHERE ISNULL(SS.StoreProductCode, '') <> ''""")
         finally:
@@ -173,6 +278,7 @@ def portal_stock(tenant_id, log=print):
         return pd.DataFrame(columns=["st", "pc", "sup", "stock", "upd", "sname"])
     df["pc"] = pd.to_numeric(df.spc, errors="coerce")
     df["stock"] = pd.to_numeric(df.stock, errors="coerce").fillna(0)
+    df["disc"] = pd.to_numeric(df.disc.astype(str).str.strip().str.rstrip("%"), errors="coerce")
     df = df[df.pc.notna()].drop(columns="spc")
     df["pc"] = df.pc.astype("int64")
     log(f"supplier stock lists: {len(df):,} linked lines")

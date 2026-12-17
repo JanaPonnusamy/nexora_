@@ -150,7 +150,7 @@ function PeriodField({ f, value, onChange }) {
         <MonthGrid from={asMonths.from} to={asMonths.to}
           onPick={(r) => onChange(isMonth ? r : { from: `${r.from}-01`, to: lastDay(r.to) > today ? today : lastDay(r.to) })} />
       ) : null}
-      <div className={`ta-pf__sum${isDefault ? ' is-default' : ''}`}>{rangeSummary(f, value)}{isDefault ? ' (default)' : ''}</div>
+      <div className={`ta-pf__sum${isDefault ? ' is-default' : ''}`}>{rangeSummary(f, value)}{isDefault ? (f.fromCommon ? ' (from All reports)' : ' (default)') : ''}</div>
     </div>
   );
 }
@@ -168,8 +168,39 @@ function MonthField({ f, value, onChange }) {
   );
 }
 
-function Field({ f, value, onChange, disabled }) {
+function StoresField({ f, value, onChange, storeList }) {
+  const cur = Array.isArray(value) ? value : null;
+  const inherited = !cur && Array.isArray(f.default) ? f.default : null;
+  const shown = cur || inherited;
+  const flip = (code) => {
+    const base = shown || [];
+    const next = base.includes(code) ? base.filter((x) => x !== code) : [...base, code];
+    onChange(next.length && next.length < storeList.length ? storeList.map((s) => s.store_code).filter((c) => next.includes(c)) : undefined);
+  };
+  return (
+    <div className="ta-pf">
+      <div className="ta-pf__head">
+        <span className="ta-pf__label">{f.label}</span>
+        <span className={`ta-pf__sum${cur ? '' : ' is-default'}`}>
+          {shown ? `${shown.length} of ${storeList.length} stores` : 'All stores'}{!cur ? (inherited ? ' (from All reports)' : ' (default)') : ''}
+        </span>
+        {cur ? <button type="button" className="ta-link" onClick={() => onChange(undefined)}>Use default</button> : null}
+      </div>
+      <div className="ta-chips">
+        <button type="button" className={`ta-chip${!shown ? ' is-on' : ''}`} onClick={() => onChange(f.fromCommon ? storeList.map((s) => s.store_code) : undefined)}>All stores</button>
+        <span className="ta-chips__sep" />
+        {storeList.map((s) => (
+          <button key={s.store_code} type="button" title={s.store_name} className={`ta-chip${shown && shown.includes(s.store_code) ? ' is-on' : ''}`}
+            onClick={() => flip(s.store_code)}>{s.store_code}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Field({ f, value, onChange, disabled, storeList = [] }) {
   const v = value;
+  if (f.kind === 'stores') return <StoresField f={f} value={v} onChange={onChange} storeList={storeList} />;
   if (f.kind === 'date_range' || f.kind === 'month_range') return <PeriodField f={f} value={v} onChange={onChange} />;
   if (f.kind === 'month') return <MonthField f={f} value={v} onChange={onChange} />;
   if (f.kind === 'bool') {
@@ -214,24 +245,29 @@ function Field({ f, value, onChange, disabled }) {
 }
 
 // One report's editor: fields in groups (a group's first yes/no switches the rest), outputs, wording.
-function SectionEditor({ s, fields, o, setOpt, resetSection }) {
+function SectionEditor({ s, fields, o, setOpt, resetSection, common, storeList }) {
   const groups = [];
-  fields.forEach((f) => {
-    const g = f.group || (['date_range', 'month_range', 'month'].includes(f.kind) ? 'Period' : 'Rows and rules');
+  const isCommon = s.key === 'common';
+  fields.map((f) => (!isCommon && ['period', 'stores'].includes(f.name) && common?.[f.name] !== undefined
+    ? { ...f, default: common[f.name], fromCommon: true } : f)).forEach((f) => {
+    const g = f.group || (['date_range', 'month_range', 'month'].includes(f.kind) ? 'Period' : f.kind === 'stores' ? 'Stores' : 'Rows and rules');
     let grp = groups.find((x) => x.name === g);
     if (!grp) { grp = { name: g, fields: [] }; groups.push(grp); }
     grp.fields.push(f);
   });
-  groups.sort((a, b) => (a.name === 'Period' ? -1 : b.name === 'Period' ? 1 : 0));
+  const rank = (n) => (n === 'Period' ? 0 : n === 'Stores' ? 1 : 2);
+  groups.sort((a, b) => rank(a.name) - rank(b.name));
   const outOn = (k) => o[k] !== false;
   return (
     <div className="ta-ed">
       <div className="ta-ed__head">
         <div>
           <div className="ta-ed__title">{s.label}</div>
-          <div className="ms-note">Blank / default values use the HO default. Periods saved as Quick choices move with the date.</div>
+          <div className="ms-note">{isCommon
+            ? 'One period and one store choice for every report. A report uses its own period or stores only when you set them there.'
+            : 'Blank values use All reports, then the HO default. Periods saved as Quick choices move with the date.'}</div>
         </div>
-        <div className="ta-ed__out">
+        {!isCommon ? <div className="ta-ed__out">
           <span className="ms-note">Include in</span>
           {[['in_pdf', 'PDF'], ['in_xlsx', 'Excel']].map(([k, lab]) => (
             <label key={k} className={`ta-chip ta-chip--check${outOn(k) ? ' is-on' : ''}`}>
@@ -239,7 +275,7 @@ function SectionEditor({ s, fields, o, setOpt, resetSection }) {
             </label>
           ))}
           {Object.keys(o).length ? <button type="button" className="ta-link" onClick={() => resetSection(s.key)}>Reset this report</button> : null}
-        </div>
+        </div> : null}
       </div>
       {groups.map((g) => {
         const lead = g.fields[0]?.kind === 'bool' && g.name !== 'Rows and rules' ? g.fields[0] : null;
@@ -251,7 +287,7 @@ function SectionEditor({ s, fields, o, setOpt, resetSection }) {
             <div className="ta-grp__body">
               {g.fields.filter((f) => f !== lead).map((f) => (
                 <div key={f.name} className={['date_range', 'month_range', 'month', 'bands'].includes(f.kind) ? 'ta-grp__wide' : ''}>
-                  <Field f={f} value={o[f.name]} disabled={!on} onChange={(val) => setOpt(s.key, f.name, val)} />
+                  <Field f={f} value={o[f.name]} disabled={!on} storeList={storeList} onChange={(val) => setOpt(s.key, f.name, val)} />
                 </div>
               ))}
             </div>
@@ -259,7 +295,7 @@ function SectionEditor({ s, fields, o, setOpt, resetSection }) {
         );
       })}
       {!fields.length ? <div className="ms-note">This report has no period or rules to set; it uses the run date.</div> : null}
-      <details className="ta-grp ta-grp--wording" open={Boolean(o.title || o.intro)}>
+      {!isCommon ? <details className="ta-grp ta-grp--wording" open={Boolean(o.title || o.intro)}>
         <summary>Wording on the report {o.title || o.intro ? <span className="ms-tag">custom</span> : <span className="ms-note">(optional)</span>}</summary>
         <div className="ta-grp__body">
           <label className="ta-num ta-grp__wide"><span>Title (the date or period is added after it)</span>
@@ -269,21 +305,23 @@ function SectionEditor({ s, fields, o, setOpt, resetSection }) {
             <textarea rows={3} value={o.intro || ''} placeholder="Default explanation" onChange={(e) => setOpt(s.key, 'intro', e.target.value || undefined)} />
           </label>
         </div>
-      </details>
+      </details> : null}
     </div>
   );
 }
 
-function navSummary(fields, o) {
+function navSummary(fields, o, common) {
   const per = fields.find((f) => f.kind === 'date_range' || f.kind === 'month_range');
   const parts = [];
-  if (per) parts.push(rangeSummary(per, o[per.name]).replace(/ · .*$/, ''));
+  if (per) parts.push(rangeSummary(common?.period !== undefined ? { ...per, default: common.period } : per, o[per.name]).replace(/ · .*$/, ''));
+  const st = o.stores || common?.stores;
+  if (st) parts.push(`${st.length} stores`);
   const outs = [o.in_pdf === false ? null : 'PDF', o.in_xlsx === false ? null : 'Excel'].filter(Boolean);
   parts.push(outs.length ? outs.join(' + ') : 'not in PDF / Excel');
   return parts.join(' · ');
 }
 
-export function ReportSettings({ sectionList, chosen, fields, opts, setOpts, profiles, profileId, onPickProfile, onSave, onDelete, busy, message }) {
+export function ReportSettings({ sectionList, chosen, fields, opts, setOpts, profiles, profileId, onPickProfile, onSave, onDelete, busy, message, storeList = [] }) {
   const [saveAs, setSaveAs] = useState(null); // {name, scope, isDefault}
   const [sel, setSel] = useState(null);
   const setOpt = (key, name, value) => setOpts((cur) => {
@@ -295,11 +333,12 @@ export function ReportSettings({ sectionList, chosen, fields, opts, setOpts, pro
   });
   const resetSection = (key) => setOpts((cur) => { const n = { ...cur }; delete n[key]; return n; });
   const current = profiles.find((p) => p.profile_id === profileId);
-  const shown = sectionList.filter((s) => chosen.includes(s.key));
+  const commonSec = fields?.common ? [{ key: 'common', label: 'All reports – common period & stores' }] : [];
+  const shown = [...commonSec, ...chosen.map((k) => sectionList.find((s) => s.key === k)).filter(Boolean)];
   const active = shown.find((s) => s.key === sel) || shown[0];
   const supported = Object.keys(fields || {}).length > 0;
-  const tenantProfiles = useMemo(() => profiles.filter((p) => p.scope === 'tenant'), [profiles]);
-  const myProfiles = useMemo(() => profiles.filter((p) => p.scope !== 'tenant'), [profiles]);
+  const ordered = useMemo(() => [...profiles.filter((p) => p.scope === 'tenant'), ...profiles.filter((p) => p.scope !== 'tenant')], [profiles]);
+  const nameOf = (k) => (sectionList.find((x) => x.key === k) || { label: k }).label;
 
   if (!supported) {
     return (
@@ -315,23 +354,23 @@ export function ReportSettings({ sectionList, chosen, fields, opts, setOpts, pro
   return (
     <div className="ta-rs">
       <div className="ta-rs__bar">
-        <span className="ta-rs__title">Report settings</span>
-        <label className="ta-rs__pick">
-          <span>Saved settings</span>
-          <select className="ms-select" value={profileId || ''} onChange={(e) => onPickProfile(e.target.value || null)}>
-            <option value="">HO defaults (nothing saved)</option>
-            {tenantProfiles.length ? (
-              <optgroup label="For everyone on this tenant">
-                {tenantProfiles.map((p) => <option key={p.profile_id} value={p.profile_id}>{p.name}{p.is_default ? ' ★ default' : ''}</option>)}
-              </optgroup>
-            ) : null}
-            {myProfiles.length ? (
-              <optgroup label="Only me">
-                {myProfiles.map((p) => <option key={p.profile_id} value={p.profile_id}>{p.name}{p.is_default ? ' ★ default' : ''}</option>)}
-              </optgroup>
-            ) : null}
-          </select>
-        </label>
+        <span className="ta-rs__title">Saved settings</span>
+        <span className="ms-note">Pick one to load its reports, order, periods and filters; change anything below and run, or save.</span>
+      </div>
+      <div className="ta-pc">
+        <button type="button" className={`ta-pc__card${!profileId ? ' is-on' : ''}`} onClick={() => onPickProfile(null)}>
+          <span className="ta-pc__name">HO defaults</span>
+          <span className="ta-pc__sub">Nothing saved · the HO's own periods and rules</span>
+        </button>
+        {ordered.map((p) => (
+          <button key={p.profile_id} type="button" className={`ta-pc__card${p.profile_id === profileId ? ' is-on' : ''}`} onClick={() => onPickProfile(p.profile_id)}>
+            <span className="ta-pc__name">{p.name}{p.is_default ? <span className="ta-pc__star" title="Loads when the page opens">★ default</span> : null}</span>
+            <span className="ta-pc__sub">{p.scope === 'tenant' ? 'Everyone on this tenant' : 'Only me'} · {(p.body?.sections || []).length} reports</span>
+            <span className="ta-pc__list">{(p.body?.sections || []).slice(0, 6).map(nameOf).join(', ')}{(p.body?.sections || []).length > 6 ? ' …' : ''}</span>
+          </button>
+        ))}
+      </div>
+      <div className="ta-rs__bar">
         {current ? (
           <button type="button" className="ntm-button ntm-button--primary" disabled={busy}
             onClick={() => onSave({ name: current.name, scope: current.scope, isDefault: current.is_default, profileId: current.profile_id })}>
@@ -382,13 +421,14 @@ export function ReportSettings({ sectionList, chosen, fields, opts, setOpts, pro
               return (
                 <button key={s.key} type="button" className={`ta-rs__item${active?.key === s.key ? ' is-on' : ''}`} onClick={() => setSel(s.key)}>
                   <span className="ta-rs__name">{s.label}{Object.keys(o).length ? <i className="ta-rs__dot" title="Changed from the HO default" /> : null}</span>
-                  <span className="ta-rs__sub">{navSummary(fields[s.key] || [], o)}</span>
+                  <span className="ta-rs__sub">{s.key === 'common' ? navSummary(fields.common || [], o) : navSummary(fields[s.key] || [], o, opts.common)}</span>
                 </button>
               );
             })}
           </nav>
           {active ? (
-            <SectionEditor key={active.key} s={active} fields={fields[active.key] || []} o={opts[active.key] || {}} setOpt={setOpt} resetSection={resetSection} />
+            <SectionEditor key={active.key} s={active} fields={fields[active.key] || []} o={opts[active.key] || {}} setOpt={setOpt} resetSection={resetSection}
+              common={opts.common} storeList={storeList} />
           ) : null}
         </div>
       ) : <div className="ms-note">Tick a report above to set its options.</div>}

@@ -98,8 +98,8 @@ def test_router_wiring(monkeypatch):
     assert c.get("/api/tenant-analysis/runs/NOPE/file/exe").status_code == 404
 
 
-def test_pick_sections_keeps_report_order_and_defaults():
-    assert engine.pick_sections(["margin", "NIL", "bogus"]) == ["nil", "margin"]
+def test_pick_sections_keeps_chosen_order_and_defaults():
+    assert engine.pick_sections(["margin", "NIL", "bogus", "margin"]) == ["margin", "nil"]
     assert engine.pick_sections(None) == engine.DEFAULT_SECTIONS
 
 

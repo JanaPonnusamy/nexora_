@@ -97,16 +97,18 @@ def profiles(tenant_ref, user):
     try:
         tid, code, _ = data.tenant(cur, tenant_ref)
         settings = repo.get_settings(cur, tid, code)
-        if not settings.get("profiles_seeded"):
-            # the starting saved settings, once per tenant (a deleted one stays deleted)
+        if int(settings.get("profiles_seeded") or 0) < repo.SEED_VERSION:
+            # the starting saved settings, once per seed version (a deleted one stays deleted; one the tenant edited is kept)
             have = repo.list_profiles(cur, tid, user)
-            has_default = any(p["is_default"] and p["scope"] == "tenant" for p in have)
+            has_default = any(p["is_default"] and p["scope"] == "tenant" and p.get("updated_by") != "Nexora" for p in have)
             for pname, body, default in repo.SEED_PROFILES:
-                if any(p["name"] == pname and p["scope"] == "tenant" for p in have):
+                old = next((p for p in have if p["name"] == pname and p["scope"] == "tenant"), None)
+                if old and old.get("updated_by") != "Nexora":
                     continue
                 repo.save_profile(cur, tid, "Nexora", pname, "tenant", {"sections": engine.pick_sections(body["sections"]),
-                                  "section_opts": clean_section_opts(body["section_opts"])}, default and not has_default)
-            settings["profiles_seeded"] = True
+                                  "section_opts": clean_section_opts(body["section_opts"])}, default and not has_default,
+                                  old["profile_id"] if old else None)
+            settings["profiles_seeded"] = repo.SEED_VERSION
             repo.save_settings(cur, tid, settings, "Nexora")
         out = repo.list_profiles(cur, tid, user)
         _commit(conn)
@@ -174,6 +176,8 @@ def clean_section_opts(so):
                     o[n] = {k: pd.Timestamp(v[k]).date().isoformat() for k in ("from", "to") if v.get(k)}
                 elif kind == "bands":
                     o[n] = [b[0] for b in engine.lm_bands(v)]
+                elif kind == "stores":
+                    o[n] = [str(x).strip().upper()[:20] for x in v if str(x).strip()][:50] if isinstance(v, list) else []
             except (ValueError, TypeError, AttributeError):
                 continue
             if o.get(n) in ({}, []):
@@ -376,6 +380,10 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
             frames["opening"] = data.stock_open(cur, tid, retail, since, log)
             frames["moves_since"] = since
             frames["portal"] = data.portal_stock(tid, log)
+        if "ordercycle" in sections:
+            frames["order_lines"] = data.order_cycle(tid, asof, int(engine.sopt(settings, "ordercycle", "gap_days", 2) or 2), log)
+            if "portal" not in frames:
+                frames["portal"] = data.portal_stock(tid, log)
     finally:
         conn.close()
     res = engine.run_all(frames, settings, asof, log, sections=sections)
@@ -408,6 +416,16 @@ def run_now(tenant_ref, settings=None, log=print, run_id=None, stale=(), out_dir
         finally:
             conn.close()
         res["below_cost"] = engine.below_cost_causes(res["ctx"], res["margin"]["below"].head(200), det)
+    if "rulebook" in sections or "aiqty" in sections:
+        conn = (conn_factory or get_connection)()
+        try:
+            if "rulebook" in sections:
+                res["rules"] = data.order_rules(tid, list(frames["stores"].st), log)
+                res["rule_example"] = engine.rulebook_example(res["ctx"], res["rules"])
+            if "aiqty" in sections:
+                res["ai"] = data.ai_order_info(conn.cursor(), tid, log)
+        finally:
+            conn.close()
     if "rg" in sections:
         rp = engine.sopt(settings, "rg", "period")
         res["rg"] = _rg(tid, asof, log, *(engine.period(settings, "rg", asof, 30) if rp else (None, None)))

@@ -262,7 +262,7 @@ export function TenantAnalysisPage() {
     setStarting(true);
     setError('');
     try {
-      const used = Object.fromEntries(Object.entries(opts).filter(([k]) => chosen.includes(k)));
+      const used = Object.fromEntries(Object.entries(opts).filter(([k]) => chosen.includes(k) || k === 'common'));
       const r = await startTenantAnalysis(tenantId, wait, chosen, Object.keys(used).length ? { section_opts: used } : null);
       setOpenRun(r.run);
       if (!r.created) setError('A run for this tenant is already open; showing it.');
@@ -292,9 +292,16 @@ export function TenantAnalysisPage() {
   const defaultSections = (data?.settings?.sections || []).length ? data.settings.sections : (data?.default_sections || []);
   const chosen = picked || defaultSections;
   const toggle = (key) => {
-    const cur = new Set(chosen);
-    if (cur.has(key)) cur.delete(key); else cur.add(key);
-    setPicked(sectionList.map((x) => x.key).filter((k) => cur.has(k)));
+    // ticking adds the report at the end; the order strip below moves it
+    setPicked(chosen.includes(key) ? chosen.filter((k) => k !== key) : [...chosen, key]);
+  };
+  const move = (key, step) => {
+    const i = chosen.indexOf(key);
+    const j = i + step;
+    if (i < 0 || j < 0 || j >= chosen.length) return;
+    const next = [...chosen];
+    [next[i], next[j]] = [next[j], next[i]];
+    setPicked(next);
   };
   const fresh = active.filter((s) => ageMinutes(s.last_completed) <= 90).length;
   const latest = useMemo(() => (data?.runs || []).find((r) => r.status === 'DONE'), [data]);
@@ -336,7 +343,6 @@ export function TenantAnalysisPage() {
               <span className="ms-note">Tick the reports to run. Each goes into both the PDF and the Excel (change per report in Report settings); the store summary page is always included.</span>
               <button type="button" className="ntm-button" onClick={() => setPicked(sectionList.map((x) => x.key))}>All</button>
               <button type="button" className="ntm-button" onClick={() => setPicked(null)}>Default</button>
-              <button type="button" className="ntm-button" onClick={() => setShowReport((v) => !v)}>{showReport ? 'Hide report settings' : 'Report settings'}</button>
             </div>
             <div className="ta-sections__grid">
               {sectionList.map((x) => (
@@ -346,10 +352,32 @@ export function TenantAnalysisPage() {
                 </label>
               ))}
             </div>
+            {chosen.length > 1 ? (
+              <div className="ta-order">
+                <span className="ms-note">Order in the PDF</span>
+                {chosen.map((k, i) => (
+                  <span key={k} className="ta-order__item">
+                    <b>{i + 1}</b> {(sectionList.find((x) => x.key === k) || { label: k }).label}
+                    <button type="button" aria-label="Move earlier" disabled={i === 0} onClick={() => move(k, -1)}>▲</button>
+                    <button type="button" aria-label="Move later" disabled={i === chosen.length - 1} onClick={() => move(k, 1)}>▼</button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {sectionList.length ? (
+          <div className="ta-sections ta-card">
+            <div className="ta-sections__head">
+              <span className="ta-hero__title">Report settings</span>
+              <span className="ms-note">Periods, stores, filters, sample sizes and wording for each report.</span>
+              <button type="button" className="ntm-button" onClick={() => setShowReport((v) => !v)}>{showReport ? 'Hide' : 'Show'}</button>
+            </div>
             {showReport ? (
               <ReportSettings sectionList={sectionList} chosen={chosen} fields={data?.section_fields || {}} opts={opts} setOpts={setOpts}
                 profiles={profiles} profileId={profileId} onPickProfile={pickProfile} onSave={saveProfile} onDelete={deleteProfile}
-                busy={profBusy} message={profMsg} />
+                busy={profBusy} message={profMsg} storeList={(data?.stores || []).filter((s) => s.is_active)} />
             ) : null}
           </div>
         ) : null}

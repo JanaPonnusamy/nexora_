@@ -367,7 +367,7 @@ def nil_period_summary(ctx, x, runs, d_from, d_to):
 
 
 # ---------------------------------------------------------------- 2. stock ageing
-def stock_ageing(ctx):
+def stock_ageing(ctx, exp_months=4):
     p, asof, fr = ctx["p"], ctx["asof"], ctx["fr"]
     b = fr["batches"].copy()
     for c in ("exp", "last_sale"):
@@ -377,7 +377,7 @@ def stock_ageing(ctx):
     b["su"] = b.su.where(b.su > 0, 1).fillna(1)
     b["val"] = b.stock / b.su * b.cost
     b["expd"] = b.exp < asof
-    b["exp4"] = (b.exp >= asof) & (b.exp < asof + pd.DateOffset(months=4))
+    b["exp4"] = (b.exp >= asof) & (b.exp < asof + pd.DateOffset(months=int(exp_months)))
     b["v_exp"] = b.val.where(b.expd, 0)
     b["v_exp4"] = b.val.where(b.exp4, 0)
     bx = b.groupby(["st", "pc"]).agg(b_last=("last_sale", "max"), exp_min=("exp", "min"), exp_val=("v_exp", "sum"), exp4_val=("v_exp4", "sum"))
@@ -685,14 +685,16 @@ def salesman(fr, asof, min_bills=10, cur=None, prev=None):
 
 
 # ---------------------------------------------------------------- 8. suppliers, all stores together
-def rate_change(ctx, days=90, lookback=180, min_pct=1.0, check_pct=40.0):
+def rate_change(ctx, days=90, lookback=180, min_pct=1.0, check_pct=40.0, d_from=None, d_to=None):
     """Net rate per pack changed between two bills of the SAME supplier (by name) for the same item and MRP at one
     store. Outside suppliers only, supplier invoices only. Each bill's rate is its value / (paid + free) units, so a
     scheme change shows as a rate change and is labelled as one. impact = change x units on the later bill
     (+ = paid more than at the previous rate)."""
     pu, p, asof = ctx["pu"], ctx["p"], ctx["asof"]
+    a = pd.Timestamp(d_from) if d_from is not None else asof - pd.Timedelta(days=days - 1)
+    b = pd.Timestamp(d_to) + pd.Timedelta(days=1) if d_to is not None else asof + pd.Timedelta(days=1)
     r = pu[(pu.ser == "IV") & ~pu.own & ~pu.sister & (pu.qty > 0) & (pu.cost > 0) & (pu.mrp > 0)
-           & (pu.grndate > asof - pd.Timedelta(days=lookback))].copy()
+           & (pu.grndate >= a - pd.Timedelta(days=lookback - days)) & (pu.grndate < b)].copy()
     r = r.merge(p[["st", "pc", "name", "key"]], on=["st", "pc"], how="left")
     r = r[r.key.fillna("") != ""]
     if r.empty:
@@ -708,7 +710,7 @@ def rate_change(ctx, days=90, lookback=180, min_pct=1.0, check_pct=40.0):
     k = g.groupby(["st", "skey", "key", "mrpk"])
     for c in ("rate", "grndate", "free", "ptr", "grn"):
         g["prev_" + c] = k[c].shift()
-    g = g[g.prev_rate.notna() & (g.grndate > asof - pd.Timedelta(days=days))].copy()
+    g = g[g.prev_rate.notna() & (g.grndate >= a) & (g.grndate < b)].copy()
     g["chg"] = g.rate - g.prev_rate
     g["pct"] = g.chg / g.prev_rate * 100
     g = g[(g.pct.abs() >= min_pct) & (g.chg.abs() >= 0.05)].copy()
@@ -726,7 +728,7 @@ def supplier_key(n):
     return re.sub(r"[^A-Z0-9]", "", n)
 
 
-def suppliers(ctx, days=90, top=30, high_pattern="", d_from=None, d_to=None):
+def suppliers(ctx, days=90, top=30, high_pattern="", d_from=None, d_to=None, stores=None):
     """Purchases of the retail stores by supplier (the same supplier at different stores merged by name; the own
     warehouse incl. transfers in and the sister stores as one row each). Purchase = amount paid. Discount = PTR value
     of the paid units minus the amount paid (the bill discount). Last column: how much of each supplier's items the
@@ -735,7 +737,8 @@ def suppliers(ctx, days=90, top=30, high_pattern="", d_from=None, d_to=None):
     pu, p, asof = ctx["pu"], ctx["p"], ctx["asof"]
     start = pd.Timestamp(d_from) - pd.Timedelta(days=1) if d_from is not None else asof - pd.Timedelta(days=days)
     end = pd.Timestamp(d_to) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1) if d_to is not None else asof
-    b = pu[(pu.ser != "PR") & (pu.qty > 0) & (pu.grndate > start) & (pu.grndate <= end) & pu.st.isin(ctx["retail"])].copy()
+    sts = [s for s in ctx["retail"] if not stores or s in stores]
+    b = pu[(pu.ser != "PR") & (pu.qty > 0) & (pu.grndate > start) & (pu.grndate <= end) & pu.st.isin(sts)].copy()
     b = b.merge(p[["st", "pc", "key"]], on=["st", "pc"], how="left")
     pp = pd.to_numeric(b["pp"], errors="coerce").fillna(0) if "pp" in b else pd.Series(0.0, index=b.index)
     b["base"] = np.maximum(pp * b.qty, b.v)
@@ -766,8 +769,106 @@ def suppliers(ctx, days=90, top=30, high_pattern="", d_from=None, d_to=None):
     items = b[b.at_hd].merge(p[["st", "pc", "name"]], on=["st", "pc"], how="left").groupby(["supplier", "name"]).agg(
         stores=("st", lambda v: ", ".join(sorted(set(v)))), qty=("qty", "sum"), value=("v", "sum")).reset_index()
     hd_names = list(g[g.is_hd].supplier)
-    return dict(all=g, top=top, total=tot, days=days, start=start + pd.Timedelta(days=1), end=end, high_pattern=high_pattern,
+    return dict(all=g, top=top, total=tot, days=days, start=start + pd.Timedelta(days=1), end=end, high_pattern=high_pattern, stores=sts,
                 hd_names=hd_names, own_label=own_label, hd_items=items.sort_values(["supplier", "value"], ascending=[True, False]))
+
+
+# ---------------------------------------------------------------- last order cycle
+OC_GOT, OC_NOT_IN, OC_NOT_ORDERED, OC_OUTSIDE = "Ordered, received", "Ordered, not received", "Not ordered", "Not ordered, received anyway"
+
+
+def order_cycle(ctx, lines, portal, asof):
+    """Per order line of the last order day: assigned (ordered) or not, received from that day to the day before the report
+    (purchase lines, packs incl. free), at zero stock at order time and now, and for ordered lines a supplier stock list
+    that offers the item in stock at a better discount than the chosen supplier (2+ points)."""
+    if lines is None or lines.empty:
+        return None
+    pu, p = ctx["pu"], ctx["p"]
+    L = lines[lines.st.isin(ctx["retail"] + ctx["wh"])].copy()
+    if L.empty:
+        return None
+    L["ordered"] = (L.status == 1) & (L.qty > 0)
+    # a product in several orders of the day: assigned wins, else its last line
+    L = L.sort_values(["st", "pc", "ordered", "oid"]).drop_duplicates(["st", "pc"], keep="last")
+    days = L.groupby("st").day.max()
+    end = pd.Timestamp(asof).normalize() - pd.Timedelta(days=1)
+    b = pu[(pu.ser != "PR") & (pu.qty > 0)].copy()
+    b["day"] = b.st.map(days)
+    b = b[b.day.notna() & (b.grndate >= b.day) & (b.grndate <= end + pd.Timedelta(hours=23, minutes=59))]
+    pp = pd.to_numeric(b["pp"], errors="coerce").fillna(0) if "pp" in b else 0
+    b["base"] = np.maximum(pp * b.qty, b.v)
+    rec = b.groupby(["st", "pc"]).agg(rec_packs=("units", "sum"), rec_v=("v", "sum"), rec_base=("base", "sum"), rec_first=("grndate", "min"),
+                                      rec_sup=("sname", lambda v: ", ".join(dict.fromkeys(str(x).strip() for x in v)))).reset_index()
+    L = L.merge(rec, on=["st", "pc"], how="left").merge(p[["st", "pc", "name", "key", "stock", "q90", "b90", "amt90"]], on=["st", "pc"], how="left")
+    L["name"] = L.name.fillna(L.oname)
+    L["received"] = L.rec_packs.fillna(0) > 0
+    L["cat"] = np.select([L.ordered & L.received, L.ordered, L.received], [OC_GOT, OC_NOT_IN, OC_OUTSIDE], OC_NOT_ORDERED)
+    L["nil_at_order"] = L.stock_o <= 0
+    L["nil_now"] = L.stock.fillna(0) <= 0
+    L["rec_disc"] = np.where(L.rec_base > 0, (L.rec_base - L.rec_v) / L.rec_base.replace(0, np.nan) * 100, np.nan)
+    # bought, not from the order list
+    ordered_keys = set(zip(L.st, L.pc))
+    out = b[np.array([k not in ordered_keys for k in zip(b.st, b.pc)], dtype=bool) & (b.ser != "TI").to_numpy()]
+    outside = out.groupby("st").agg(lines=("pc", "nunique"), value=("v", "sum"))
+    # better discount on another supplier's stock list
+    L["better"] = None
+    if portal is not None and len(portal):
+        x = portal.merge(p[["st", "pc", "key"]], on=["st", "pc"])
+        x = x[(x.stock > 0) & x.disc.notna() & (x.key != "")]
+        nm_ = x.sname.fillna("").astype(str)
+        x = x[~nm_.str.contains(ctx["own"]) & ~nm_.str.contains(ctx.get("sister") or re.compile(r"(?!x)x"))]
+        x = x.assign(short=[sup_short(a) or str(c) for a, c in zip(x.sname, x.sup)])
+        by_key = {k: g.sort_values("disc", ascending=False) for k, g in x.groupby("key")}
+        chosen = {}
+        for r in portal[portal.disc.notna()].itertuples():
+            chosen[(r.st, str(r.sup).strip(), r.pc)] = float(r.disc)
+        best = []
+        for r in L.itertuples():
+            g = by_key.get(r.key) if r.ordered and isinstance(r.key, str) else None
+            if g is None:
+                best.append(None)
+                continue
+            mine = chosen.get((r.st, str(r.osup_code or "").strip(), r.pc))
+            if mine is None and pd.notna(r.rec_disc):
+                mine = float(r.rec_disc)
+            other = g[g.sup.astype(str).str.strip() != str(r.osup_code or "").strip()]
+            if mine is None or other.empty or float(other.disc.iloc[0]) < mine + 2:
+                best.append(None)
+                continue
+            o = other.iloc[0]
+            best.append((o.short, float(o.disc), float(o.stock), mine))
+        L["better"] = best
+    offers = portal_offers(ctx, portal)
+    L["portal"] = [offers.get(k, []) if isinstance(k, str) else [] for k in L.key]
+    return dict(lines=L, days=days, end=end, outside=outside)
+
+
+# ---------------------------------------------------------------- order rule book example
+def rulebook_example(ctx, rules):
+    """One frequent item of the first store, worked through the rule book with its real figures:
+    gross = MAX(sale per day x max days, biggest bill line, average bill qty), order = gross - stock, packs = ceil(units / sale unit)."""
+    p = ctx["p"]
+    if rules is None or rules.empty:
+        return None
+    for st in [s for s in ctx["retail"] if s in set(rules.st)]:
+        rr = rules[rules.st == st].iloc[0]
+        x = p[(p.st == st) & (p.b90 >= 30) & (p.q90 > 0) & (p.su > 1) & (p.stock >= 0)].copy()
+        if x.empty:
+            continue
+        x["per_day"] = x.q90 / int(rr.window or 90)
+        x["cover"] = x.per_day * int(rr.max_days or 18)
+        x["avg_bill"] = x.q90 / x.b90
+        x["gross"] = np.ceil(np.maximum(np.maximum(x.cover, x.mx90), x.avg_bill))
+        x = x[(x.gross > x.stock) & (x.cover >= x.mx90)].sort_values("b90", ascending=False)
+        if x.empty:
+            continue
+        r = x.iloc[0]
+        need = r.gross - r.stock
+        return dict(st=st, name=r["name"], su=float(r.su), q90=float(r.q90), b90=int(r.b90), window=int(rr.window or 90),
+                    min_days=int(rr.min_days or 13), max_days=int(rr.max_days or 18), recency=int(rr.recency or 15),
+                    per_day=float(r.per_day), cover=float(r.cover), mx=float(r.mx90), avg_bill=float(r.avg_bill), gross=float(r.gross),
+                    stock=float(r.stock), need=float(need), packs=int(np.ceil(need / r.su)))
+    return None
 
 
 # ---------------------------------------------------------------- 9. store summary
@@ -803,6 +904,9 @@ SECTIONS = [
     ("margin", "Margin"),
     ("lowmargin", "Low margin products"),
     ("rg", "RG Life Sciences sales"),
+    ("ordercycle", "Last order cycle (ordered, received, nil)"),
+    ("rulebook", "Order rule book (how order qty is set)"),
+    ("aiqty", "AI order qty (how it works)"),
 ]
 SECTION_KEYS = [k for k, _ in SECTIONS]
 DEFAULT_SECTIONS = ["nil", "ageing", "rate", "margin"]
@@ -813,28 +917,40 @@ DEFAULT_SECTIONS = ["nil", "ageing", "rate", "margin"]
 # kind: int | text | bool | date_range | month_range | month | bands. A range is {"from", "to"} or {"preset": PRESETS key},
 # so a saved profile keeps meaning "last 31 days" instead of fixed dates.
 SECTION_FIELDS = {
+    "common": [("period", "Period for every report", "date_range", None), ("stores", "Stores", "stores", None)],
     "nil": [("today", "Show today's nil stock list", "bool", True),
             ("min_bills", "Item sells on at least (bills in 90 days)", "int", 3), ("recent_days", "Sold within the last (days)", "int", 30),
+            ("min_nil_days", "At zero stock for at least (days)", "int", 0),
             ("top_n", "Items per store in the PDF (sample)", "int", 25),
             ("by_period", "Show nil days in a period", "bool", True),
             ("period", "Period", "date_range", {"preset": "last_31_days"}),
             ("freq_bills", "Item sells on at least (bills in 90 days)", "int", 6),
             ("min_days", "At zero stock for at least (days)", "int", 2),
             ("top_n2", "Items per store in the PDF (sample)", "int", 30)],
-    "ageing": [("top_n", "Items per store in the PDF (sample)", "int", 25)],
+    "ageing": [("min_days", "List items with no sale for at least (days)", "int", 91), ("min_value", "Item value at least (\u20b9)", "int", 0),
+               ("expiry_months", "Expiry warning: expires within (months)", "int", 4), ("top_n", "Items per store in the PDF (sample)", "int", 25)],
     "excess": [("top_n", "Items in the PDF (sample)", "int", 30), ("keep_days", "Days of stock to keep", "int", 30)],
     "month": [("period", "Months to compare", "month_range", {"preset": "last_6_months"})],
     "salesman": [("month_a", "Month", "month", None), ("month_b", "Compared with", "month", None),
                  ("min_bills", "List salesmen with at least (bills)", "int", 10)],
-    "suppliers": [("period", "Purchase dates", "date_range", {"preset": "last_90_days"}), ("top", "Suppliers listed", "int", 30)],
+    "suppliers": [("period", "Purchase dates", "date_range", {"preset": "last_90_days"}),
+                  ("top", "Suppliers listed by name (the rest = Other suppliers)", "int", 22)],
     "rate": [("period", "Bill dates", "date_range", {"preset": "last_90_days"}), ("top_n", "Lines in the PDF (sample)", "int", 50)],
-    "ratechange": [],
+    "ratechange": [("period", "Bill dates", "date_range", {"preset": "last_90_days"}), ("top_n", "Lines in the PDF (sample)", "int", 40)],
     "margin": [("period", "Months in the table", "month_range", {"preset": "last_6_months"}), ("top_n", "Items below cost in the PDF (sample)", "int", 30)],
     "lowmargin": [("period", "Sale dates", "date_range", {"preset": "last_90_days"}), ("bands", "Margin bands", "bands", ["neg", "0-2", "2-5"]),
                   ("min_sale", "Min sale in the period (\u20b9)", "int", 500), ("top_n", "Items per band in the PDF (sample)", "int", 40)],
     "rg": [("period", "Sale dates", "date_range", {"preset": "last_month"})],
+    "ordercycle": [("gap_days", "Order day = days before the report (received up to yesterday)", "int", 2),
+                   ("top_n", "Lines per list in the PDF (sample)", "int", 25)],
+    "rulebook": [],
+    "aiqty": [],
 }
-COMMON_FIELDS = ("title", "intro", "in_pdf", "in_xlsx")
+COMMON_FIELDS = ("title", "intro", "in_pdf", "in_xlsx", "stores")
+# every report also takes "stores" (blank = the common choice, else all); a report's blank period uses the common period
+for _k, _f in SECTION_FIELDS.items():
+    if _k != "common":
+        _f.append(("stores", "Stores in this report", "stores", None))
 # Sub-headings in the settings form; a group's first yes/no field switches the group on or off.
 FIELD_GROUPS = {"nil": {"today": "Nil stock today", "min_bills": "Nil stock today", "recent_days": "Nil stock today", "top_n": "Nil stock today",
                         "by_period": "Nil days in a period – sells often, not kept in stock", "period": "Nil days in a period – sells often, not kept in stock",
@@ -886,7 +1002,10 @@ def _field_default(key, name):
 
 def sopt(settings, key, name, default=None):
     """A report option: the run's / profile's section_opts first, then the tenant's older flat setting, then the default."""
-    v = (((settings or {}).get("section_opts") or {}).get(key) or {}).get(name)
+    so = (settings or {}).get("section_opts") or {}
+    v = (so.get(key) or {}).get(name)
+    if v in (None, "", [], {}) and name in ("period", "stores") and key != "common":
+        v = (so.get("common") or {}).get(name)          # the common card of the report settings
     if v in (None, "", [], {}):
         lk = _LEGACY.get((key, name))
         v = (settings or {}).get(lk) if lk else None
@@ -923,10 +1042,51 @@ def shown_in(settings, key, out):
     return sopt(settings, key, "in_" + out, True) not in (False, 0, "0", "false")
 
 
+def report_stores(settings, key, ctx):
+    """Store codes a report shows: its own choice, else the common one, else every store (None)."""
+    sel = sopt(settings, key, "stores")
+    if not sel:
+        return None
+    sel = [str(x).upper() for x in sel]
+    return [x for x in ctx["retail"] + ctx["wh"] if x.upper() in sel] or None
+
+
+def _cut(v, sel):
+    if isinstance(v, pd.DataFrame) and "st" in v.columns:
+        return v[v.st.isin(sel)]
+    if isinstance(v, dict):
+        return {k: _cut(x, sel) for k, x in v.items()}
+    return v
+
+
+def view(res, key):
+    """The run result as one report shows it: its stores only (store choice), its list filters applied."""
+    rset = res.get("settings") or {}
+    sel = report_stores(rset, key, res["ctx"])
+    out = dict(res)
+    if sel:
+        for k, v in res.items():
+            if k not in ("ctx", "settings", "sections", "periods", "suppliers", "rg"):
+                out[k] = _cut(v, sel)
+        ctx = dict(res["ctx"])
+        ctx["retail"] = [x for x in ctx["retail"] if x in sel]
+        ctx["wh"] = [x for x in ctx["wh"] if x in sel]
+        out["ctx"] = ctx
+    if key == "nil" and "nil_days" in out["nil"]:
+        md = int(sopt(rset, "nil", "min_nil_days", 0) or 0)
+        if md:
+            out["nil"] = out["nil"][out["nil"].nil_days >= md]
+    out["stores_sel"] = sel
+    return out
+
+
 def pick_sections(sections):
-    """Valid keys in report order; None / empty = the default set."""
-    want = {str(x).strip().lower() for x in (sections or [])}
-    out = [k for k in SECTION_KEYS if k in want]
+    """Valid keys in the order given (the report order the user set); None / empty = the default set."""
+    out = []
+    for x in sections or []:
+        k = str(x).strip().lower()
+        if k in SECTION_KEYS and k not in out:
+            out.append(k)
     return out or list(DEFAULT_SECTIONS)
 
 
@@ -936,7 +1096,7 @@ def run_all(frames, settings, asof, log=print, sections=None):
     for c, src, lo, hi in ctx["blocks"]:
         log(f"dropped {c} codes {lo}-{hi - 1}: stale copy of {src}")
     nil, stopped = nil_stock(ctx, int(sopt(settings, "nil", "min_bills", 3)), int(sopt(settings, "nil", "recent_days", 30)))
-    ageing = stock_ageing(ctx)
+    ageing = stock_ageing(ctx, int(sopt(settings, "ageing", "expiry_months", 4) or 4))
     r_from, r_to = period(settings, "rate", asof, int(settings.get("rate_days") or 90))
     rate = rate_difference(ctx, d_from=r_from, d_to=r_to)
     mg = margin(ctx)
@@ -964,6 +1124,8 @@ def run_all(frames, settings, asof, log=print, sections=None):
                                          since=since, offers=bool(offers), unchecked=npd.attrs.get("unchecked"))
                 res["periods"]["nil"] = (n_from, n_to)
                 log(f"nil days {n_from:%d-%m-%Y} to {n_to:%d-%m-%Y}: {len(npd)} items, {int(npd.nil_days.sum())} store-days")
+    if "ordercycle" in sections:
+        res["ordercycle"] = order_cycle(ctx, frames.get("order_lines"), frames.get("portal"), asof)
     if "excess" in sections:
         res["excess"] = excess_stock(ctx, int(sopt(settings, "excess", "keep_days", 30)))
         log(f"excess items {len(res['excess'])}")
@@ -974,10 +1136,13 @@ def run_all(frames, settings, asof, log=print, sections=None):
         res["salesman"] = salesman(frames, asof, int(sopt(settings, "salesman", "min_bills", 10)),
                                    sopt(settings, "salesman", "month_a"), sopt(settings, "salesman", "month_b"))
     if "ratechange" in sections:
-        res["ratechange"] = rate_change(ctx, settings.get("rate_days", 90))
+        c_from, c_to = period(settings, "ratechange", asof, int(settings.get("rate_days") or 90))
+        res["ratechange"] = rate_change(ctx, d_from=c_from, d_to=c_to)
+        res["periods"]["ratechange"] = (c_from, c_to)
         log(f"rate changes {len(res['ratechange'])}")
     if "suppliers" in sections:
         s_from, s_to = period(settings, "suppliers", asof, int(settings.get("supplier_days") or 90))
         res["suppliers"] = suppliers(ctx, top=int(sopt(settings, "suppliers", "top", 30)),
-                                     high_pattern=settings.get("high_discount_pattern", ""), d_from=s_from, d_to=s_to)
+                                     high_pattern=settings.get("high_discount_pattern", ""), d_from=s_from, d_to=s_to,
+                                     stores=sopt(settings, "suppliers", "stores"))
     return res

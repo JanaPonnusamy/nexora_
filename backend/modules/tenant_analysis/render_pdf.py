@@ -7,8 +7,12 @@ KPI tiles, summary tables, detail tables with highlighted cells, bullet
 """
 from __future__ import annotations
 
+import copy
+import io
+import json
 import os
 import re
+import uuid
 from xml.sax.saxutils import escape
 
 import pandas as pd
@@ -19,10 +23,11 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import (BaseDocTemplate, Frame, PageBreak, PageTemplate, Paragraph, Spacer, Table,
-                                TableStyle)
+from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Flowable, Frame, KeepTogether, PageBreak, PageTemplate, Paragraph, Spacer,
+                                Table, TableStyle)
 
-from modules.tenant_analysis.engine import BANDS, BUY, BRANCH, CORE, DEFAULT_SECTIONS, MOVE, SECTIONS, WAREHOUSE, month_span, shown_in, sopt
+from modules.tenant_analysis.engine import (OC_GOT, OC_NOT_IN, OC_NOT_ORDERED, OC_OUTSIDE)
+from modules.tenant_analysis.engine import BANDS, BUY, BRANCH, CORE, DEFAULT_SECTIONS, MOVE, SECTIONS, WAREHOUSE, month_span, shown_in, sopt, view
 
 PAGE = landscape(A4)
 W = PAGE[0] - 24 * mm
@@ -109,6 +114,41 @@ def short(s, n):
     return s if len(s) <= n else s[: n - 1].rstrip() + "\u2026"
 
 
+# ---------------------------------------------------------------- index page numbers
+_PAGES = {}            # run token -> {report key: page}, filled while the PDF is laid out
+
+
+class Mark(Flowable):
+    """Zero-size marker: notes the page a report starts on."""
+
+    def __init__(self, tok, key):
+        super().__init__()
+        self.tok, self.key = tok, key
+
+    def wrap(self, aw, ah):
+        return 0, 0
+
+    def draw(self):
+        _PAGES.setdefault(self.tok, {}).setdefault(self.key, self.canv.getPageNumber())
+
+
+class PageNo(Flowable):
+    """The page a report starts on (known on the second layout pass)."""
+
+    def __init__(self, tok, key, w=14 * mm, h=8):
+        super().__init__()
+        self.tok, self.key, self.w, self.h = tok, key, w, h
+
+    def wrap(self, aw, ah):
+        return self.w, self.h
+
+    def draw(self):
+        n = _PAGES.get(self.tok, {}).get(self.key)
+        self.canv.setFont(FB, 8)
+        self.canv.setFillColor(GREEN)
+        self.canv.drawRightString(self.w, 1, str(n) if n else "")
+
+
 # ---------------------------------------------------------------- template
 class Template:
     """Reusable building blocks for every Nexora analysis PDF."""
@@ -147,7 +187,7 @@ class Template:
         if total and rows:
             rows = rows[:-1] + [["<b>%s</b>" % c for c in rows[-1]]]
         data = [[Paragraph(h, HEADR if i in right else HEAD) for i, h in enumerate(head)]]
-        data += [[c if isinstance(c, Paragraph) else Paragraph(str(c), CELLR if i in right else CELL) for i, c in enumerate(r)] for r in rows]
+        data += [[c if isinstance(c, Flowable) else Paragraph(str(c), CELLR if i in right else CELL) for i, c in enumerate(r)] for r in rows]
         t = Table(data, colWidths=widths, repeatRows=1)
         st = [("BACKGROUND", (0, 0), (-1, 0), GREEN), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
               ("TOPPADDING", (0, 0), (-1, -1), pad), ("BOTTOMPADDING", (0, 0), (-1, -1), pad),
@@ -187,6 +227,14 @@ class Template:
                                                          rightPadding=0, topPadding=0, bottomPadding=0)], onPage=deco)])
         doc.build(story)
 
+    @staticmethod
+    def build_indexed(path, title, foot, story, author="Nexora"):
+        """Two layouts: the first (to memory) records where each report starts, the second writes the file with the
+        index page numbers filled in."""
+        again = copy.deepcopy(story)
+        Template.build(io.BytesIO(), title, foot, story, author)
+        Template.build(path, title, foot, again, author)
+
 
 T = Template
 P = T.P
@@ -218,15 +266,18 @@ def build(res, meta, path, top_n=25):
             title = e(o["title"]) + (f" \u2013 {when}" if when else "")
         if o.get("intro"):
             sub = e(o["intro"]).replace("\n", "<br/>")
+        if cur_sel:
+            sub = (sub or "") + f" <b>Stores in this report:</b> {e(', '.join(nm(x) for x in cur_sel))}."
         return T.title(title, sub)
     story = []
+    cur_sel = None
 
     # -------- 1. overview
+    tok = uuid.uuid4().hex
     story += T.title(f"{e(tenant)} \u2013 Tenant Analysis {date}",
-                     "In this report: store summary, " + e(", ".join(labels[k] for k in secs)).replace("&amp;", "&amp;") +
-                     ". Built by the Nexora engine from the head office's copy of each store's billing data (read only). "
-                     f"Stock as on {date}; sales, purchases and rates {p90} unless a report states its own period. "
-                     "Long lists show a sample (the first rows, set per report in Report settings); the Excel holds every row.")
+                     f"Tenant summary: {len(ctx['retail'])} stores" + (f" and {len(ctx['wh'])} warehouse" if ctx["wh"] else "") +
+                     f". Stock as on {date}; sales and purchases {p90} unless a report states its own period. Built by the Nexora engine "
+                     "from the head office's copy of each store's billing data. Long lists show a sample; the Excel holds every row.")
     tot = summ.sum(numeric_only=True)
     story.append(T.kpis([(lakh(tot.stock_value), "stock at cost, all stores and warehouses", "g"),
                          (n0(len(nil)), f"selling items at zero stock ({(nil.source == MOVE).sum()} can be moved from a branch)", "r"),
@@ -249,6 +300,11 @@ def build(res, meta, path, top_n=25):
     notes = list(meta.get("notes") or [])
     if notes:
         story += [P("Data notes", H2)] + T.bullets(notes, BODY)
+    story.append(PageBreak())
+
+    # -------- 2. index: every report with its period, its main figure and its page
+    story += T.title("Index", "The reports in this PDF, in the chosen order, with the main figure of each.")
+    index_at = len(story)            # the table goes here once every report's figure is known
     story.append(PageBreak())
 
     # -------- report sections (only the ones picked for this run)
@@ -382,13 +438,16 @@ def build(res, meta, path, top_n=25):
 
     def _ageing():
         nonlocal story
-        story += sec_title("ageing", f"Dead &amp; non-moving stock \u2013 as on {date}", when=f"as on {date}", sub="Stock on hand grouped by days since the last sale at that store. "
-                         "Value at the store's own cost (stock \u00f7 sale unit \u00d7 cost), as the billing software values it.")
+        em = int(sopt(rset, "ageing", "expiry_months", 4) or 4)
+        mind, minv = int(sopt(rset, "ageing", "min_days", 91) or 0), float(sopt(rset, "ageing", "min_value", 0) or 0)
+        story += sec_title("ageing", f"Dead &amp; non-moving stock and expiry \u2013 as on {date}", when=f"as on {date}", sub="Stock on hand grouped by how long it has not sold at that store, "
+                           f"and stock that has expired or expires within {em} months. Value = what the stock cost the store.")
         core = ageing[ageing.band.isin(CORE)]
         tr = core[core.sell_q30 > 0]
         story.append(T.kpis([(lakh(ageing.value.sum()), "stock at cost", "g"), (lakh(ageing[ageing.band == BANDS[1]].value.sum()), "non-moving 91\u2013180 days", "c"),
                              (lakh(ageing[ageing.band.isin(BANDS[2:4])].value.sum()), "dead: over 180 days or no sale on record", "r"),
-                             (lakh(ageing.exp_val.sum()), "expired, still in stock", "r"), (lakh(tr.value.sum()), "non-moving / dead that sells at another store \u2013 transfer", "g")]))
+                             (lakh(ageing.exp_val.sum()), "expired, still in stock", "r"), (lakh(ageing.exp4_val.sum()), f"expires within {em} months", "c"),
+                             (lakh(tr.value.sum()), "non-moving / dead that sells at another store \u2013 transfer", "g")]))
         story.append(Spacer(1, 3 * mm))
         rows = []
         for s in stores + ["All"]:
@@ -396,26 +455,36 @@ def build(res, meta, path, top_n=25):
             rows.append([e(nm(s)) if s != "All" else "All", lakh(x.value.sum())] + [lakh(x[x.band == b].value.sum()) for b in BANDS] +
                         [lakh(x.exp_val.sum()), lakh(x.exp4_val.sum())])
         story.append(T.table(["Store", "Stock at cost", "Slow 31\u201390 d", "Non-moving 91\u2013180 d", "Dead > 180 d", "No sale on record",
-                              "Received in 90 d, not sold", "Expired in stock", "Expires in 4 months"], rows, [22, 10, 9, 11, 9, 10, 11, 9, 10],
+                              "Received in 90 d, not sold", "Expired in stock", f"Expires in {em} months"], rows, [22, 10, 9, 11, 9, 10, 11, 9, 10],
                              right=tuple(range(1, 9)), total=True))
         big = core[core.value >= 25000]
         story += [P("Points to act on", H2)] + T.bullets([
             f"<b>Transfer:</b> {len(tr)} non-moving / dead items ({lakh(tr.value.sum())}) sold at another store in the last 30 days.",
-            f"<b>Return to supplier now:</b> {lakh(ageing.exp4_val.sum())} expires within 4 months.",
+            f"<b>Return to supplier now:</b> {lakh(ageing.exp4_val.sum())} expires within {em} months.",
             f"<b>Expired stock on the shelf:</b> {lakh(ageing.exp_val.sum())} is past expiry and still counted as stock.",
             f"<b>Count the big ones:</b> {len(big)} non-moving / dead items are worth {RUPEE}25,000 or more each ({lakh(big.value.sum())}).",
         ])
+        exl = ageing[(ageing.exp4_val + ageing.exp_val) > 0].assign(xv=lambda d: d.exp4_val + d.exp_val).sort_values("xv", ascending=False).head(tn("ageing", 25))
+        if len(exl):
+            story += [P(f"Expired or expiring within {em} months \u2013 largest first (all in the Excel)", H2),
+                      T.table(["#", "Store", "Product", "Nearest expiry", "Expired", f"Expires < {em} m", "Last sold", "Sells at (30d qty)"],
+                              [[str(i + 1), r.st, e(short(r["name"], 40)), dt(r.exp_min) or DASH, rs(r.exp_val) if r.exp_val else DASH,
+                                rs(r.exp4_val) if r.exp4_val else DASH, dt(r.last_sold) or "none", ", ".join(f"{o[0]} {q(o[3])}" for o in r.sells_at) or DASH]
+                               for i, (_, r) in enumerate(exl.iterrows())], [3, 5, 34, 8, 8, 8, 7, 14], right=(4, 5), pad=1.4)]
         story.append(PageBreak())
-        head = ["#", "Product", "Stock", "Value at cost", "Last sold", "Last received", "Days no sale", "Nearest expiry", "Expired / < 4 m", "Sells at (30d qty)", "Band"]
+        head = ["#", "Product", "Stock", "Value at cost", "Last sold", "Last received", "Days no sale", "Nearest expiry", f"Expired / < {em} m", "Sells at (30d qty)", "Band"]
+        lst_ = ageing[ageing.band.isin(CORE + [BANDS[0], BANDS[4]]) & ((ageing.ds >= mind) | ageing.ds.isna()) & (ageing.value >= minv)]
         for s in stores:
-            x = core[core.st == s].sort_values("value", ascending=False)
+            x = lst_[lst_.st == s].sort_values("value", ascending=False)
             if x.empty:
                 continue
             d = x.head(tn("ageing", 25))
-            story += [P(f"Dead &amp; non-moving \u2013 {e(nm(s))}", H3), P(f"{len(x)} items, {lakh(x.value.sum())}; the 25 largest below, all in the Excel", SUB), Spacer(1, 2 * mm)]
+            story += [P(f"Not selling for {mind}+ days \u2013 {e(nm(s))}", H3),
+                      P(f"{len(x)} items, {lakh(x.value.sum())}" + (f", each worth {rs(minv)}+" if minv else "") + f"; the {len(d)} largest below (sample), all in the Excel", SUB),
+                      Spacer(1, 2 * mm)]
             rows, shade = [], []
             for i, (_, r) in enumerate(d.iterrows()):
-                ex = " / ".join(v for v in ((rs(r.exp_val) + " exp") if r.exp_val > 0 else "", (rs(r.exp4_val) + " < 4 m") if r.exp4_val > 0 else "") if v) or DASH
+                ex = " / ".join(v for v in ((rs(r.exp_val) + " exp") if r.exp_val > 0 else "", (rs(r.exp4_val) + f" < {em} m") if r.exp4_val > 0 else "") if v) or DASH
                 if r.sells_at:
                     shade.append((i, 9))
                 rows.append([str(i + 1), e(r["name"]), q(r.stock / r.su), rs(r.value), dt(r.last_sold) or "none", dt(r.last_in) or DASH,
@@ -447,9 +516,12 @@ def build(res, meta, path, top_n=25):
         left = T.table(["Store", "Outside purchases", "Above best", "%", "Lines", "Own warehouse / sister"], rows, [26, 13, 13, 8, 8, 13],
                        right=(1, 2, 3, 4, 5), total=True, width=W * 0.49)
         sup = dear.groupby("sname").agg(extra=("extra", "sum"), lines=("extra", "size"), stores=("st", lambda x: ", ".join(sorted(set(x)))))
-        sup = sup.join(out_.groupby("sname").v.sum().rename("v")).sort_values("extra", ascending=False).head(14)
-        rows = [[e(short(k.title(), 30)), lakh(x.v), rs(x.extra), f"{x.extra / x.v:.1%}" if x.v else DASH, n0(x.lines), e(short(x.stores, 30))] for k, x in sup.iterrows()]
-        right = T.table(["Supplier (top 14)", "Bought", "Above best", "%", "Lines", "Stores"], rows, [30, 10, 10, 7, 7, 22], right=(1, 2, 3, 4), width=W * 0.49)
+        sup = sup.join(out_.groupby("sname").v.sum().rename("v")).sort_values("extra", ascending=False)
+        top_s, rest_s = sup.head(12), sup.iloc[12:]
+        rows = [[e(short(k.title(), 30)), lakh(x.v), rs(x.extra), f"{x.extra / x.v:.1%}" if x.v else DASH, n0(x.lines), e(short(x.stores, 30))] for k, x in top_s.iterrows()]
+        for lab, d_ in ([(f"Other suppliers ({len(rest_s)})", rest_s)] if len(rest_s) else []) + [("Total", sup)]:
+            rows.append([lab, lakh(d_.v.sum()), rs(d_.extra.sum()), f"{d_.extra.sum() / d_.v.sum():.1%}" if d_.v.sum() else DASH, n0(d_.lines.sum()), ""])
+        right = T.table(["Supplier", "Bought", "Above best", "%", "Lines", "Stores"], rows, [30, 10, 10, 7, 7, 22], right=(1, 2, 3, 4), width=W * 0.49, total=True)
         story += [T.side(left, right), P("Where the better rate was", H2)]
         story += T.bullets([f"<b>{k}:</b> {rs(x['sum'])} on {n0(x['size'])} lines"
                             for k, x in dear.groupby("kind").extra.agg(["sum", "size"]).sort_values("sum", ascending=False).iterrows()] +
@@ -572,32 +644,34 @@ def build(res, meta, path, top_n=25):
             return
         months = sorted(mc.m.unique())
         mspan = f"{pd.Period(months[0]).strftime('%b %Y')} to {pd.Period(months[-1]).strftime('%b %Y')}"
-        story += sec_title("month", f"Month comparison \u2013 {mspan} (to {date})", when=mspan, sub=
-                         "Sales and margin from the billing software's monthly statistics; purchases = amount paid on the bill lines, "
-                         "supply from the own warehouse and transfers included (the Excel gives that part in its own column).")
-        for label, col in (("Sales", "sale"), ("Purchases", "purchase")):
-            rows = []
-            for s_ in stores + ["All"]:
-                x = mc if s_ == "All" else mc[mc.st == s_]
-                if x.empty:
-                    continue
-                g = x.groupby("m")[list(dict.fromkeys([col, "gp", "sale"]))].sum()
-                cells = []
-                for mm_ in months:
-                    if mm_ not in g.index:
-                        cells.append(DASH)
-                        continue
-                    v = g.loc[mm_, col]
-                    extra_ = f"<br/><font color='#5E6B63'>{g.loc[mm_, 'gp'] / g.loc[mm_, 'sale'] * 100:.1f}%</font>" if col == "sale" and g.loc[mm_, "sale"] else ""
-                    cells.append(lakh(v) + extra_)
-                ch = DASH
-                full = [mm_ for mm_ in months if mm_ < pd.Timestamp(meta["asof"]).to_period("M")]
-                if len(full) >= 2 and full[-2] in g.index and full[-1] in g.index and g.loc[full[-2], col]:
-                    ch = f"{(g.loc[full[-1], col] / g.loc[full[-2], col] - 1) * 100:+.1f}%"
-                rows.append([e(nm(s_)) if s_ != "All" else "All"] + cells + [ch])
-            heads = ["Store"] + [pd.Period(mm_).strftime("%b %Y") + (" (to date)" if pd.Period(mm_) == pd.Timestamp(meta["asof"]).to_period("M") else "") for mm_ in months] + ["Last full month vs before"]
-            story += [P(label + (" and margin %" if col == "sale" else ""), H2),
-                      T.table(heads, rows, [20] + [11] * len(months) + [11], right=tuple(range(1, len(months) + 2)), total=True)]
+        story += sec_title("month", f"Month comparison \u2013 {mspan}", when=mspan, sub=
+                           "Sales of each store month by month, with the group's margin % and purchases. Sales and margin from the billing "
+                           "software's monthly figures; purchases = amount paid.")
+        cur_p = pd.Timestamp(meta["asof"]).to_period("M")
+        sts_ = [s_ for s_ in ctx["retail"] if (mc.st == s_).any()]
+        whs_ = [s_ for s_ in ctx["wh"] if (mc.st == s_).any()]
+        mcw = mc[mc.st.isin(whs_)]
+        mc = mc[mc.st.isin(sts_)]
+        rows = []
+        for mm_ in months:
+            x = mc[mc.m == mm_]
+            sale, gp, pur = x.sale.sum(), x.gp.sum(), x.purchase.sum()
+            rows.append([pd.Period(mm_).strftime("%b %Y") + (" (to date)" if pd.Period(mm_) == cur_p else "")] +
+                        [lakh(x[x.st == s_].sale.sum()) for s_ in sts_] + [lakh(sale), f"{gp / sale * 100:.1f}%" if sale else DASH, lakh(pur)] +
+                        [lakh(mcw[(mcw.m == mm_) & (mcw.st == w_)].sale.sum()) for w_ in whs_])
+        tot_ = mc
+        rows.append(["Total"] + [lakh(tot_[tot_.st == s_].sale.sum()) for s_ in sts_] +
+                    [lakh(tot_.sale.sum()), f"{tot_.gp.sum() / tot_.sale.sum() * 100:.1f}%" if tot_.sale.sum() else DASH, lakh(tot_.purchase.sum())] +
+                    [lakh(mcw[mcw.st == w_].sale.sum()) for w_ in whs_])
+        story.append(T.table(["Month"] + [e(s_) for s_ in sts_] + ["All stores", "Margin %", "Store purchases"] + [f"{e(w_)} (warehouse) sales" for w_ in whs_], rows,
+                             [12] + [9] * len(sts_) + [10, 7, 10] + [11] * len(whs_), right=tuple(range(1, len(sts_) + 4 + len(whs_))), total=True, pad=1.2))
+        full = [mm_ for mm_ in months if pd.Period(mm_) < cur_p]
+        if len(full) >= 2:
+            a_, b_ = mc[mc.m == full[-2]], mc[mc.m == full[-1]]
+            if a_.sale.sum():
+                story += [Spacer(1, 2 * mm), P(f"{pd.Period(full[-1]).strftime('%b %Y')} vs {pd.Period(full[-2]).strftime('%b %Y')}: sales {(b_.sale.sum() / a_.sale.sum() - 1) * 100:+.1f}% "
+                                               + "(" + ", ".join(f"{s_} {(b_[b_.st == s_].sale.sum() / a_[a_.st == s_].sale.sum() - 1) * 100:+.0f}%"
+                                                                 for s_ in sts_ if a_[a_.st == s_].sale.sum()) + ").", BODY)]
         story.append(PageBreak())
 
     def _salesman():
@@ -652,12 +726,12 @@ def build(res, meta, path, top_n=25):
         hd = bool(sp["high_pattern"])
         hd_short = " / ".join(dict.fromkeys(n.split()[0] for n in sp.get("hd_names") or [])) or "high-discount suppliers"
         span = f"{pd.Timestamp(sp['start']):%d-%m-%Y} to {pd.Timestamp(sp['end']):%d-%m-%Y}"
-        story += sec_title("suppliers", f"Suppliers \u2013 all stores together, {span}", when=span, sub=
-                         f"Purchases of the {len(ctx['retail'])} retail stores ({e(', '.join(ctx['retail']))}) supplier-wise, largest first; the smaller suppliers are "
-                         f"added together in 'Other suppliers'. Supply from {e(sp.get('own_label', 'the own warehouse'))} (incl. transfers in) and from the sister stores is one row each. "
-                         "<b>Purchase</b> = amount paid. <b>PTR value</b> = PTR \u00d7 billed (paid) quantity. <b>Discount</b> = PTR value \u2212 amount paid, the bill discount; "
-                         "<b>Disc %</b> = discount \u00f7 PTR value. <b>Share</b> = the supplier's part of all store purchases." +
-                         (f" The last column is the value of this supplier's items that {e(hd_short)} (the high-discount suppliers) also supply to our stores." if hd else ""))
+        sts_ = sp.get("stores") or ctx["retail"]
+        story += sec_title("suppliers", f"Suppliers \u2013 {span}", when=span, sub=
+                           f"What the stores ({e(', '.join(sts_))}) bought from each supplier, largest first; smaller suppliers are added up in "
+                           f"\u2018Other suppliers\u2019. Own warehouse and sister stores are one row each. Purchase = amount paid; "
+                           "Discount = PTR value of the billed quantity minus the amount paid (free goods not counted as discount)." +
+                           (f" Last column: how much of this supplier's buying {e(hd_short)} could also supply." if hd else ""))
         top_, rest = g.head(top_n_), g.iloc[top_n_:]
         rows = []
         for i, r in enumerate(top_.itertuples()):
@@ -763,6 +837,8 @@ def build(res, meta, path, top_n=25):
         if rg.get("error"):
             story += T.title("RG Life Sciences sales", "Not available for this tenant: " + e(rg["error"])) + [PageBreak()]
             return
+        fd = lambda v: pd.Timestamp(v).strftime("%d-%m-%Y") if v else ""
+        first_rg = True
         for key, title_ in (("summary", "store summary"), ("products", "products")):
             r = rg.get(key)
             if not r or not r.get("rows"):
@@ -779,27 +855,33 @@ def build(res, meta, path, top_n=25):
                 if isinstance(v, float):
                     return f"{v:,.2f}"
                 return e(v)
-            rows = [[cell(x.get(c["key"]), c) for c in cols] for x in r["rows"][:40]]
+            lim = 12 if key == "products" else 40
+            rows = [[cell(x.get(c["key"]), c) for c in cols] for x in r["rows"][:lim]]
             if r.get("summary"):
                 rows.append([cell(r["summary"].get(c["key"]), c) for c in cols])
             meta_ = r.get("meta", {})
-            fd = lambda v: pd.Timestamp(v).strftime("%d-%m-%Y") if v else ""
-            story += sec_title("rg", f"RG Life Sciences \u2013 {title_}, {fd(meta_.get('from'))} to {fd(meta_.get('to'))}",
-                          when=f"{title_}, {fd(meta_.get('from'))} to {fd(meta_.get('to'))}", sub=
-                             "All retail stores, the warehouse's RG product list matched to each store's own codes." +
-                             (f" First 40 of {len(r['rows'])} products shown, all in the Excel." if key == "products" and len(r["rows"]) > 40 else ""))
+            span_ = f"{fd(meta_.get('from'))} to {fd(meta_.get('to'))}"
+            if first_rg:
+                story += sec_title("rg", f"RG Life Sciences \u2013 {span_}", when=span_, sub=
+                                   "RG products sold by each store (the warehouse's RG list matched to each store's own codes), with the top products below.")
+                first_rg = False
+            else:
+                story += [P(f"Top {min(lim, len(r['rows']))} RG products of {len(r['rows'])} (all in the Excel)", H2)]
             right = tuple(i for i, c in enumerate(cols) if c.get("align", "right") == "right")
             story += [T.table([e(c["label"]) for c in cols], rows, [24 if c.get("align") == "left" and i > 0 else 9 for i, c in enumerate(cols)], right=right,
-                              total=bool(r.get("summary")), pad=1.6), PageBreak()]
+                              total=bool(r.get("summary")), pad=1.2), Spacer(1, 3 * mm)]
+        story.append(PageBreak())
 
     def _ratechange():
         nonlocal story
         rc = res.get("ratechange")
         if rc is None:
             return
-        story += T.title(f"Rate change – same supplier, bills {prate}",
-                         "The net rate per pack of an item changed between two bills of the same supplier at the same store (same MRP). "
-                         "Impact = change × packs on the later bill (+ = paid more than at the previous rate). Outside suppliers only.")
+        cp = (res.get("periods") or {}).get("ratechange")
+        pch = f"{pd.Timestamp(cp[0]):%d-%m-%Y} to {pd.Timestamp(cp[1]):%d-%m-%Y}" if cp else prate
+        story += sec_title("ratechange", f"Rate change \u2013 same supplier, bills {pch}", when=pch, sub=
+                           "The same supplier billed the same item (same MRP, same store) at a different rate than on its previous bill. "
+                           "Paid more = the extra per pack \u00d7 packs on the later bill.")
         up = rc[rc.kind.str.startswith("Rate up")]
         down = rc[rc.kind == "Rate down"]
         sch = rc[rc.kind.str.startswith("Scheme")]
@@ -821,10 +903,13 @@ def build(res, meta, path, top_n=25):
         left = T.table(["Store", "Increases", "Paid more", "of it same PTR", "Decreases", "Saved", "Scheme", "Check"], rows,
                        [24, 9, 10, 9, 9, 10, 8, 7], right=tuple(range(1, 8)), total=True, width=W * 0.52)
         sup = up.groupby("sname").agg(n=("impact", "size"), imp=("impact", "sum"), same=("kind", lambda v: (v == "Rate up, same PTR").sum()),
-                                      stores=("st", lambda x: ", ".join(sorted(set(x))))).sort_values("imp", ascending=False).head(12)
-        rows = [[e(short(k.title(), 30)), n0(x.n), n0(x.same), rs(x.imp), e(short(x.stores, 26))] for k, x in sup.iterrows()]
+                                      stores=("st", lambda x: ", ".join(sorted(set(x))))).sort_values("imp", ascending=False)
+        top_s, rest_s = sup.head(12), sup.iloc[12:]
+        rows = [[e(short(k.title(), 30)), n0(x.n), n0(x.same), rs(x.imp), e(short(x.stores, 26))] for k, x in top_s.iterrows()]
+        for lab, d_ in ([(f"Other suppliers ({len(rest_s)})", rest_s)] if len(rest_s) else []) + [("Total", sup)]:
+            rows.append([lab, n0(d_.n.sum()), n0(d_.same.sum()), rs(d_.imp.sum()), ""])
         right = T.table(["Supplier (most paid more)", "Increases", "Same PTR", "Paid more", "Stores"], rows, [30, 8, 8, 10, 20],
-                        right=(1, 2, 3), width=W * 0.46)
+                        right=(1, 2, 3), width=W * 0.46, total=True)
         story += [T.side(left, right, 0.53), P("Points to act on", H2)] + T.bullets([
             f"<b>Same PTR, higher rate:</b> {(up.kind == 'Rate up, same PTR').sum()} increases came without a change in the company price "
             f"({rs(up[up.kind == 'Rate up, same PTR'].impact.sum())}) – the supplier cut the discount; ask for the earlier rate.",
@@ -832,7 +917,7 @@ def build(res, meta, path, top_n=25):
             f"<b>Check:</b> {len(chk)} changes of more than 40% are usually a wrong entry or a different pack size – listed in the Excel.",
         ], BODY)
         story.append(PageBreak())
-        top_ = up.head(43)
+        top_ = up.head(tn("ratechange", 40))
         if len(top_):
             story += [P(f"Largest rate increases (top {len(top_)}, all changes in the Excel)", H3), Spacer(1, 2 * mm)]
             rows = [[str(i + 1), x.st, e(short(x["name"], 34)), f"{x.mrp:,.2f}", e(short(x.sname.title(), 26)),
@@ -842,10 +927,240 @@ def build(res, meta, path, top_n=25):
             story += [T.table(["#", "Store", "Product", "MRP", "Supplier", "Previous bill · rate", "This bill · rate", "Change", "Packs",
                                "Paid more", "PTR"], rows, [3, 5, 22, 6, 15, 11, 11, 6, 5, 7, 9], right=(3, 7, 8, 9), pad=1.6), PageBreak()]
 
+    def _rulebook():
+        nonlocal story
+        rules, ex = res.get("rules"), res.get("rule_example")
+        story += sec_title("rulebook", "Order rule book \u2013 how the order quantity is set", sub=
+                           "Every order line of a rule-book store is worked out the same way from the item's own sales of the last 90 days. "
+                           "The settings below are the ones in use today; they are changed in Order settings.")
+        if rules is not None and len(rules):
+            rows = [[e(nm(r.st)), "Rule book" if str(r.engine).upper() == "RULEBOOK" else "Old order process", f"{int(r.window or 90)} days",
+                     f"{int(r.min_days)} days" if pd.notna(r.min_days) else DASH, f"{int(r.max_days)} days" if pd.notna(r.max_days) else DASH,
+                     f"{int(r.recency)} days" if pd.notna(r.recency) else DASH] for r in rules.itertuples()]
+            story.append(T.table(["Store", "Order engine", "Sales window", "Min cover", "Max cover (order up to)", "Must have sold within"], rows,
+                                 [26, 16, 12, 12, 16, 16], right=(2, 3, 4, 5)))
+        story += [P("The rules, in order", H2)] + T.bullets([
+            "<b>1. Who gets ordered:</b> the item sold in the sales window, sold within the last <i>recency</i> days, and sold again since it was last received.",
+            "<b>2. How much the store needs (the largest of):</b> sale per day \u00d7 max cover days; the biggest single bill; the biggest day's sale; "
+            "the average bill. So a slow item that one customer buys 10 at a time still gets 10.",
+            "<b>3. Order:</b> need \u2212 stock in hand \u2212 confirmed pending supply, rounded up to whole packs (\u00f7 sale unit).",
+            "<b>4. Rare movers:</b> an item that sells only now and then, with no stock, gets 1 pack marked \u2018manual review\u2019.",
+            "<b>5. Not ordered:</b> no sale in the window, no sale in the recency days, nothing sold since the last receipt, or no sale unit set.",
+        ], BODY)
+        if ex:
+            story += [KeepTogether([P(f"Worked example \u2013 {e(ex['name'])} at {e(nm(ex['st']))}", H2)] + T.bullets([
+                f"Sold {q(ex['q90'])} units on {ex['b90']} bills in {ex['window']} days \u2192 {ex['per_day']:.2f} units a day.",
+                f"Cover: {ex['per_day']:.2f} \u00d7 {ex['max_days']} max days = {ex['cover']:.1f}; biggest bill line {q(ex['mx'])}; average bill {ex['avg_bill']:.1f}. "
+                f"Need = the largest = <b>{q(ex['gross'])} units</b>.",
+                f"Stock {q(ex['stock'])} \u2192 order {q(ex['need'])} units \u00f7 sale unit {q(ex['su'])} = <b>{ex['packs']} pack{'s' if ex['packs'] != 1 else ''}</b>.",
+            ], BODY))]
+        story.append(PageBreak())
+
+    def _aiqty():
+        nonlocal story
+        ai = res.get("ai") or {}
+        m, ords, ex = ai.get("model"), ai.get("orders"), ai.get("example")
+        story += sec_title("aiqty", "AI order qty \u2013 how it works", sub=
+                           "The AI qty shown next to the rule-book qty in Procurement. It is a suggestion; the purchase manager decides.")
+        story += T.bullets([
+            "<b>1. Forecast:</b> a model trained on this group's own sales history (every product, week by week) predicts how many units will sell "
+            "over the order's cover days. It looks at the last 7 / 28 / 91 / 365 days, same time last year, bills, biggest bills, days the item "
+            "was out of stock and regular monthly customers.",
+            "<b>2. Order:</b> forecast \u2212 stock \u2212 orders already placed and not yet received, in packs.",
+            "<b>3. Buying habits:</b> rounded to the way the item is usually bought \u2013 the supplier's case or scheme (e.g. 10 + 1), "
+            "the usual box, the billing unit.",
+            "<b>4. Safety rules:</b> stock lasting 7+ days gets only a small top-up; never more than the biggest recent purchase; "
+            "an item at zero stock gets at least 1 pack; regular monthly customers' quantity is kept in stock.",
+        ], BODY)
+        if m:
+            story.append(P(f"<b>Model in use:</b> {e(m['version'])}, trained {dt(m['created'], '%d-%m-%Y')}"
+                           + (" on this tenant's data" if m.get("own") else " on the group's data") + ".", BODY))
+        if ords is not None and len(ords):
+            rows = [[e(nm(r.st)), str(r.oid), n0(r.lines), n0(r.ai_packs), dt(r.at, "%d-%m-%Y %H:%M")] for r in ords.itertuples()]
+            story += [P("Latest order scored per store", H2),
+                      T.table(["Store", "Order", "Lines", "AI packs", "Scored"], rows, [26, 20, 10, 12, 16], right=(2, 3), width=W * 0.6)]
+        if ex:
+            try:
+                d = json.loads(ex.get("detail") or "{}")
+            except ValueError:
+                d = {}
+            pname = ctx["p"].set_index(["st", "pc"]).name.get((ex["st"], int(ex["pc"])), f"code {ex['pc']}") if len(ctx["p"]) else ""
+            story += [KeepTogether([P(f"Worked example \u2013 {e(pname)} at {e(nm(ex['st']))}", H2)] + T.bullets([
+                f"Sold {q(ex['s28'])} units in the last 28 days" + (f", {q(d.get('s91'))} in 91 days" if d.get("s91") is not None else "") + ".",
+                f"Forecast for {int(ex['cover'] or 0)} days: <b>{float(ex['demand'] or 0):.1f} units</b>; stock {q(ex['stock'])}, on order {q(ex['pending'])}.",
+                f"After rounding to the usual case / box and the safety rules: <b>AI qty {q(ex['ai'])} pack{'s' if float(ex['ai'] or 0) != 1 else ''}</b>"
+                + (f" (rule-book qty for the same line: {q(d.get('org_units'))} units)" if d.get("org_units") is not None else "") + ".",
+            ], BODY))]
+        story.append(PageBreak())
+
+    def _ordercycle():
+        nonlocal story
+        oc = res.get("ordercycle")
+        if not oc:
+            story += T.title("Last order cycle", "No order lines found in the order database for this tenant.") + [PageBreak()]
+            return
+        L, days, end = oc["lines"], oc["days"], oc["end"]
+        dd = sorted(set(days.dt.strftime("%d-%m-%Y")))
+        span = f"order of {' / '.join(dd)}, received up to {end:%d-%m-%Y}"
+        story += sec_title("ordercycle", f"Last order cycle \u2013 {span}", when=span, sub=
+                           "The last finished round of ordering: what was on each store's order list that day, what the purchase manager "
+                           "assigned to a supplier, what came in by yesterday, and what is at zero stock now.")
+        o_ = L[L.ordered]
+        story.append(T.kpis([(n0(len(L)), "lines on the order lists", "g"), (n0(len(o_)), "assigned to a supplier", "g"),
+                             (n0(int((L.cat == OC_GOT).sum())), "ordered and received", "g"), (n0(int((L.cat == OC_NOT_IN).sum())), "ordered, not received", "r"),
+                             (n0(int((L.nil_now & ~L.received).sum())), "on the list, nothing came, at zero now", "r")]))
+        story.append(Spacer(1, 3 * mm))
+        rows = []
+        for s_ in [x for x in stores if (L.st == x).any()] + ["All"]:
+            d = L if s_ == "All" else L[L.st == s_]
+            ou = oc["outside"]
+            out_n = int(ou.lines.sum()) if s_ == "All" else int(ou.lines.get(s_, 0))
+            rows.append([e(nm(s_)) if s_ != "All" else "All stores", dt(days.get(s_), "%d-%m") if s_ != "All" else "", n0(len(d)), n0(int(d.ordered.sum())),
+                         n0(int((d.cat == OC_GOT).sum())), n0(int((d.cat == OC_NOT_IN).sum())), n0(int((d.cat == OC_NOT_ORDERED).sum())),
+                         n0(int((d.cat == OC_OUTSIDE).sum())), n0(out_n), n0(int(d.nil_at_order.sum())), n0(int((d.nil_now & ~d.received).sum())),
+                         n0(int(d.better.notna().sum()))])
+        story.append(T.table(["Store", "Order day", "Lines", "Assigned", "Received", "Assigned, not received", "Not ordered", "Not ordered, received",
+                              "Bought, not on this list", "At zero when ordered", "At zero now, nothing came", "Better discount elsewhere"],
+                             rows, [18, 7, 6, 7, 7, 9, 8, 8, 8, 8, 9, 9], right=tuple(range(2, 12)), total=True))
+        topn = tn("ordercycle", 25)
+        miss = L[(L.cat == OC_NOT_IN)].sort_values(["nil_now", "b90"], ascending=[False, False]).head(topn)
+        if len(miss):
+            story += [CondPageBreak(45 * mm), P(f"Ordered, not received \u2013 most-sold first ({int((L.cat == OC_NOT_IN).sum())} lines, all in the Excel)", H2),
+                      T.table(["#", "Store", "Product", "Packs ordered", "Supplier", "Stock when ordered", "Stock now", "90d bills"],
+                              [[str(i + 1), r.st, e(short(r["name"], 40)), q(r.qty), e(short(str(r.osup or "").title(), 30)), q(r.stock_o), q(r.stock), n0(r.b90 or 0)]
+                               for i, (_, r) in enumerate(miss.iterrows())], [3, 5, 34, 8, 22, 8, 7, 7], right=(3, 5, 6, 7), pad=1.4)]
+        nil_ = L[L.nil_now & ~L.received & ~L.ordered].sort_values("b90", ascending=False).head(topn)
+        if len(nil_):
+            story += [CondPageBreak(45 * mm), P(f"On the list, not ordered and at zero now ({int((L.nil_now & ~L.received & ~L.ordered).sum())} lines)", H2),
+                      T.table(["#", "Store", "Product", "Stock when ordered", "Stock now", "90d qty / bills", "Supplier stock lists"],
+                              [[str(i + 1), r.st, e(short(r["name"], 40)), q(r.stock_o), q(r.stock), f"{q(r.q90)} / {n0(r.b90 or 0)}", offers(r.portal)]
+                               for i, (_, r) in enumerate(nil_.iterrows())], [3, 5, 38, 9, 8, 10, 20], right=(3, 4, 5), pad=1.4)]
+        bt = L[L.better.notna()].head(topn)
+        if len(bt):
+            story += [CondPageBreak(45 * mm), P(f"Better discount on another supplier's stock list ({int(L.better.notna().sum())} lines)", H2),
+                      T.table(["#", "Store", "Product", "Packs", "Ordered from", "Its discount", "Better offer (stock)", "Discount"],
+                              [[str(i + 1), r.st, e(short(r["name"], 38)), q(r.qty), e(short(str(r.osup or "").title(), 26)), f"{r.better[3]:.1f}%",
+                                f"{e(r.better[0])} ({q(r.better[2])})", f"<b>{r.better[1]:.1f}%</b>"] for i, (_, r) in enumerate(bt.iterrows())],
+                              [3, 5, 32, 6, 20, 8, 16, 8], right=(3, 5, 7), pad=1.4)]
+        story.append(PageBreak())
+
+    def key_figure(k):
+        """(main figure, period) of a report for the index page."""
+        r_ = res
+        if k == "nil":
+            npd = r_.get("nil_period")
+            f_ = f"{n0(len(r_['nil']))} selling items at zero stock today"
+            if npd:
+                f_ += f"; {n0(int(npd['items'].nil_days.sum()))} store-days at zero"
+                return f_, f"today; {pd.Timestamp(npd['d_from']):%d-%m-%Y} to {pd.Timestamp(npd['d_to']):%d-%m-%Y}"
+            return f_, f"as on {date}"
+        if k == "ageing":
+            a = r_["ageing"]
+            return f"{lakh(a[a.band.isin(BANDS[1:4])].value.sum())} not sold for 90+ days; {lakh(a.exp_val.sum())} expired in stock", f"as on {date}"
+        if k == "excess":
+            x = r_.get("excess")
+            return (f"{lakh(x[~x.warehouse].excess_value.sum())} store stock above 30 days of need" if x is not None else DASH), f"as on {date}"
+        if k == "month":
+            x = r_.get("month")
+            if x is None or x.empty:
+                return DASH, ""
+            ms = sorted(x.m.unique())
+            return f"sales {lakh(x[x.st.isin(ctx['retail'])].sale.sum())} over {len(ms)} months", f"{pd.Period(ms[0]).strftime('%b %Y')} to {pd.Period(ms[-1]).strftime('%b %Y')}"
+        if k == "salesman":
+            sm = r_.get("salesman")
+            if not sm:
+                return DASH, ""
+            t = sm["table"]
+            return f"bills {n0(t.bills_prev.sum())} \u2192 {n0(t.bills_now.sum())}", f"{sm['prev'].strftime('%b %Y')} vs {sm['cur'].strftime('%b %Y')}"
+        if k == "suppliers":
+            sp = r_.get("suppliers")
+            if not sp:
+                return DASH, ""
+            g = sp["all"]
+            return (f"{lakh(g.purchase.sum())} bought, {g.discount.sum() / g.base.sum() * 100:.1f}% discount" if g.base.sum() else lakh(g.purchase.sum())), \
+                f"{pd.Timestamp(sp['start']):%d-%m-%Y} to {pd.Timestamp(sp['end']):%d-%m-%Y}"
+        if k == "rate":
+            return f"{rs(r_['rate'].extra.sum())} paid above the best rate", prate
+        if k == "ratechange":
+            x = r_.get("ratechange")
+            cp = (r_.get("periods") or {}).get("ratechange")
+            up = x[x.kind.str.startswith("Rate up")] if x is not None and len(x) else None
+            return (f"{rs(up.impact.sum())} paid more on {len(up)} rate increases" if up is not None else DASH), \
+                (f"{pd.Timestamp(cp[0]):%d-%m-%Y} to {pd.Timestamp(cp[1]):%d-%m-%Y}" if cp else prate)
+        if k == "margin":
+            it = r_["margin"]["items"]
+            return (f"{(it.amt90.sum() - it.cost90.sum()) / it.amt90.sum() * 100:.1f}% gross margin; {len(r_['margin']['below'])} items sold below cost"
+                    if it.amt90.sum() else DASH), p90
+        if k == "lowmargin":
+            lm = r_.get("lowmargin")
+            if not lm:
+                return DASH, ""
+            return f"{n0(len(lm['items']))} items in the chosen margin bands", f"{pd.Timestamp(lm['d_from']):%d-%m-%Y} to {pd.Timestamp(lm['d_to']):%d-%m-%Y}"
+        if k == "rg":
+            rg = r_.get("rg") or {}
+            sm_ = (rg.get("summary") or {}).get("summary") or {}
+            v = next((sm_.get(c) for c in ("sale_value", "sales", "amount", "net_sales") if sm_.get(c) is not None), None)
+            meta_ = (rg.get("summary") or {}).get("meta") or {}
+            per = f"{pd.Timestamp(meta_['from']):%d-%m-%Y} to {pd.Timestamp(meta_['to']):%d-%m-%Y}" if meta_.get("from") else ""
+            return (f"RG sales {rs(v)}" if v is not None else "RG Life Sciences sales by store"), per
+        if k == "ordercycle":
+            oc = r_.get("ordercycle")
+            if not oc:
+                return DASH, ""
+            L = oc["lines"]
+            return (f"{n0(int((L.cat == OC_GOT).sum()))} of {n0(int(L.ordered.sum()))} ordered lines received; "
+                    f"{n0(int((L.nil_now & ~L.received).sum()))} at zero now, nothing came"), f"order {', '.join(sorted(set(oc['days'].dt.strftime('%d-%m'))))}"
+        if k == "rulebook":
+            rl = r_.get("rules")
+            if rl is not None and len(rl):
+                return ", ".join(f"{r.st} {int(r.min_days)}/{int(r.max_days)} d" for r in rl.itertuples() if pd.notna(r.min_days)) or "order settings", "today"
+            return "how the order quantity is worked out", "today"
+        if k == "aiqty":
+            m = (r_.get("ai") or {}).get("model")
+            return (f"model {e(m['version'])}" if m else "how the AI qty is worked out"), "today"
+        return "", ""
+
     render = {"nil": _nil, "ageing": _ageing, "excess": _excess, "month": _month, "salesman": _salesman,
-              "suppliers": _suppliers, "rate": _rate, "ratechange": _ratechange, "margin": _margin, "lowmargin": _lowmargin, "rg": _rg}
+              "suppliers": _suppliers, "rate": _rate, "ratechange": _ratechange, "margin": _margin, "lowmargin": _lowmargin, "rg": _rg,
+              "rulebook": _rulebook, "aiqty": _aiqty, "ordercycle": _ordercycle}
+    rows = []
+    for i, k in enumerate(secs):
+        fig, per = key_figure(k)
+        rows.append([str(i + 1), f"<b>{e(labels[k])}</b>", e(per), fig, PageNo(tok, k)])
+    rows.append(["", "<b>How to read this report</b>", "", "Terms used in the reports", PageNo(tok, "_read")])
+    story.insert(index_at, T.table(["#", "Report", "Period", "Main figure", "Page"], rows, [4, 30, 22, 52, 8], right=(4,), pad=3))
+    acts = []
+    if "nil" in secs:
+        mv_ = int((res["nil"].source == MOVE).sum())
+        acts.append(f"<b>Move before buying:</b> {mv_} items at zero stock lie in a branch that has not sold them in 90 days.")
+        npd = res.get("nil_period")
+        if npd:
+            fq = npd["items"][npd["items"].frequent]
+            acts.append(f"<b>Keep in stock:</b> {len(fq)} items that sell 2+ times a week ran out in the period \u2013 raise their minimum.")
+    if "ageing" in secs:
+        acts.append(f"<b>Expiry:</b> return or sell {lakh(res['ageing'].exp4_val.sum())} expiring soon; {lakh(res['ageing'].exp_val.sum())} has already expired.")
+    if "rate" in secs:
+        acts.append(f"<b>Rates:</b> {rs(res['rate'].extra.sum())} was paid above the best rate the group got for the same item \u2013 ask suppliers to match.")
+    if "excess" in secs and res.get("excess") is not None:
+        acts.append(f"<b>Excess:</b> {lakh(res['excess'][~res['excess'].warehouse].excess_value.sum())} of store stock is above 30 days of need \u2013 slow down orders.")
+    if acts:
+        story.insert(index_at + 1, KeepTogether([Spacer(1, 6 * mm), P("First things to act on", H2)] + T.bullets(acts)))
+    res0 = res
     for k in secs:
+        res = view(res0, k)
+        cur_sel = res["stores_sel"]
+        ctx, nil, ageing, rate, mg = res["ctx"], res["nil"], res["ageing"], res["rate"], res["margin"]
+        stores = ctx["retail"] + ctx["wh"]
+        at = len(story)
+        story += [CondPageBreak(75 * mm), Mark(tok, k)]
         render[k]()
+        # no half-empty pages: a page break inside or after a report only when the next block would not fit
+        for i in range(at, len(story)):
+            if isinstance(story[i], PageBreak):
+                story[i] = CondPageBreak(60 * mm)
+        story.append(Spacer(1, 6 * mm))
+    res, ctx = res0, res0["ctx"]
+    cur_sel = None
 
     # -------- 6. how to read
     defs = [["Nil item", "Stock 0 or below; 3+ bills in 90 days; sold at least once in the last 30 days. Stock under another code in the same store counts."],
@@ -866,6 +1181,7 @@ def build(res, meta, path, top_n=25):
             ["Excess", "Stock above 30 days of need; keep = largest of the average month, the last 30 days and the biggest single bill line."],
             ["Margin", "Store months: sale value and cost of sales from monthly statistics. Items: sale amount (net of discount and tax) minus cost of sales, last 90 days."],
             ["Matching", "Product codes differ between stores, so the same item elsewhere is matched by name."]]
-    story += [P("How to read this report", H2), T.table(["Term", "Meaning"], [[a, b] for a, b in defs], [16, 84])]
-    T.build(path, f"{tenant} Tenant Analysis {date}", f"{tenant} \u2013 Tenant Analysis {date} \u00b7 Nexora engine \u00b7 Confidential", story)
+    story += [CondPageBreak(80 * mm), Mark(tok, "_read"), P("How to read this report", H2), T.table(["Term", "Meaning"], [[a, b] for a, b in defs], [16, 84])]
+    T.build_indexed(path, f"{tenant} Tenant Analysis {date}", f"{tenant} \u2013 Tenant Analysis {date} \u00b7 Nexora engine \u00b7 Confidential", story)
+    _PAGES.pop(tok, None)
     return path

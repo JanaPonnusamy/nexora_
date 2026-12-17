@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from modules.tenant_analysis.engine import CORE, DEFAULT_SECTIONS, shown_in
+from modules.tenant_analysis.engine import CORE, DEFAULT_SECTIONS, shown_in, view
 
 DARK = PatternFill("solid", fgColor="1E5B45")
 LIGHT = PatternFill("solid", fgColor="E3EFE8")
@@ -90,6 +90,8 @@ def build(res, meta, path):
     sh.auto_filter.ref = None
 
     if "nil" in secs:
+        V = view(res, "nil")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
         recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "Regular (2+ bills/week)": "Yes" if r.regular else "",
                  "At zero since": r.get("nil_from"), "Days at zero": None if pd.isna(r.get("nil_days")) else int(r.get("nil_days")),
                  "Supplier stock lists": _sup(r.get("portal")), "Suppliers with stock": len(r.get("portal")) if isinstance(r.get("portal"), list) else 0,
@@ -99,11 +101,11 @@ def build(res, meta, path):
                  "Branch can move (no sale 90d)": ", ".join(o[0] for o in r.move), "Best source": r.source} for _, r in nil.iterrows()]
         sheet(wb, "Nil items", recs, {"Product": 32, "Last supplier": 28, "Other branches": 40, "Best source": 22, "Supplier stock lists": 34},
               mark=lambda x: [("Other branches", COP)] if x["Branch can move (no sale 90d)"] else [])
-        st = res["stopped"]
+        st = V["stopped"]
         recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "90d qty": r.q90, "90d bills": int(r.b90), "Last sold": r.last_sold,
                  "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else ""} for _, r in st.iterrows()]
         sheet(wb, "Stopped selling", recs, {"Product": 32, "Last supplier": 28})
-        npd = res.get("nil_period")
+        npd = V.get("nil_period")
         if npd is not None:
             span = f"{pd.Timestamp(npd['d_from']):%d-%m-%Y} to {pd.Timestamp(npd['d_to']):%d-%m-%Y}"
             recs = [{"Store": nm(r.st), "Items at zero some days": int(r["items"]), "Store-days at zero": int(r.store_days),
@@ -141,6 +143,8 @@ def build(res, meta, path):
                 sh_.auto_filter.ref = None
 
     if "ageing" in secs:
+        V = view(res, "ageing")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
         keep = ageing[ageing.band != "Moving"].sort_values(["st", "value"], ascending=[True, False])
         recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "Band": r.band, "Stock (units)": r.stock, "Sale unit": r.su,
                  "Stock (packs)": round(r.stock / r.su, 2), "Cost per pack": r.cost, "Value at cost": round(r.value, 2), "MRP": r.mrp,
@@ -154,6 +158,8 @@ def build(res, meta, path):
               ([("Expired value", REDF)] if x["Expired value"] else []))
 
     if "rate" in secs:
+        V = view(res, "rate")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
         dear = rate[rate.extra > 0].sort_values("extra", ascending=False)
         recs = [{"Store": x.st, "Bill date": x.grndate, "GRN": x.grn, "Code": x.pc, "Product": x["name"], "MRP": x.mrp, "Supplier": x.sname,
                  "Packs": x.qty, "Free": x.free, "Net rate": round(x.cost, 2), "Best rate": round(x.b_cost, 2), "Best store": x.b_st,
@@ -170,6 +176,8 @@ def build(res, meta, path):
         sheet(wb, "Possible entry errors", recs, {"Product": 30, "Supplier": 28})
 
     if "margin" in secs:
+        V = view(res, "margin")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
         m = mg["months"].sort_values(["st", "m"])
         recs = [{"Store": nm(r.st), "Month": r.m, "Sale value": round(r.sale), "Cost of sales": round(r.cost), "Gross margin": round(r.gp),
                  "Margin %": round(r.pct, 2)} for r in m.itertuples()]
@@ -178,7 +186,7 @@ def build(res, meta, path):
         recs = [{"Flag": r.flag, "Store": r.st, "Code": r.pc, "Product": r["name"], "Qty 90 d": r.q90, "Sales 90 d": round(r.amt90, 2),
                  "Cost 90 d": round(r.cost90, 2), "Margin": round(r.gp, 2), "Margin %": round(r.pct, 2)} for _, r in it.iterrows()]
         sheet(wb, "Margin items", recs, {"Product": 32, "Flag": 18}, mark=lambda x: [("Margin", REDF)] if x["Margin"] < 0 else [])
-        bl = (res.get("below_cost") or {}).get("lines")
+        bl = (V.get("below_cost") or {}).get("lines")
         if bl is not None and len(bl):
             names_ = mg["below"].set_index(["st", "pc"]).name
             recs = [{"Store": r.st, "Code": r.pc, "Product": names_.get((r.st, r.pc), ""), "Bill date": r.d, "Time": r.t, "Bill no": r.bn, "Series": r.ser,
@@ -189,7 +197,9 @@ def build(res, meta, path):
             sheet(wb, "Below cost bills", recs, {"Product": 30, "Cause": 26, "Detail": 34, "Purchase cost change": 36, "Change log (store)": 60})
 
     if "ratechange" in secs and res.get("ratechange") is not None:
-        rc = res["ratechange"]
+        V = view(res, "ratechange")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
+        rc = V["ratechange"]
         recs = [{"Store": r.st, "Product": r["name"], "MRP": r.mrp, "Supplier": r.sname, "Previous bill": r.prev_grndate, "Previous GRN": r.prev_grn,
                  "Previous rate": round(r.prev_rate, 2), "This bill": r.grndate, "GRN": r.grn, "Rate": round(r.rate, 2), "Change per pack": round(r.chg, 2),
                  "Change %": round(r.pct, 2), "Packs (paid + free)": r.units, "Free": r.free, "Previous free": r.prev_free,
@@ -198,7 +208,9 @@ def build(res, meta, path):
         sheet(wb, "Rate change", recs, {"Product": 30, "Supplier": 28, "Type": 30},
               mark=lambda x: [("Impact (+ paid more)", REDF)] if x["Impact (+ paid more)"] > 0 and x["Type"].startswith("Rate up") else [])
     if "excess" in secs and res.get("excess") is not None:
-        ex = res["excess"]
+        V = view(res, "excess")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
+        ex = V["excess"]
         recs = [{"Store": r.st, "Warehouse": "Yes" if r.warehouse else "", "Code": r.pc, "Product": r["name"], "Status": r.status,
                  "Sale / month (90 d avg)": round(r.monthly_avg, 2), "Last 30 d qty": r.q30, "Keep (30 days)": r.keep, "Stock": r.stock,
                  "Excess units": r.excess_units, "Months of stock": None if pd.isna(r.months_of_stock) else round(r.months_of_stock, 1),
@@ -206,12 +218,16 @@ def build(res, meta, path):
                  "Last supplier": r.l_sname if pd.notna(r.l_sname) else ""} for _, r in ex.iterrows()]
         sheet(wb, "Excess stock", recs, {"Product": 32, "Status": 26, "Last supplier": 26})
     if "month" in secs and res.get("month") is not None:
+        V = view(res, "month")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
         recs = [{"Store": nm(r.st), "Month": str(r.m), "To date": "Yes" if r.partial else "", "Sale value": round(r.sale), "Cost of sales": round(r.cost),
                  "Gross margin": round(r.gp), "Margin %": None if pd.isna(r.gp_pct) else round(r.gp_pct, 2), "Purchases": round(r.purchase),
-                 "of it own warehouse / transfer": round(r.own_purchase)} for r in res["month"].itertuples()]
+                 "of it own warehouse / transfer": round(r.own_purchase)} for r in V["month"].itertuples()]
         sheet(wb, "Month comparison", recs, {"Store": 30})
     if "salesman" in secs and res.get("salesman"):
-        sm = res["salesman"]
+        V = view(res, "salesman")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
+        sm = V["salesman"]
         cl, pl = sm["cur"].strftime("%b %Y"), sm["prev"].strftime("%b %Y")
         recs = [{"Store": r.st, "Salesman (code)": r.salesman, f"Bills {pl}": r.bills_prev, f"Bills {cl}": r.bills_now, "Change": r.change,
                  "Change %": None if pd.isna(r.change_pct) else round(r.change_pct, 1), f"Lines {pl}": r.lines_prev, f"Lines {cl}": r.lines_now,
@@ -219,7 +235,9 @@ def build(res, meta, path):
                  f"Listed ({sm['min_bills']}+ bills)": "Yes" if r.listed else ""} for r in sm["table"].itertuples()]
         sheet(wb, "Salesman", recs, {"Salesman (code)": 30})
     if "suppliers" in secs and res.get("suppliers"):
-        sp = res["suppliers"]
+        V = view(res, "suppliers")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
+        sp = V["suppliers"]
         recs = [{"#": i + 1, "Supplier": r.supplier, "Own group": "Yes" if r.own else "", "High-discount supplier": "Yes" if r.is_hd else "", "Stores": r.stores,
                  "Lines": r.lines, "Purchase (paid)": round(r.purchase), "PTR value (paid qty)": round(r.base), "Discount": round(r.discount), "Discount %": round(r.disc_pct, 2),
                  "Share %": round(r.share_pct, 2), "Items also at high-discount suppliers": round(r.hd_value), "of purchase %": round(r.hd_pct, 1)}
@@ -234,7 +252,9 @@ def build(res, meta, path):
             recs = [{"Supplier": r.supplier, "Product": r.name, "Stores": r.stores, "Qty": r.qty, "Value": round(r.value, 2)} for r in sp["hd_items"].itertuples()]
             sheet(wb, "Items at high-discount supp", recs, {"Supplier": 36, "Product": 34})
     if "lowmargin" in secs and res.get("lowmargin") and len(res["lowmargin"]["items"]):
-        lm = res["lowmargin"]
+        V = view(res, "lowmargin")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
+        lm = V["lowmargin"]
         bl = {k: l for k, l, *_r in lm["bands"]}
         recs = [{"Band": bl.get(r.band, r.band), "Store": r.st, "Code": r.pc, "Product": r.name, "Bills": int(r.bills), "Qty": r.qty,
                  "Sale (no GST)": round(r.amt, 2), "Cost of sales": round(r.cos, 2), "Margin": round(r.gp, 2), "Margin %": round(r.pct, 2),
@@ -258,12 +278,27 @@ def build(res, meta, path):
             sheet(wb, "Low margin change log", recs, {"Product": 30, "Change": 70})
 
     if "rg" in secs and res.get("rg") and not res["rg"].get("error"):
+        V = view(res, "rg")
+        nil, ageing, rate, mg = V["nil"], V["ageing"], V["rate"], V["margin"]
         for key, title in (("summary", "RG Life summary"), ("products", "RG Life products")):
-            r = res["rg"].get(key) or {}
+            r = V["rg"].get(key) or {}
             cols = r.get("columns") or []
             rows_ = list(r.get("rows") or []) + ([r["summary"]] if r.get("summary") else [])
             recs = [{c["label"]: x.get(c["key"]) for c in cols} for x in rows_]
             sheet(wb, title, recs, {c["label"]: 30 for c in cols if c.get("align") == "left"})
+    if "ordercycle" in secs and res.get("ordercycle"):
+        V = view(res, "ordercycle")
+        L = V["ordercycle"]["lines"] if V.get("ordercycle") else None
+        if L is not None:
+            recs = [{"Store": r.st, "Order day": r.day, "Order": r.oid, "Code": r.pc, "Product": r["name"], "Result": r["cat"],
+                     "Packs ordered": r.qty if r.ordered else None, "Ordered from": r.osup if r.ordered else "", "Stock when ordered": r.stock_o,
+                     "Received packs (incl. free)": r.rec_packs, "Received from": r.rec_sup, "First received": r.rec_first,
+                     "Received discount %": None if pd.isna(r.rec_disc) else round(r.rec_disc, 1), "Stock now": r.stock,
+                     "At zero now": "Yes" if r.nil_now else "", "90d qty": r.q90, "90d bills": r.b90,
+                     "Better offer": f"{r.better[0]} {r.better[1]:.1f}% (stock {r.better[2]:g}) vs {r.better[3]:.1f}%" if r.better else ""}
+                    for _, r in L.iterrows()]
+            sheet(wb, "Last order cycle", recs, {"Product": 32, "Result": 24, "Ordered from": 26, "Received from": 26, "Better offer": 34},
+                  mark=lambda x: [("Result", REDF)] if x["Result"] == "Ordered, not received" else [])
     rm = wb.create_sheet("Read Me")
     for i, (k, v) in enumerate([("Item", "Meaning")] + list(meta.get("readme") or []), 1):
         rm.cell(i, 1, k).font = Font(bold=True)
