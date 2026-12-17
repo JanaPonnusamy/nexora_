@@ -135,7 +135,8 @@ def prepare(fr, settings, asof):
     p["unit_cost"] = np.where(p.cost > 0, p.cost, p.l_cost) / p.su
     p["value"] = (p.stock.clip(lower=0) * p.unit_cost).fillna(0)
     k = p[p.key != ""].groupby(["st", "key"]).agg(k_stock=("stock", lambda s: s.clip(lower=0).sum()), k_q90=("q90", "sum"),
-                                                  k_q30=("q30", "sum"), k_last=("last_sold", "max"))
+                                                  k_q30=("q30", "sum"), k_last=("last_sold", "max"),
+                                                  k_value=("value", "sum"))
     return dict(p=p, pu=pu, k=k, ks={s: g.droplevel(0) for s, g in k.groupby(level=0)}, blocks=blocks,
                 wh=wh, retail=retail, asof=asof, fr=fr, own=own, sister=sister)
 
@@ -160,6 +161,10 @@ def nil_stock(ctx, min_bills=3, recent_days=30):
     n["dup"] = [ctx["k"].k_stock.get((s, kk), 0) > 0 for s, kk in zip(n.st, n.key)]
     n = n[~n.dup].sort_values(["st", "b90"], ascending=[True, False]).drop_duplicates(["st", "key"])
     stopped = n[n.last_sold < asof - pd.Timedelta(days=recent_days)].copy()
+    kv = ctx["k"].k_value
+    stopped["elsewhere"] = [_others(ctx, s, kk) for s, kk in zip(stopped.st, stopped.key)]
+    stopped["grp_stock"] = [sum(o[1] for o in x) for x in stopped.elsewhere]
+    stopped["grp_value"] = [sum(float(kv.get((o[0], kk), 0)) for o in x) for x, kk in zip(stopped.elsewhere, stopped.key)]
     n = n[n.last_sold >= asof - pd.Timedelta(days=recent_days)].copy()
     oth = [_others(ctx, s, kk) for s, kk in zip(n.st, n.key)]
     n["wh_stock"] = [[o for o in x if o[0] in wh] for x in oth]

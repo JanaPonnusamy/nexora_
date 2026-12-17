@@ -31,7 +31,7 @@ def _v(v):
     return v
 
 
-def sheet(wb, name, recs, widths=None, mark=None, first=False):
+def sheet(wb, name, recs, widths=None, mark=None, first=False, totals=()):
     sh = wb.active if first else wb.create_sheet(name[:31])
     sh.title = name[:31]
     if not recs:
@@ -50,6 +50,12 @@ def sheet(wb, name, recs, widths=None, mark=None, first=False):
                 c.number_format = "dd-mm-yyyy"
         for col, fill in (mark(x) if mark else []):
             sh.cell(r, cols.index(col) + 1).fill = fill
+    if totals:
+        r = len(recs) + 2
+        sh.cell(r, 1, "Total").font = Font(bold=True, size=9)
+        for h in totals:
+            c = sh.cell(r, cols.index(h) + 1, round(sum(float(_v(x[h]) or 0) for x in recs), 2))
+            c.font, c.border = Font(bold=True, size=9), BOX
     for i, h in enumerate(cols, 1):
         sh.column_dimensions[get_column_letter(i)].width = (widths or {}).get(h, 13)
     sh.row_dimensions[1].height = 36
@@ -102,9 +108,14 @@ def build(res, meta, path):
         sheet(wb, "Nil items", recs, {"Product": 32, "Last supplier": 28, "Other branches": 40, "Best source": 22, "Supplier stock lists": 34},
               mark=lambda x: [("Other branches", COP)] if x["Branch can move (no sale 90d)"] else [])
         st = V["stopped"]
-        recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "90d qty": r.q90, "90d bills": int(r.b90), "Last sold": r.last_sold,
-                 "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else ""} for _, r in st.iterrows()]
-        sheet(wb, "Stopped selling", recs, {"Product": 32, "Last supplier": 28})
+        recs = [{"Store": r.st, "Code": r.pc, "Product": r["name"], "MRP": r.mrp, "Stock now": r.stock, "Stock value": round(r.value, 2),
+                 "Last cost": r.l_cost, "90d qty": r.q90, "90d bills": int(r.b90), "90d sale value": round(r.amt90),
+                 "Last sold": r.last_sold, "Last bought": r.l_grndate, "Last supplier": r.l_sname if pd.notna(r.l_grndate) else "",
+                 "Stock in other stores": _oth(r.elsewhere) if isinstance(r.get("elsewhere"), list) else "",
+                 "Other stores stock qty": r.get("grp_stock", 0), "Other stores stock value": round(r.get("grp_value", 0) or 0)}
+                for _, r in st.iterrows()]
+        sheet(wb, "Stopped selling", recs, {"Product": 32, "Last supplier": 28, "Stock in other stores": 40},
+              totals=("Stock now", "Stock value", "90d qty", "90d bills", "90d sale value", "Other stores stock qty", "Other stores stock value"))
         npd = V.get("nil_period")
         if npd is not None:
             span = f"{pd.Timestamp(npd['d_from']):%d-%m-%Y} to {pd.Timestamp(npd['d_to']):%d-%m-%Y}"
