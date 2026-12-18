@@ -1,6 +1,6 @@
 {
   "name": "nextech-mediq",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "NexTech MediQ Workspace — Intelligent Pharmaceutical Workspace",
   "main": "electron/main/index.cjs",
