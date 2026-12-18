@@ -10,6 +10,7 @@ desktop app gave. Nothing here is a source of truth; OrderNMC is.
 import datetime
 import logging
 import os
+import socket
 import threading
 import uuid
 
@@ -99,6 +100,12 @@ def _new_job(kind, store_name, total_steps):
             "tenant_id": database.active_tenant(),
             "started_by": None,
             "source": None,
+            # Which PC asked for it (owner 2026-12-18: the super admin must see
+            # where an NMW order was run from) and the HO that runs it.
+            "client_ip": None,
+            "client_host": None,
+            "ho_host": socket.gethostname(),
+            "warehouse": is_warehouse_store(store_name),
         }
         job = dict(_jobs[job_id])
     order_run_live.note(job)
@@ -121,8 +128,9 @@ def _open_store_clients_quietly(store_name):
 
 
 def tag_job(job_id, **fields):
-    """Attach origin details (started_by / source) after a route started a job."""
-    allowed = {k: v for k, v in fields.items() if k in ("started_by", "source") and v}
+    """Attach origin details (started_by / source / client PC) after a route started a job."""
+    allowed = {k: v for k, v in fields.items()
+               if k in ("started_by", "source", "client_ip", "client_host") and v}
     if not allowed:
         return
     with _lock:

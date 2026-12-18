@@ -163,9 +163,14 @@ def collect(store_name, job=None):
             "SELECT COUNT(*) FROM SaleInformation WHERE StoreName = ? AND BillDate >= ?",
             store_name, today,
         ).fetchone()[0]
+        # grndate is date-only; TransactionTime is the branch's real GRN entry
+        # time (owner 2026-12-18: the image showed no GRN time). Older order
+        # DBs predate the column.
+        has_time = cur.execute("SELECT COL_LENGTH('dbo.PurchaseTrans', 'TransactionTime')").fetchone()[0]
+        grn_at = "COALESCE(TransactionTime, grndate)" if has_time else "grndate"
         grn = cur.execute(
-            "SELECT TOP 1 Grnnumber, grndate FROM PurchaseTrans "
-            "WHERE StoreName = ? AND InvoiceSeries = 'IV' ORDER BY grndate DESC, ID DESC",
+            f"SELECT TOP 1 Grnnumber, {grn_at} AS GrnAt FROM PurchaseTrans "
+            f"WHERE StoreName = ? AND InvoiceSeries = 'IV' ORDER BY grndate DESC, {grn_at} DESC, ID DESC",
             store_name,
         ).fetchone()
         try:
@@ -202,7 +207,7 @@ def collect(store_name, job=None):
         "last_bill": str(bill.BNumber).strip() if bill else None,
         "last_bill_at": bill.BillAt if bill else None,
         "last_grn": str(grn.Grnnumber).strip() if grn and grn.Grnnumber is not None else None,
-        "last_grn_at": grn.grndate if grn else None,
+        "last_grn_at": grn.GrnAt if grn else None,
     }
 
 

@@ -38,6 +38,13 @@ const RETRY_DELAYS_MS = [350, 1000];
 const FAST_RETRY_TIMEOUT_MS = 8000;
 const DEFAULT_TIMEOUT_MS = 30000;
 
+// This PC's name, sent as X-Nexora-Host: HO records which PC started a job
+// (owner 2026-12-18: the super admin sees where an NMW order was run from).
+let clientHost = '';
+Promise.resolve(typeof window !== 'undefined' ? window.nextechMediq?.app?.getPlatformInfo?.() : null)
+  .then((info) => { clientHost = String(info?.hostname || '').slice(0, 64); })
+  .catch(() => {});
+
 function delay(ms, signal) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(resolve, ms);
@@ -105,6 +112,7 @@ export async function apiRequest(path, options = {}) {
           // Lets HO tag jobs (e.g. an Order Process) started from MediQ, so the
           // web console can show "from MediQ" on a run it did not start.
           'X-Nexora-Client': 'mediq',
+          ...(clientHost ? { 'X-Nexora-Host': clientHost } : {}),
           ...(skipAuth ? {} : hoRoutingHeaders({ skip: Boolean(skipHoRouting) })),
           ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
           ...auth.headers,

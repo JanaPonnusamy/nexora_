@@ -10,6 +10,7 @@ tenant-scoped like the rest of the API.
 import logging
 import os
 import re
+import socket
 import threading
 from typing import Optional
 
@@ -250,8 +251,36 @@ def _tag_origin(job_id, request: Request | None, current_user: dict | None):
     header = request.headers.get("x-nexora-client") if request is not None else None
     source = (header or "").strip().lower()[:20] or None
     user = current_user or {}
-    service.tag_job(job_id, started_by=user.get("username") or user.get("sub"), source=source)
+    # The PC: MediQ names itself (X-Nexora-Host); a browser does not, so its
+    # IP is looked up. A call forwarded by another HO carries the PC's IP first
+    # in X-Forwarded-For.
+    ip = host = None
+    if request is not None:
+        forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        ip = forwarded or (request.client.host if request.client else None)
+        host = (request.headers.get("x-nexora-host") or "").strip()[:64] or None
+    service.tag_job(job_id, started_by=user.get("username") or user.get("sub"), source=source,
+                    client_ip=ip, client_host=host)
+    if ip and not host:
+        threading.Thread(target=_tag_client_host, args=(job_id, ip), daemon=True).start()
     return job_id
+
+
+def _tag_client_host(job_id, ip):
+    """PC name for an IP: a Device Controller PC reporting that IP, else DNS."""
+    host = None
+    try:
+        from modules.device_controller import repository as dc
+        host = next((d.get("hostname") or d.get("machine_name") for d in dc.list_devices()
+                     if ip in (d.get("local_ip"), d.get("observed_ip"))), None)
+    except Exception:
+        logging.getLogger(__name__).debug("device lookup for %s failed", ip, exc_info=True)
+    if not host and ip not in ("127.0.0.1", "::1"):
+        try:
+            host = socket.gethostbyaddr(ip)[0]
+        except OSError:
+            pass
+    service.tag_job(job_id, client_host=host)
 
 
 # ---- Legacy DB health & recovery (RECOVERY_PENDING / single-user / repair) ----

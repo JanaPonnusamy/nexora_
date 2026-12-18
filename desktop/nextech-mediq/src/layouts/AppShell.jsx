@@ -13,6 +13,7 @@ import { useDailySummarySender } from '../modules/procurement-workspace/dailySum
 import { useHoOutboxSender } from '../modules/procurement-workspace/hoOutboxSender.js';
 import { userPrefsMe } from '../services/legacyOrderService.js';
 import { canViewPurchase, isSuperAdmin } from '../navigation/access.js';
+import { WarehouseOrderAlert } from '../modules/legacy-order/warehouseOrderWatch.jsx';
 
 function GuardedOutlet() {
   const { user, hoId } = useAuth();
@@ -95,6 +96,8 @@ export function AppShell() {
           </ModuleErrorBoundary>
         </main>
       </div>
+      {/* Super admin: where an NMW (warehouse) order run came from. */}
+      <WarehouseOrderAlert user={user} />
     </div>
   );
 }

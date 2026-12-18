@@ -503,3 +503,20 @@
 /* Top N fast movers (2026-12-10) */
 .lgo-num.lgo-num-top { width: 52px; }
 .lgo-num.lgo-num-top:disabled { opacity: 0.45; }
+
+/* ----- Warehouse order run alert (warehouseOrderWatch.jsx) ----- */
+.who-backdrop { z-index: 70; }
+.lgo-modal.who-modal { width: min(620px, 94vw); }
+.who-status { margin-left: 8px; font-size: 12px; font-weight: 600; }
+.who-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 14px 18px;
+  overflow: auto;
+}
+.who-grid dt { color: var(--ntm-text-muted); font-size: 12px; }
+.who-grid dd { margin: 0; color: var(--ntm-text-primary); font-size: 13px; word-break: break-word; }
+.who-modal .lgo-modal-foot { justify-content: flex-end; }
+.who-modal .lgo-modal-foot .lgo-muted { margin-right: auto; }

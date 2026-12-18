@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { ipcMain, nativeTheme, app, safeStorage, BrowserWindow, shell, dialog } = require('electron');
 const { IPC_CHANNELS } = require('./channels.cjs');
@@ -68,6 +69,8 @@ function registerIpcHandlers() {
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,
+    // Sent to HO as X-Nexora-Host so a job shows which PC started it.
+    hostname: os.hostname(),
   }));
 
   ipcMain.handle(IPC_CHANNELS.THEME_GET_NATIVE, () => ({
