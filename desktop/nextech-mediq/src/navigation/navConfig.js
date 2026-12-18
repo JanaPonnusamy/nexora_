@@ -135,6 +135,14 @@ export const NAV_GROUPS = [
         description: 'Current supplier stock rows by tenant and supplier, every store or one.',
       },
       {
+        id: 'supplier-offers',
+        label: 'Supplier Offer List',
+        path: '/supplier-offers',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'supplierList',
+        description: 'Free-goods offers from our purchases, supplier web portals and supplier offer files; central offer list (lot sells in 45 days) and offers a store missed.',
+      },
+      {
         id: 'rate-analysis',
         label: 'Rate Analysis',
         path: '/supplier-intelligence/rate-analysis',

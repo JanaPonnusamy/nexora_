@@ -111,6 +111,13 @@ export const PAGE_GUIDES = {
     ['Pick a supplier from the list.', 'Search a product or use the warehouse-stock filter.', 'Open a product for offer, mapping, stock, near expiry and purchase history.'],
     ['Supplier list and product search', 'Warehouse-stock filter', 'Detail: offer, mapping, stock, near expiry, purchase history', 'This screen only reads; Excel import and mapping or assignment writes are not sent from here'],
   ),
+  '/supplier-offers': G(
+    'Free-goods offers in one list, and where the group should use them.',
+    ['Refresh offers to read our purchases and the supplier stock lists.', 'Import a supplier offer file (txt, csv or Excel).',
+      'Central offer list: lots that sell within 45 days across the stores - the warehouse buys them with the offer.',
+      'Missed offers: purchases made without the offer another store got.'],
+    ['Offers from our own purchases', 'Schemes on harvested supplier stock lists', 'Supplier offer files']
+  ),
   '/supplier-stock-list': G(
     'A plain list of one supplier\'s current stock for your tenant.',
     ['Pick the supplier.', 'Search or sort the grid.', 'Export if needed.'],

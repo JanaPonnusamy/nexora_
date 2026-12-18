@@ -486,6 +486,8 @@ from modules.wa_clients.router import router as wa_clients_router
 app.include_router(wa_clients_router)
 from modules.customer_enquiry.router import router as customer_enquiry_router
 app.include_router(customer_enquiry_router)
+from modules.supplier_offers.router import router as supplier_offers_router
+app.include_router(supplier_offers_router)
 app.include_router(expiry_report_router)
 app.include_router(expiry_stock_router)
 app.include_router(nonmoving_report_router)

@@ -29,6 +29,7 @@ import { NmwHsnPage } from '../modules/nmw-hsn/NmwHsnPage.jsx';
 import { AiIntelligencePage } from '../modules/ai-intelligence/AiIntelligencePage.jsx';
 import { SupplierStockPage } from '../modules/supplier-stock/SupplierStockPage.jsx';
 import { SupplierStockList } from '../modules/supplier-stock/SupplierStockList.jsx';
+import { SupplierOffersPage } from '../modules/supplier-offers/SupplierOffersPage.jsx';
 import { ProcurementWorkspacePage } from '../modules/procurement-workspace/ProcurementWorkspacePage.jsx';
 import { WorkspaceModulePage } from '../modules/workspace/WorkspaceModulePage.jsx';
 import { WebModuleHost } from '../bridge/WebModuleHost.jsx';
@@ -88,6 +89,7 @@ export function App() {
                 <Route path="inventory/warehouse-bill-export" element={web('warehouse-bill-export')} />
                 <Route path="supplier-stock" element={<SupplierStockPage />} />
                 <Route path="supplier-stock-list" element={<SupplierStockList />} />
+                <Route path="supplier-offers" element={<SupplierOffersPage />} />
                 <Route path="quick-stock" element={web('quick-stock')} />
                 <Route path="admin-reports/supplier-overview" element={<SupplierOverviewPage />} />
                 <Route path="admin-reports/supplier-stock-sales" element={<SupplierStockSalesPage />} />

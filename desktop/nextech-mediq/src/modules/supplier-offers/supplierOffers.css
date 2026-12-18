@@ -1,0 +1,154 @@
+.ntm-so-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--ntm-border);
+  margin-bottom: 8px;
+}
+
+.ntm-so-tab {
+  border: 1px solid transparent;
+  border-bottom: none;
+  background: transparent;
+  color: var(--ntm-text-secondary);
+  padding: 6px 14px;
+  border-radius: var(--ntm-radius-sm) var(--ntm-radius-sm) 0 0;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ntm-so-tab.is-active {
+  border-color: var(--ntm-border);
+  background: var(--ntm-panel);
+  color: var(--ntm-text-primary);
+  font-weight: 600;
+}
+
+.ntm-so-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ntm-so-kpi {
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--ntm-border);
+  border-radius: var(--ntm-radius-sm);
+  background: var(--ntm-panel);
+}
+
+.ntm-so-kpi b {
+  font-size: 18px;
+  color: var(--ntm-text-primary);
+}
+
+.ntm-so-kpi span {
+  font-size: 12px;
+  color: var(--ntm-text-muted);
+}
+
+.ntm-so-kpi.is-good b {
+  color: var(--ntm-success);
+}
+
+.ntm-so-kpi.is-bad b {
+  color: var(--ntm-error);
+}
+
+.ntm-so-muted {
+  font-size: 12px;
+  color: var(--ntm-text-muted);
+  margin: 4px 0 8px;
+}
+
+.ntm-so-rules {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--ntm-text-secondary);
+}
+
+.ntm-so-rules summary {
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+
+.ntm-so-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.ntm-so-modal__card {
+  width: min(980px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 16px 18px;
+  border-radius: var(--ntm-radius-md);
+  background: var(--ntm-elevated, var(--ntm-panel));
+  border: 1px solid var(--ntm-border);
+  box-shadow: var(--ntm-shadow);
+}
+
+.ntm-so-modal__head,
+.ntm-so-modal__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ntm-so-modal__foot {
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.ntm-so-map {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.ntm-so-map label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ntm-text-muted);
+}
+
+.ntm-so-map select {
+  height: 30px;
+  border-radius: var(--ntm-radius-sm);
+  border: 1px solid var(--ntm-border);
+  background: var(--ntm-panel);
+  color: var(--ntm-text-primary);
+}
+
+.ntm-so-preview {
+  overflow: auto;
+  border: 1px solid var(--ntm-border);
+  border-radius: var(--ntm-radius-sm);
+}
+
+.ntm-so-preview table {
+  border-collapse: collapse;
+  font-size: 12px;
+  width: 100%;
+}
+
+.ntm-so-preview th,
+.ntm-so-preview td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--ntm-border);
+  white-space: nowrap;
+  text-align: left;
+}

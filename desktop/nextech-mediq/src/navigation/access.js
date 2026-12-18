@@ -132,6 +132,7 @@ export function visibleNavItems(user) {
       'procurement-workspace',
       'supplier-stock',
       'supplier-stock-list',
+      'supplier-offers',
       'order-entry',
       'previous-order-comparison',
       'my-whatsapp',
@@ -151,6 +152,7 @@ export function visibleNavItems(user) {
     if (item.id === 'dashboard' || item.id === 'settings' || item.id === 'customer-enquiry' || item.id === 'my-whatsapp') return true;
     if (SUPER_ONLY.has(item.id)) return superAdmin;
     if (PURCHASE_FAMILY.has(item.id)) return superAdmin || purchase;
+    if (item.id === 'supplier-offers') return superAdmin || purchase || !isSupplierAnalysisBlocked(user);
     if (SALES_FAMILY.has(item.id)) return !salesmanOnly;
     if (item.id === 'time-report') {
       if (salesmanOnly) return false;
