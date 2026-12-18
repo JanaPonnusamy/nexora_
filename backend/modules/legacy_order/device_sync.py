@@ -56,6 +56,25 @@ def _execution_status(execution_id):
     return row[0] if row else None
 
 
+def _fresh_retry_for(store_id, execution_id):
+    """The fresh RETRY execution the stuck-execution reaper queued after
+    failing ``execution_id`` (SyncAdminRepository._queue_fresh_retry), or None."""
+    conn = platform_connection()
+    try:
+        row = conn.cursor().execute(
+            "SELECT TOP 1 r.execution_id FROM dbo.sync_execution r "
+            "JOIN dbo.sync_execution f ON f.execution_id = ? "
+            "WHERE r.store_id = ? AND r.trigger_type = 'RETRY' "
+            "  AND r.execution_status IN ('PENDING', 'RUNNING', 'COMPLETED') "
+            "  AND r.started_at >= f.completed_at "
+            "ORDER BY r.started_at",
+            execution_id, store_id,
+        ).fetchone()
+    finally:
+        conn.close()
+    return str(row[0]) if row else None
+
+
 def _agent_heartbeat_age_seconds(store_id):
     """Seconds since this store's agent last beat, or None if it never has."""
     conn = platform_connection()
@@ -114,6 +133,12 @@ def trigger_and_wait(store_id, store_code, on_progress=None,
             pending_since = time.monotonic() if status == "PENDING" else None
         if status == "COMPLETED":
             return execution_id
+        if status == "FAILED" and (retry_id := _fresh_retry_for(store_id, execution_id)):
+            # The reaper failed a stuck execution and queued a fresh one --
+            # follow it inside the same timeout instead of giving up.
+            report(f"{store_code}: stuck sync {execution_id} cleared, waiting on fresh sync {retry_id}...")
+            execution_id = retry_id
+            continue
         if status == "FAILED":
             raise DeviceSyncFailed(
                 f"{store_code}'s device reported the sync as FAILED "

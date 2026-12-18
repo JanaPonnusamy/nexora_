@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { procurementNetworkStock, procurementProductSuggestions } from '../../services/legacyOrderService.js';
 import { pwIsWarehouseCard } from './procurementWorkspaceView.js';
+import { DETAIL_GET, detailFetch } from './detailQueue.js';
 
 const TAG_LABEL = { best: 'Best', frequent: 'Frequent', latest: 'Latest', live: 'Live', warehouse: 'Warehouse' };
 const TAG_TITLE = {
@@ -16,28 +17,80 @@ const TAG_TITLE = {
 };
 
 const cache = new Map();
-const CACHE_MS = 3 * 60 * 1000;
+const CACHE_MS = 4 * 60 * 60 * 1000; // safety net: useDetailChanges drops what moved
+
+// What a hook shows for `key` right now: its own state once it belongs to this
+// key, else a fresh cached answer (preloaded rows render on the first frame,
+// never the previous row's cards), else loading.
+function current(state, key, map) {
+  if (state.key === key) return state;
+  const hit = key ? map.get(key) : null;
+  if (hit && Date.now() - hit.at < CACHE_MS) return { key, loading: false, error: '', data: hit.data };
+  return { key, loading: Boolean(key), error: '', data: null };
+}
 
 export function useProductSuggestions({ tenantId, storeId, productCode }) {
   const [state, setState] = useState({ loading: false, error: '', data: null });
   const key = tenantId && storeId && productCode != null ? `${tenantId}|${storeId}|${productCode}` : '';
   useEffect(() => {
-    if (!key) { setState({ loading: false, error: '', data: null }); return undefined; }
+    if (!key) { setState({ key, loading: false, error: '', data: null }); return undefined; }
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ loading: false, error: '', data: hit.data }); return undefined; }
+    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ key, loading: false, error: '', data: hit.data }); return undefined; }
     let cancelled = false;
-    setState({ loading: true, error: '', data: null });
+    setState({ key, loading: true, error: '', data: null });
     const t = setTimeout(() => {
-      procurementProductSuggestions(tenantId, storeId, productCode)
-        .then((data) => { cache.set(key, { at: Date.now(), data }); if (!cancelled) setState({ loading: false, error: '', data }); })
-        .catch((e) => { if (!cancelled) setState({ loading: false, error: e.message || 'Could not load suggestions.', data: null }); });
+      loadSuggestions(tenantId, storeId, productCode, 'now')
+        .then((data) => { if (!cancelled) setState({ key, loading: false, error: '', data }); })
+        .catch((e) => { if (!cancelled) setState({ key, loading: false, error: e.message || 'Could not load suggestions.', data: null }); });
     }, 120);
     return () => { cancelled = true; clearTimeout(t); };
   }, [key, tenantId, storeId, productCode]);
-  return { ...state, suppliers: state.data?.suppliers || [], otherStores: state.data?.other_stores || [] };
+  const shown = current(state, key, cache);
+  return { ...shown, suppliers: shown.data?.suppliers || [], otherStores: shown.data?.other_stores || [] };
 }
 
 export function invalidateProductSuggestions() { cache.clear(); netCache.clear(); }
+
+// Drop cached details for some products (codes = Set of canonical product
+// codes) or, codes = null, every product of the store (useDetailChanges).
+export function forgetProductPanels(storeId, codes) {
+  for (const key of [...cache.keys()]) {
+    const [, sid, code] = key.split('|');
+    if (sid === storeId && (!codes || codes.has(String(code).replace(/\.0$/, '')))) cache.delete(key);
+  }
+  for (const key of [...netCache.keys()]) {
+    const [, sid, code] = key.split('|');
+    if (sid === storeId && (!codes || codes.has(String(code).replace(/\.0$/, '')))) netCache.delete(key);
+  }
+}
+
+// Through detailQueue.js: the selected row first, prefetch ('later') after it.
+function loadSuggestions(tenantId, storeId, productCode, priority) {
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  return detailFetch(`sg|${key}`, () => procurementProductSuggestions(tenantId, storeId, productCode, DETAIL_GET), priority)
+    .then((data) => { cache.set(key, { at: Date.now(), data }); return data; });
+}
+function loadNetwork(tenantId, storeId, productCode, priority) {
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  return detailFetch(`net|${key}`, () => procurementNetworkStock(tenantId, storeId, productCode, undefined, DETAIL_GET), priority)
+    .then((data) => { netCache.set(key, { at: Date.now(), data }); return data; });
+}
+
+/** Preloaded cards for a row (detailPreload.js). */
+export function seedProductPanels({ tenantId, storeId, productCode }, { suggestions, network }) {
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  if (suggestions) cache.set(key, { at: Date.now(), data: suggestions });
+  if (network) netCache.set(key, { at: Date.now(), data: network });
+}
+
+/** Warm the next row's Supplier Recommendation + other-stores cards. */
+export function prefetchProductPanels({ tenantId, storeId, productCode }) {
+  if (!tenantId || !storeId || productCode == null) return;
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  const fresh = (m) => { const hit = m.get(key); return hit && Date.now() - hit.at < CACHE_MS; };
+  if (!fresh(cache)) loadSuggestions(tenantId, storeId, productCode, 'later').catch(() => {});
+  if (!fresh(netCache)) loadNetwork(tenantId, storeId, productCode, 'later').catch(() => {});
+}
 
 // Deep non-moving check of the product at every other store of the tenant
 // (procurement/nonmoving_network.py): class, expiry, value, free qty.
@@ -47,20 +100,21 @@ export function useNetworkStock({ tenantId, storeId, productCode }) {
   const [tick, setTick] = useState(0);
   const key = tenantId && storeId && productCode != null ? `${tenantId}|${storeId}|${productCode}` : '';
   useEffect(() => {
-    if (!key) { setState({ loading: false, error: '', data: null }); return undefined; }
+    if (!key) { setState({ key, loading: false, error: '', data: null }); return undefined; }
     const hit = netCache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ loading: false, error: '', data: hit.data }); return undefined; }
+    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ key, loading: false, error: '', data: hit.data }); return undefined; }
     let cancelled = false;
-    setState({ loading: true, error: '', data: null });
+    setState({ key, loading: true, error: '', data: null });
     const t = setTimeout(() => {
-      procurementNetworkStock(tenantId, storeId, productCode)
-        .then((data) => { netCache.set(key, { at: Date.now(), data }); if (!cancelled) setState({ loading: false, error: '', data }); })
-        .catch((e) => { if (!cancelled) setState({ loading: false, error: e.message || 'Could not check the other stores.', data: null }); });
+      loadNetwork(tenantId, storeId, productCode, 'now')
+        .then((data) => { if (!cancelled) setState({ key, loading: false, error: '', data }); })
+        .catch((e) => { if (!cancelled) setState({ key, loading: false, error: e.message || 'Could not check the other stores.', data: null }); });
     }, 150);
     return () => { cancelled = true; clearTimeout(t); };
   }, [key, tenantId, storeId, productCode, tick]);
   const refresh = () => { netCache.delete(key); setTick((n) => n + 1); };
-  return { ...state, stores: state.data?.stores || [], refresh };
+  const shown = current(state, key, netCache);
+  return { ...shown, stores: shown.data?.stores || [], refresh };
 }
 
 const NET_CLASS_TONE = {

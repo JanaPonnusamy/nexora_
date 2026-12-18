@@ -21,19 +21,39 @@ function fmtTime(value) {
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
-function TenantCard({ sch, running, onSave, onRetry }) {
-  const [draft, setDraft] = useState(null);
+/** The saved morning settings of one tenant as an editable draft. */
+export function morningView(sch) {
+  return {
+    enabled: Boolean(sch.enabled), run_at: sch.run_at || '07:45', until: sch.until || '09:00',
+    retry_minutes: sch.retry_minutes || 10,
+    // Ordered: the list order is the run order (first store runs first).
+    stores: (sch.stores || sch.available_stores || []).map((s) => s.toUpperCase()),
+    days: new Set(sch.days || DEFAULT_DAYS),
+  };
+}
+
+/** Save payload for a morning draft (store keys back to their real names). */
+export function morningPayload(sch, view) {
+  const available = sch.available_stores || [];
+  const nameOf = (key) => available.find((s) => s.toUpperCase() === key) || key;
+  return {
+    enabled: view.enabled, run_at: view.run_at, until: view.until, retry_minutes: Number(view.retry_minutes) || 10,
+    stores: view.stores.map(nameOf),
+    days: [...view.days].sort(),
+  };
+}
+
+// draft/setDraft may come from the host (Schedules dialog: the weekly grid
+// edits the same draft); without them the card keeps its own.
+export function TenantCard({ sch, running, onSave, onRetry, draft: hostDraft, setDraft: hostSetDraft }) {
+  const [ownDraft, setOwnDraft] = useState(null);
+  const draft = hostSetDraft ? hostDraft : ownDraft;
+  const setDraft = hostSetDraft || setOwnDraft;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const available = sch.available_stores || [];
-  const view = draft || {
-    enabled: Boolean(sch.enabled), run_at: sch.run_at || '07:45', until: sch.until || '09:00',
-    retry_minutes: sch.retry_minutes || 10,
-    // Ordered: the list order is the run order (first store runs first).
-    stores: (sch.stores || available).map((s) => s.toUpperCase()),
-    days: new Set(sch.days || DEFAULT_DAYS),
-  };
+  const view = draft || morningView(sch);
   const edit = (patch) => { setNote(''); setDraft({ ...view, ...patch }); };
   const ticked = (name) => view.stores.includes(name.toUpperCase());
   const toggle = (name) => {
@@ -59,11 +79,7 @@ function TenantCard({ sch, running, onSave, onRetry }) {
     setBusy(true);
     setError('');
     try {
-      await onSave(sch.tenant_key, {
-        enabled: view.enabled, run_at: view.run_at, until: view.until, retry_minutes: Number(view.retry_minutes) || 10,
-        stores: view.stores.map(nameOf),
-        days: [...view.days].sort(),
-      });
+      await onSave(sch.tenant_key, morningPayload(sch, view));
       setDraft(null);
       setNote('Saved.');
     } catch (err) {

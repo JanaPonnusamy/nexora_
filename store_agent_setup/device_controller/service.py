@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import shutil
 import socket
 import sys
 import threading
@@ -45,9 +46,12 @@ from . import (  # noqa: E402
     SERVICE_DESCRIPTION,
     SERVICE_DISPLAY_NAME,
     SERVICE_NAME,
+    STAGING_DIR,
     STATUS_FILE,
 )
 from . import apps as app_mod  # noqa: E402
+from . import drive_migration  # noqa: E402
+from .drive_migration import HEARTBEAT_OK  # noqa: E402
 from .ho import HoClient, NotEnrolled, enroll_with_code  # noqa: E402
 from .terminal import TerminalManager  # noqa: E402
 from .util import (  # noqa: E402
@@ -62,6 +66,7 @@ from .util import (  # noqa: E402
     save_config,
     secure_state_dirs,
     sha256_of,
+    spawn_detached,
 )
 
 INFLIGHT_DIR = PRIVATE_DIR / "inflight"
@@ -117,6 +122,7 @@ class Controller:
         self._last_routes = 0.0
         self._legacy_done = False
         self._self_update_reported = False
+        self._migrate_started = False
         self._config_mtime = None
 
     # ---- keys + replay protection ----------------------------------------
@@ -451,6 +457,11 @@ class Controller:
                 resp = self.ho.request("POST", "/api/agent/controller/heartbeat", json=snap, timeout=25)
                 if resp.status_code == 200:
                     self.desired = resp.json().get("desired") or {}
+                    try:
+                        HEARTBEAT_OK.write_text(str(time.time()), encoding="utf-8")
+                    except OSError:
+                        pass
+                    self._maybe_migrate_drive()
                 else:
                     log(f"[state] heartbeat HTTP {resp.status_code}: {resp.text[:200]}")
             except Exception as ex:
@@ -460,6 +471,22 @@ class Controller:
                 if self.ho.learn_routes():
                     save_config(self.cfg)
         self.enforce()
+
+    def _maybe_migrate_drive(self):
+        """After a good HO heartbeat, move controller + store agent off C: once."""
+        if self._migrate_started:
+            return
+        self._migrate_started = True
+        try:
+            if not drive_migration.should_auto_run(self.cfg):
+                return
+            helper = STAGING_DIR / "migrate_helper.exe"   # own copy: the installed exe gets replaced
+            helper.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(Path(sys.executable).resolve()), str(helper))
+            log("[migrate] starting move off the system drive")
+            spawn_detached([str(helper), "migrate-drive"])
+        except Exception as ex:
+            log(f"[migrate] could not start: {ex}")
 
     def state_loop(self):
         while not self.stop_event.is_set():
@@ -540,8 +567,13 @@ def _install_exe():
     """Copy the running exe to the fixed install dir (frozen builds only)."""
     if not getattr(sys, "frozen", False):
         return None
-    INSTALL_DIR.mkdir(parents=True, exist_ok=True)
-    target = INSTALL_DIR / EXE_NAME
+    install_dir = INSTALL_DIR
+    existing = app_mod.service_state(SERVICE_NAME) != "not-installed"
+    root = None if existing else drive_migration.pick_data_drive()
+    if root is not None:                      # fresh install: D:/E: first, C: only as a last resort
+        install_dir = root / "Nexora" / "DeviceController"
+    install_dir.mkdir(parents=True, exist_ok=True)
+    target = install_dir / EXE_NAME
     src = Path(sys.executable).resolve()
     if target.is_file() and sha256_of(src) == sha256_of(target):
         return target  # same build already installed: leave the running service alone
@@ -645,6 +677,7 @@ def main(argv=None):
     sub.add_parser("uninstall")
     sub.add_parser("status")
     sub.add_parser("console")
+    sub.add_parser("migrate-drive")
     args = parser.parse_args(argv)
     if args.cmd == "setup":
         cmd_setup(args, require_code=True)
@@ -656,6 +689,10 @@ def main(argv=None):
         cmd_uninstall(args)
     elif args.cmd == "status":
         cmd_status(args)
+    elif args.cmd == "migrate-drive":
+        if not _is_admin():
+            raise SystemExit("Run this from an elevated (Administrator) prompt.")
+        sys.exit(drive_migration.migrate_all())
     elif args.cmd == "console":
         Controller().run()
     else:

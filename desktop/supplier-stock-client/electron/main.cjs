@@ -6,7 +6,7 @@
 const path = require('node:path');
 const http = require('node:http');
 const fs = require('node:fs');
-const { app, BrowserWindow, shell, ipcMain, nativeTheme, Menu, dialog } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, nativeTheme, Menu, dialog, safeStorage } = require('electron');
 const storeWhatsApp = require('./whatsapp.cjs');
 const webPanel = require('./webPanel.cjs');
 // electron-updater's `autoUpdater` export is a lazy getter that constructs an
@@ -16,7 +16,10 @@ const webPanel = require('./webPanel.cjs');
 // broken updater never takes the whole app down with it (it's a background
 // nicety, not core functionality).
 
-if (!app.isPackaged) {
+// NEXORA_DEV_REAL_PROFILE=1: a dev run keeps the installed app's profile (its
+// linked WhatsApp session), instead of a fresh temp one that asks for the QR.
+// Close the installed app first -- two instances cannot share one profile.
+if (!app.isPackaged && process.env.NEXORA_DEV_REAL_PROFILE !== '1') {
   app.setPath('userData', path.join(app.getPath('temp'), 'nexora-supplier-stock-client-dev'));
 }
 
@@ -88,6 +91,39 @@ ipcMain.handle('session:write', (_event, name, data) => {
   } catch {
     return false;
   }
+});
+
+// --------------------------------------------------------------------------
+// Peer HO sign-in (orderNoticeSender.js): the user's credentials, sealed with
+// Windows DPAPI (safeStorage) for this Windows user only, so the app can sign
+// in to a peer HO (e.g. .32) again when its 12-hour token runs out overnight.
+// Saved at sign-in, removed at sign-out.
+// --------------------------------------------------------------------------
+const peerCredentialsPath = () => path.join(app.getPath('userData'), 'peer-credentials.bin');
+
+ipcMain.handle('peer:saveCredentials', (_event, credentials) => {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    const { username, password } = credentials || {};
+    if (!username || !password) return false;
+    fs.writeFileSync(peerCredentialsPath(), safeStorage.encryptString(JSON.stringify({ username, password })));
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('peer:loadCredentials', () => {
+  try {
+    return JSON.parse(safeStorage.decryptString(fs.readFileSync(peerCredentialsPath())));
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('peer:clearCredentials', () => {
+  try { fs.rmSync(peerCredentialsPath(), { force: true }); } catch { /* already gone */ }
+  return true;
 });
 
 // --------------------------------------------------------------------------
@@ -257,16 +293,32 @@ ipcMain.handle('window:attention', (event) => {
   win.setAlwaysOnTop(true);
   win.focus();
   win.setAlwaysOnTop(false);
+  // The window is focused but the page is not, so typing did nothing (the
+  // supplier box stayed dead after a new order came in) until a restart.
+  win.webContents.focus();
   win.flashFrame(true);
   win.once('focus', () => win.flashFrame(false));
 });
 
-ipcMain.handle('theme:setPreference', (event, { preference, resolvedTheme }) => {
-  const nextPreference = ['light', 'dark', 'system'].includes(preference) ? preference : 'dark';
+// Electron can leave the page without keyboard focus after a native dialog
+// (window.confirm/alert) or a webview; blur + focus hands it back.
+ipcMain.handle('window:refocus', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return;
+  // No win.blur(): on Windows it hands activation to the next window, so the
+  // app dropped behind it (looked minimized) after every confirm dialog.
+  if (win.isMinimized()) win.restore();
+  win.focus();
+  win.webContents.focus();
+});
+
+ipcMain.handle('theme:setPreference', (event, { preference, resolvedTheme, background }) => {
+  // Named palettes are a light or dark mode with their own colours.
+  const nextPreference = ['light', 'dark', 'system'].includes(preference) ? preference : (resolvedTheme === 'light' ? 'light' : 'dark');
   nativeTheme.themeSource = nextPreference;
 
   const win = BrowserWindow.fromWebContents(event.sender);
-  if (win) win.setBackgroundColor(resolvedTheme === 'dark' ? '#0B1220' : '#F4F7FB');
+  if (win) win.setBackgroundColor(/^#[0-9a-f]{6}$/i.test(background || '') ? background : (resolvedTheme === 'dark' ? '#0B1220' : '#F4F7FB'));
 });
 
 async function createWindow() {

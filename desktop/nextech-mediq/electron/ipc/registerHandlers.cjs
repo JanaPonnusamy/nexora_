@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { ipcMain, nativeTheme, app, safeStorage, BrowserWindow, shell, dialog } = require('electron');
 const { IPC_CHANNELS } = require('./channels.cjs');
@@ -67,6 +68,8 @@ function registerIpcHandlers() {
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,
+    // Sent to HO as X-Nexora-Host so a job shows which PC started it.
+    hostname: os.hostname(),
   }));
 
   ipcMain.handle(IPC_CHANNELS.THEME_GET_NATIVE, () => ({
@@ -179,8 +182,23 @@ function registerIpcHandlers() {
     win.setAlwaysOnTop(true);
     win.focus();
     win.setAlwaysOnTop(false);
+    // The window is focused but the page is not, so typing did nothing (the
+    // supplier box stayed dead after a new order came in) until a restart.
+    win.webContents.focus();
     win.flashFrame(true);
     win.once('focus', () => win.flashFrame(false));
+  });
+
+  // Electron can leave the page without keyboard focus after a native dialog
+  // (window.confirm/alert) or a webview; blur + focus hands it back.
+  ipcMain.handle(IPC_CHANNELS.WINDOW_REFOCUS, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return;
+    // No win.blur(): on Windows it hands activation to the next window, so the
+    // app dropped behind it (looked minimized) after every confirm dialog.
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    win.webContents.focus();
   });
 
   // Native "choose a folder" dialog, seeded at the operator's current

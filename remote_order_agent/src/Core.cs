@@ -125,7 +125,7 @@ namespace NMVSyncAgent
 
         public int acked_retention_days = 30;
         public int audit_retention_days = 90;
-        public int log_retention_days = 30;
+        public int log_retention_days = 3;
         public string log_level = "INFO";
 
         public Dictionary<string, JobConfig> jobs = new Dictionary<string, JobConfig>

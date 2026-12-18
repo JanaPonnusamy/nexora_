@@ -31,8 +31,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { apiGet, apiPost, apiPut } from '../../api/client.js';
+import { useAuth } from '../../contexts/AuthContext.jsx';
+import { isPlatformSession, pinnedHo } from '../../services/hoRouting.js';
 import './legacyOrder.css';
-import MorningOrderDialog from './morningOrder.jsx';
+import OrderSchedulesDialog from './orderSchedules.jsx';
+import { OrderPulse } from './orderPulse.jsx';
 
 const POLL_MS = 1500;
 const LOST_AFTER_MS = 120000;
@@ -65,6 +68,29 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const codeKey = (value) => String(value || '').trim().toUpperCase();
 const asArray = (value) => (Array.isArray(value) ? value : []);
 
+// Every store is keyed `tenant|name`, never by name alone: .32 has an SMA in
+// both Success and SMS, and each tenant has its own order database (OrderSMS /
+// OrderSuccess). Calls for a store name its tenant in X-Nexora-Tenant so HO
+// opens the right database.
+const KEY_SEP = '|';
+const storeKey = (tid, name) => `${tid || UNMAPPED}${KEY_SEP}${name}`;
+const keyName = (key) => String(key).slice(String(key).indexOf(KEY_SEP) + 1);
+const keyTenant = (key) => {
+  const tid = String(key).slice(0, String(key).indexOf(KEY_SEP));
+  return tid === UNMAPPED ? '' : tid;
+};
+// A super admin on the platform HO sees every HO's stores under "All tenants"
+// (each HO has its own order database). Each tenant's calls are routed to its
+// own HO with X-Nexora-HO; filled by load() from the platform directory.
+const TENANT_HO = new Map();
+const hoOpts = (ho, options = {}) => (ho
+  ? { ...options, headers: { ...(options.headers || {}), 'X-Nexora-HO': ho } }
+  : options);
+const tenantOpts = (tid, options = {}) => (tid
+  ? hoOpts(TENANT_HO.get(tid), { ...options, headers: { ...(options.headers || {}), 'X-Nexora-Tenant': tid } })
+  : options);
+const storePath = (key, suffix = '') => `/api/legacy-order/engine/${encodeURIComponent(keyName(key))}${suffix}`;
+
 function positiveInt(value) {
   const n = parseInt(value, 10);
   return Number.isFinite(n) && n > 0 ? n : null;
@@ -75,7 +101,7 @@ function fmtStamp(value) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleString('en-GB', {
-    day: '2-digit', month: '2-digit', hour: 'numeric', minute: '2-digit', hour12: true,
+    day: '2-digit', month: '2-digit', hour: 'numeric', minute: '2-digit', hourCycle: 'h12',
   }).replace(/\b([ap])m\b/gi, (s) => s.toUpperCase());
 }
 
@@ -89,7 +115,7 @@ function fmtNextRun(value) {
   if (!value) return 'off';
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return 'off';
-  const time = d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true })
+  const time = d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hourCycle: 'h12' })
     .replace(/\b([ap])m\b/gi, (x) => x.toUpperCase());
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
@@ -104,40 +130,49 @@ function scheduleRunning(schedule) {
 
 // ----- Legacy Order generation API (super admin, every tenant) -----
 const legacyApi = {
-  stores: (activeOnly = true) => apiGet(`/api/legacy-order/stores?active_only=${activeOnly}`),
+  stores: (activeOnly = true, ho = '') => apiGet(`/api/legacy-order/stores?active_only=${activeOnly}`, hoOpts(ho)),
   defaults: () => apiGet('/api/legacy-order/defaults'),
-  storeEngine: (storeName) => apiGet(`/api/legacy-order/engine/${encodeURIComponent(storeName)}`),
-  startOrderProcess: (payload) => apiPost('/api/legacy-order/order-process', payload, { timeoutMs: 120000 }),
-  setCompareMode: (storeName, mode) => apiPut(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/compare-mode`, { mode }),
-  setStoreEngine: (storeName, eng) => apiPut(`/api/legacy-order/engine/${encodeURIComponent(storeName)}`, { engine: eng }),
-  setOrderMode: (storeName, mde) => apiPut(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/mode`, { mode: mde }),
+  // Store calls take a store key (see storeKey), not a bare name.
+  storeEngine: (key) => apiGet(storePath(key), tenantOpts(keyTenant(key))),
+  startOrderProcess: (key, payload) => apiPost('/api/legacy-order/order-process', { ...payload, store_name: keyName(key) },
+    tenantOpts(keyTenant(key), { timeoutMs: 120000 })),
+  setCompareMode: (key, mode) => apiPut(storePath(key, '/compare-mode'), { mode }, tenantOpts(keyTenant(key))),
+  setStoreEngine: (key, eng) => apiPut(storePath(key), { engine: eng }, tenantOpts(keyTenant(key))),
+  setOrderMode: (key, mde) => apiPut(storePath(key, '/mode'), { mode: mde }, tenantOpts(keyTenant(key))),
   eveningSchedule: () => apiGet('/api/legacy-order/schedule/evening'),
   saveEveningSchedule: (payload) => apiPut('/api/legacy-order/schedule/evening', payload),
   runEveningNow: () => apiPost('/api/legacy-order/schedule/evening/run', {}),
+  saturdaySchedule: () => apiGet('/api/legacy-order/schedule/saturday'),
+  saveSaturdaySchedule: (payload) => apiPut('/api/legacy-order/schedule/saturday', payload),
+  runSaturdayNow: () => apiPost('/api/legacy-order/schedule/saturday/run', {}),
   morningSchedules: () => apiGet('/api/legacy-order/schedule/morning'),
   saveMorningSchedule: (key, payload) => apiPut(`/api/legacy-order/schedule/morning/${encodeURIComponent(key)}`, payload),
   retryMorningStore: (key, store) => apiPost(`/api/legacy-order/schedule/morning/${encodeURIComponent(key)}/stores/${encodeURIComponent(store)}/retry`, {}),
-  jobs: (limit = 50) => apiGet(`/api/legacy-order/jobs?limit=${limit}`),
-  job: (jobId) => apiGet(`/api/legacy-order/jobs/${encodeURIComponent(jobId)}`, { transientRetries: 0 }),
-  orderHeader: (storeName) => apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/header`),
+  jobs: (limit = 50, ho = '') => apiGet(`/api/legacy-order/jobs?limit=${limit}`, hoOpts(ho)),
+  // A job lives on the HO that runs it: route by the store key's tenant.
+  job: (jobId, key) => apiGet(`/api/legacy-order/jobs/${encodeURIComponent(jobId)}`, tenantOpts(key ? keyTenant(key) : '', { transientRetries: 0 })),
+  orderHeader: (key) => apiGet(`/api/legacy-order/orders/${encodeURIComponent(keyName(key))}/header`, tenantOpts(keyTenant(key))),
   listTenants: () => apiGet('/api/tenants'),
   listAllStores: () => apiGet('/api/stores'),
   // Push the tenant's warehouse stock into every other active store's
   // SupplierStock in one click (same backend service/job kind as a per-store
   // Stock update -- see backend/modules/legacy_order/service.start_stock_update_all).
-  stockUpdateAll: (sourceStoreName) => apiPost('/api/legacy-order/stock-update-all', { source_store_name: sourceStoreName || null }),
+  stockUpdateAll: (tid) => apiPost('/api/legacy-order/stock-update-all', { source_store_name: null }, tenantOpts(tid)),
   // The store's saved Min/Max/Recency override (null fields clear back to the
   // global/warehouse default).
-  setOrderDefaults: (storeName, payload) => apiPut(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/order-defaults`, payload),
+  setOrderDefaults: (key, payload) => apiPut(storePath(key, '/order-defaults'), payload, tenantOpts(keyTenant(key))),
   // Fast-mover cover rule defaults (8/10 days for the top products): on for
   // manual runs, on for automatic runs, days and top-N (fast_mover.py).
-  fastRule: (storeName) => apiGet(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`),
-  setFastRule: (storeName, payload) => apiPut(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`, payload),
+  fastRule: (key) => apiGet(storePath(key, '/fast-rule'), tenantOpts(keyTenant(key))),
+  setFastRule: (key, payload) => apiPut(storePath(key, '/fast-rule'), payload, tenantOpts(keyTenant(key))),
 };
 
 const FAST_DEFAULT = { enabled: false, auto_enabled: false, min_days: 8, max_days: 10, top_n: 100 };
 const fastChanged = (a, b) => ['enabled', 'auto_enabled', 'min_days', 'max_days', 'top_n']
   .some((k) => ({ ...FAST_DEFAULT, ...(a || {}) })[k] !== ({ ...FAST_DEFAULT, ...(b || {}) })[k]);
+
+const EVENING_DEFAULT_DAYS = [0, 1, 2, 3, 4, 5];
+const EVENING_DAYS = [['Mon', 0], ['Tue', 1], ['Wed', 2], ['Thu', 3], ['Fri', 4], ['Sat', 5], ['Sun', 6]];
 
 function LastRun({ schedule }) {
   const run = schedule?.last_run;
@@ -165,10 +200,15 @@ function LastRun({ schedule }) {
 // One settings dialog for everything the backend automates. Drafts locally;
 // Save writes the schedule + only the compare flags that changed.
 function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault, maxDefault, recencyDefault, onClose, onSaved, onFastSaved }) {
-  const allNames = useMemo(() => groups.flatMap((g) => g.stores.map((st) => st.store_name)), [groups]);
+  // Store keys (tenant|name). The evening schedule is saved in HO's default
+  // order database, so only that database's stores can be in it.
+  const allNames = useMemo(() => groups.flatMap((g) => g.stores.map((st) => st.key)), [groups]);
+  const eveningNames = useMemo(() => groups.flatMap((g) => g.stores.filter((st) => st.default_db !== false).map((st) => st.key)), [groups]);
   const [schedule, setSchedule] = useState(null);
   const [enabled, setEnabled] = useState(false);
-  const [runAt, setRunAt] = useState('18:25');
+  const [runAt, setRunAt] = useState('18:15');
+  // weekday() numbers the evening order runs on; the server default is Monday-Saturday (no Sunday).
+  const [days, setDays] = useState(() => new Set(EVENING_DEFAULT_DAYS));
   const [evening, setEvening] = useState(() => new Set());
   const [compare, setCompare] = useState(() => ({ ...compareToday }));
   // Fixed per-store schedule settings (Min/Max/Recency), loaded from each
@@ -195,10 +235,11 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
   const applySchedule = useCallback((sch) => {
     setSchedule(sch);
     setEnabled(Boolean(sch.enabled));
-    setRunAt(sch.run_at || '18:25');
+    setRunAt(sch.run_at || '18:15');
+    setDays(new Set(sch.days || EVENING_DEFAULT_DAYS));
     const wanted = sch.stores ? new Set(sch.stores.map(codeKey)) : null;
-    setEvening(new Set(allNames.filter((n) => !wanted || wanted.has(codeKey(n)))));
-  }, [allNames]);
+    setEvening(new Set(eveningNames.filter((n) => !wanted || wanted.has(codeKey(keyName(n))))));
+  }, [eveningNames]);
 
   useEffect(() => {
     legacyApi.eveningSchedule().then(applySchedule).catch((err) => setError(err.message));
@@ -279,12 +320,13 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
     setBusy('save');
     setError('');
     try {
-      const all = allNames.every((n) => evening.has(n));
+      const all = eveningNames.every((n) => evening.has(n));
       const saved = await legacyApi.saveEveningSchedule({
         enabled,
         run_at: runAt,
+        days: [...days].sort(),
         // Every store ticked = null, so stores added later are included too.
-        stores: all ? null : allNames.filter((n) => evening.has(n)),
+        stores: all ? null : eveningNames.filter((n) => evening.has(n)).map(keyName),
       });
       const changed = allNames.filter((n) => (compare[n] || 'NONE') !== (compareToday[n] || 'NONE'));
       await Promise.all(changed.map((n) => legacyApi.setCompareMode(n, compare[n] || 'NONE')));
@@ -308,7 +350,7 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
       fastNames.forEach((n) => {
         const d = { ...FAST_DEFAULT, ...(fastDraft[n] || {}) };
         if (!(d.min_days >= 1 && d.max_days >= d.min_days && d.top_n >= 1)) {
-          throw new Error(`${n}: fast-mover days need min 1 or more and max not below min; Top N at least 1.`);
+          throw new Error(`${keyName(n)}: fast-mover days need min 1 or more and max not below min; Top N at least 1.`);
         }
       });
       const fastResults = await Promise.all(fastNames.map((n) => legacyApi.setFastRule(n, { ...FAST_DEFAULT, ...(fastDraft[n] || {}) }).then((r) => [n, r])));
@@ -328,7 +370,7 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
   };
 
   const runNow = async () => {
-    const names = allNames.filter((n) => evening.has(n));
+    const names = eveningNames.filter((n) => evening.has(n)).map(keyName);
     // eslint-disable-next-line no-alert
     if (!window.confirm(`Run the evening order now for ${names.length} store${names.length === 1 ? '' : 's'}?\n\n${names.join(', ')}\n\nStores run one after another, each compared with its earlier order from today. This counts as today's evening run.`)) return;
     setBusy('run');
@@ -344,7 +386,7 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
     }
   };
 
-  const allEvening = allNames.length > 0 && allNames.every((n) => evening.has(n));
+  const allEvening = eveningNames.length > 0 && eveningNames.every((n) => evening.has(n));
 
   return (
     <div className="lgo-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -371,6 +413,15 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
             store&apos;s earlier order from today. Order Process warnings are confirmed automatically. Saving after today&apos;s
             start time begins tomorrow.
           </p>
+          <div className="lgo-set-row" role="group" aria-label="Evening order days">
+            {EVENING_DAYS.map(([label, d]) => (
+              <label key={d} className="lgo-inline">
+                <input type="checkbox" checked={days.has(d)} disabled={!enabled}
+                  onChange={() => touch(() => setDays((cur) => { const next = new Set(cur); if (next.has(d)) next.delete(d); else next.add(d); return next; }))} />
+                {label}
+              </label>
+            ))}
+          </div>
           <div className="lgo-set-status"><LastRun schedule={schedule} /></div>
         </section>
 
@@ -381,7 +432,7 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
                 <th className="lgo-left">Store</th>
                 <th>
                   <label className="lgo-inline lgo-th-check">
-                    <input type="checkbox" aria-label="Evening order for every store" checked={allEvening} onChange={(e) => toggleEvening(allNames, e.target.checked)} />
+                    <input type="checkbox" aria-label="Evening order for every store" checked={allEvening} onChange={(e) => toggleEvening(eveningNames, e.target.checked)} />
                     Evening order
                   </label>
                 </th>
@@ -413,38 +464,43 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
               {groups.map((g) => [
                 <tr key={`sg-${g.tid}`} className="lgo-group"><td colSpan={12}>{g.name}</td></tr>,
                 ...g.stores.map((st) => {
-                  const d = fixedDraft[st.store_name] || {};
+                  const d = fixedDraft[st.key] || {};
                   const agentSynced = !st.server_name && !st.database;
-                  const effMin = minDefault(st.store_name);
-                  const effMax = maxDefault(st.store_name);
-                  const effRecency = recencyDefault(st.store_name);
+                  const effMin = minDefault(st.key);
+                  const effMax = maxDefault(st.key);
+                  const effRecency = recencyDefault(st.key);
                   return (
-                    <tr key={st.store_name}>
+                    <tr key={st.key}>
                       <td className="lgo-left"><strong>{st.display_name || st.store_name}</strong></td>
-                      <td><input type="checkbox" aria-label={`Evening order ${st.store_name}`} checked={evening.has(st.store_name)} onChange={(e) => toggleEvening([st.store_name], e.target.checked)} /></td>
                       <td>
-                        <select aria-label={`Compare mode ${st.store_name}`} value={compare[st.store_name] || 'NONE'} onChange={(e) => toggleCompare([st.store_name], e.target.value)}>
+                        <input type="checkbox" aria-label={`Evening order ${st.store_name}`} checked={evening.has(st.key)}
+                          disabled={st.default_db === false}
+                          title={st.default_db === false ? "The evening order runs only for the HO's main order database; this tenant's stores are not in it." : ''}
+                          onChange={(e) => toggleEvening([st.key], e.target.checked)} />
+                      </td>
+                      <td>
+                        <select aria-label={`Compare mode ${st.store_name}`} value={compare[st.key] || 'NONE'} onChange={(e) => toggleCompare([st.key], e.target.value)}>
                           {COMPARE_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                         </select>
                       </td>
                       <td>
                         <input type="number" min="1" className={`lgo-set-num${d.min_days != null ? ' lgo-num-override' : ''}`}
                           aria-label={`Min days ${st.store_name}`} title={d.min_days == null ? `Using the default: ${effMin}` : 'Fixed override'}
-                          value={d.min_days ?? effMin} onChange={(e) => setFixedField(st.store_name, 'min_days', e.target.value)} />
+                          value={d.min_days ?? effMin} onChange={(e) => setFixedField(st.key, 'min_days', e.target.value)} />
                       </td>
                       <td>
                         <input type="number" min="1" className={`lgo-set-num${d.max_days != null ? ' lgo-num-override' : ''}`}
                           aria-label={`Max days ${st.store_name}`} title={d.max_days == null ? `Using the default: ${effMax}` : 'Fixed override'}
-                          value={d.max_days ?? effMax} onChange={(e) => setFixedField(st.store_name, 'max_days', e.target.value)} />
+                          value={d.max_days ?? effMax} onChange={(e) => setFixedField(st.key, 'max_days', e.target.value)} />
                       </td>
                       <td>
                         <input type="number" min="1" className={`lgo-set-num${d.recency_days != null ? ' lgo-num-override' : ''}`}
                           aria-label={`Recency days ${st.store_name}`} title={d.recency_days == null ? `Using the default: ${effRecency}` : 'Fixed override'}
-                          value={d.recency_days ?? effRecency} onChange={(e) => setFixedField(st.store_name, 'recency_days', e.target.value)} />
+                          value={d.recency_days ?? effRecency} onChange={(e) => setFixedField(st.key, 'recency_days', e.target.value)} />
                       </td>
                       <td>
-                        <select aria-label={`Engine ${st.store_name}`} value={engine[st.store_name] || 'LEGACY'}
-                          onChange={(e) => setEngineField(st.store_name, e.target.value)}>
+                        <select aria-label={`Engine ${st.store_name}`} value={engine[st.key] || 'LEGACY'}
+                          onChange={(e) => setEngineField(st.key, e.target.value)}>
                           <option value="LEGACY">Legacy</option>
                           <option value="RULEBOOK">Rule book</option>
                         </select>
@@ -456,23 +512,23 @@ function OrderAutomationSettings({ groups, compareToday, isWarehouse, minDefault
                             <option value="agent">Agent sync (fixed)</option>
                           </select>
                         ) : (
-                          <select aria-label={`Source ${st.store_name}`} value={mode[st.store_name] || 'local'}
-                            onChange={(e) => setModeField(st.store_name, e.target.value)}>
+                          <select aria-label={`Source ${st.store_name}`} value={mode[st.key] || 'local'}
+                            onChange={(e) => setModeField(st.key, e.target.value)}>
                             <option value="local">Local copy</option>
-                            {!isWarehouse(st.store_name) && <option value="remote">Remote live</option>}
+                            {!isWarehouse(st.key) && <option value="remote">Remote live</option>}
                             <option value="nexora">Nexora live</option>
                           </select>
                         )}
                       </td>
-                      {isWarehouse(st.store_name) ? (
+                      {isWarehouse(st.key) ? (
                         <td colSpan={4} className="lgo-muted" title="Warehouses keep their own cover days">—</td>
                       ) : (() => {
-                        const f = { ...FAST_DEFAULT, ...(fastDraft[st.store_name] || {}) };
-                        const num = (field, value) => setFastField([st.store_name], { [field]: value === '' ? '' : positiveInt(value) ?? '' });
+                        const f = { ...FAST_DEFAULT, ...(fastDraft[st.key] || {}) };
+                        const num = (field, value) => setFastField([st.key], { [field]: value === '' ? '' : positiveInt(value) ?? '' });
                         return (
                           <>
-                            <td><input type="checkbox" aria-label={`Fast-mover rule for manual runs ${st.store_name}`} checked={Boolean(f.enabled)} onChange={(e) => setFastField([st.store_name], { enabled: e.target.checked })} /></td>
-                            <td><input type="checkbox" aria-label={`Fast-mover rule for automatic orders ${st.store_name}`} checked={Boolean(f.auto_enabled)} onChange={(e) => setFastField([st.store_name], { auto_enabled: e.target.checked })} /></td>
+                            <td><input type="checkbox" aria-label={`Fast-mover rule for manual runs ${st.store_name}`} checked={Boolean(f.enabled)} onChange={(e) => setFastField([st.key], { enabled: e.target.checked })} /></td>
+                            <td><input type="checkbox" aria-label={`Fast-mover rule for automatic orders ${st.store_name}`} checked={Boolean(f.auto_enabled)} onChange={(e) => setFastField([st.key], { auto_enabled: e.target.checked })} /></td>
                             <td className="lgo-fast-days">
                               <input type="number" min="1" className="lgo-set-num" aria-label={`Fast min days ${st.store_name}`} value={f.min_days} onChange={(e) => num('min_days', e.target.value)} />
                               <span>/</span>
@@ -541,7 +597,7 @@ function StatusCell({ entry, onOpen }) {
     case 'running':
       return (
         <span className="lgo-status lgo-run">
-          <progress max={job?.total_steps || 1} value={job?.step || 0} />
+          <OrderPulse job={job} />
           <span className="lgo-msg" title={job?.message || ''}>
             {job && job.kind !== 'order' ? `${job.kind}: ` : ''}{job?.message || 'Running…'}
           </span>
@@ -568,8 +624,23 @@ function StatusCell({ entry, onOpen }) {
 }
 
 export function LegacyOrderPage() {
+  const { hos: platformHos, tenants: dirTenants, stores: dirStores, allTenants, tenantId: pickedTenant } = useAuth();
+  // Platform super admin: read every HO ('' = the HO this app talks to).
+  const crossHo = isPlatformSession() && !pinnedHo() && asArray(platformHos).length > 0;
+  const hoNorm = useMemo(() => {
+    const self = new Set(asArray(platformHos).filter((h) => h.is_self).map((h) => String(h.ho_id)));
+    return (ho) => (!ho || self.has(String(ho)) ? '' : String(ho));
+  }, [platformHos]);
+  const hoIds = useMemo(() => {
+    if (!crossHo) return [''];
+    const ids = new Set(asArray(dirTenants).map((t) => hoNorm(t.ho_id)));
+    return ids.size ? [...ids] : [''];
+  }, [crossHo, dirTenants, hoNorm]);
+  const hoIdsRef = useRef(hoIds);
+  hoIdsRef.current = hoIds;
+  const allJobs = useCallback(() => Promise.all(hoIdsRef.current.map((ho) => legacyApi.jobs(50, ho).catch(() => [])))
+    .then((lists) => lists.flat()), []);
   const [tenants, setTenants] = useState([]);
-  const [tenantOf, setTenantOf] = useState({});
   const [stores, setStores] = useState([]);
   const [defaults, setDefaults] = useState(null);
   const [engines, setEngines] = useState({});
@@ -578,6 +649,13 @@ export function LegacyOrderPage() {
   const [run, setRun] = useState({});
   const [selected, setSelected] = useState(() => new Set());
   const [tenantFilter, setTenantFilter] = useState('all');
+  // The top-bar tenant picker drives this screen's tenant chip once the user changes it
+  // ("All tenants" = every chip); the first render keeps the default.
+  const pickerSeen = useRef(false);
+  useEffect(() => {
+    if (!pickerSeen.current) { pickerSeen.current = true; return; }
+    setTenantFilter(allTenants ? 'all' : String(pickedTenant || '').toUpperCase() || 'all');
+  }, [allTenants, pickedTenant]);
   const [parallel, setParallel] = useState(1);
   const [ackWarnings, setAckWarnings] = useState(false);
   const [logStore, setLogStore] = useState('');
@@ -589,7 +667,7 @@ export function LegacyOrderPage() {
   const [fastRules, setFastRules] = useState({}); // store -> saved Fast-mover rule (fast_mover.py)
   const [schedule, setSchedule] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [morningOpen, setMorningOpen] = useState(false);
+  const [schedulesTab, setSchedulesTab] = useState(''); // '' = closed, else the tab to open on
   const [pushingStock, setPushingStock] = useState(false);
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
@@ -625,6 +703,17 @@ export function LegacyOrderPage() {
   const queueRef = useRef([]);
   const activeRef = useRef(0);
   const watching = useRef(new Set());
+  const storesRef = useRef(stores);
+  storesRef.current = stores;
+
+  // Row key of a job: its tenant + store name. A job without a tenant (started
+  // before jobs were tagged) is placed only when its name is unique.
+  const jobKey = useCallback((job) => {
+    const tid = String(job?.tenant_id || '').toUpperCase();
+    const same = storesRef.current.filter((st) => st.store_name === job?.store_name);
+    const hit = same.find((st) => st.tid === tid) || (same.length === 1 ? same[0] : null);
+    return hit?.key || null;
+  }, []);
 
   useEffect(() => {
     alive.current = true;
@@ -650,7 +739,7 @@ export function LegacyOrderPage() {
     try {
       while (alive.current) {
         try {
-          const job = await legacyApi.job(jobId);
+          const job = await legacyApi.job(jobId, name);
           lastOk = Date.now();
           if (!alive.current) return null;
           patchRun(name, { state: job.status, job, message: '' });
@@ -681,7 +770,10 @@ export function LegacyOrderPage() {
   // another PC) are attached so their progress shows.
   const attachJobs = useCallback((jobs) => {
     const latest = {};
-    asArray(jobs).forEach((job) => { if (!latest[job.store_name]) latest[job.store_name] = job; });
+    asArray(jobs).forEach((job) => {
+      const key = jobKey(job);
+      if (key && !latest[key]) latest[key] = job;
+    });
     setRun((cur) => {
       const next = { ...cur };
       Object.entries(latest).forEach(([name, job]) => {
@@ -696,26 +788,51 @@ export function LegacyOrderPage() {
     Object.entries(latest).forEach(([name, job]) => {
       if (job.status === 'running') watch(job.job_id, name);
     });
-  }, [watch]);
+  }, [watch, jobKey]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
+      const unreachable = [];
       const [tenantRows, platformStores, legacyRows, dflt, jobs] = await Promise.all([
-        legacyApi.listTenants().catch(() => []),
-        legacyApi.listAllStores().catch(() => []),
-        legacyApi.stores(true),
+        crossHo ? asArray(dirTenants) : legacyApi.listTenants().catch(() => []),
+        crossHo ? asArray(dirStores) : legacyApi.listAllStores().catch(() => []),
+        Promise.all(hoIds.map((ho) => legacyApi.stores(true, ho)
+          .then((rows) => asArray(rows).map((st) => ({ ...st, ho_id: ho })))
+          .catch((err) => {
+            if (hoIds.length === 1) throw err;
+            unreachable.push(err.message || 'unreachable');
+            return [];
+          }))).then((lists) => lists.flat()),
         legacyApi.defaults().catch(() => null),
-        legacyApi.jobs().catch(() => []),
+        allJobs(),
       ]);
       if (!alive.current) return;
-      const storeList = asArray(legacyRows);
+      TENANT_HO.clear();
+      if (crossHo) asArray(tenantRows).forEach((t) => TENANT_HO.set(String(t.tenant_id || '').toUpperCase(), hoNorm(t.ho_id)));
+      const owner = Object.fromEntries(asArray(platformStores)
+        .map((p) => [`${hoNorm(p.ho_id)}|${codeKey(p.store_code)}`, String(p.tenant_id || '').toUpperCase()]));
+      const storeList = asArray(legacyRows).map((st) => {
+        // The order database's own tenant_id first: a store code can exist under two tenants (.32 SMA).
+        const tid = (st.tenant_id && String(st.tenant_id).toUpperCase()) || owner[`${st.ho_id}|${codeKey(st.store_name)}`] || UNMAPPED;
+        if (crossHo && tid !== UNMAPPED && !TENANT_HO.has(tid)) TENANT_HO.set(tid, st.ho_id);
+        return { ...st, tid, key: storeKey(tid, st.store_name) };
+      });
+      if (unreachable.length) setError(`Some HOs could not be read: ${unreachable.join('; ')}`);
+      // A tenant the directory lists but that returned no stores: say so instead of silently dropping it.
+      const loaded = new Set(storeList.map((st) => st.tid));
+      const empty = asArray(tenantRows)
+        .filter((t) => t.is_active !== false && !loaded.has(String(t.tenant_id || '').toUpperCase()))
+        .map((t) => String(t.tenant_name || t.tenant_id).trim());
+      if (empty.length) {
+        setError((prev) => `${prev ? `${prev} · ` : ''}No stores loaded for ${empty.join(', ')} (its HO or order database did not answer).`);
+      }
+      storesRef.current = storeList;
       setTenants(asArray(tenantRows));
-      setTenantOf(Object.fromEntries(asArray(platformStores).map((p) => [codeKey(p.store_code), String(p.tenant_id || '').toUpperCase()])));
       setStores(storeList);
       setDefaults(dflt);
-      const names = storeList.map((st) => st.store_name);
+      const names = storeList.map((st) => st.key);
       names.forEach(loadHeader);
       Promise.all(names.map((n) => legacyApi.storeEngine(n)
         .then((r) => [n, r.engine, r.compare_mode || (r.compare_today_previous ? 'TODAY' : 'NONE'), r.order_defaults])
@@ -735,7 +852,7 @@ export function LegacyOrderPage() {
     } finally {
       if (alive.current) setLoading(false);
     }
-  }, [loadHeader, attachJobs]);
+  }, [loadHeader, attachJobs, crossHo, dirTenants, dirStores, hoIds, hoNorm, allJobs]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -743,18 +860,17 @@ export function LegacyOrderPage() {
   // without pressing Refresh.
   useEffect(() => {
     const t = setInterval(() => {
-      legacyApi.jobs().then(attachJobs).catch(() => {});
+      allJobs().then(attachJobs).catch(() => {});
       legacyApi.eveningSchedule().then((sch) => { if (alive.current) setSchedule(sch); }).catch(() => {});
     }, JOBS_REFRESH_MS);
     return () => clearInterval(t);
-  }, [attachJobs]);
+  }, [attachJobs, allJobs]);
 
   const startOne = useCallback(async (name, acknowledge) => {
     const c = cfgRef.current[name] || {};
     patchRun(name, { state: 'starting', message: '', job: null });
     try {
-      const { job_id: jobId } = await legacyApi.startOrderProcess({
-        store_name: name,
+      const { job_id: jobId } = await legacyApi.startOrderProcess(name, {
         // null = the store's saved engine / the server's store-or-warehouse
         // default (sending 13/18 to a warehouse would bypass its 32/35 profile).
         engine: c.engine || null,
@@ -766,6 +882,9 @@ export function LegacyOrderPage() {
         compare_mode: compareRef.current[name] || null,
         notify_group: c.notify !== false,
         fast_rule: typeof c.fast === 'boolean' ? c.fast : null,
+        // The grid's fast min / max days (untouched = the store's saved 8/10).
+        fast_min_days: positiveInt(c.fastMin),
+        fast_max_days: positiveInt(c.fastMax),
       });
       patchRun(name, { state: 'running' });
       const job = await watch(jobId, name);
@@ -810,21 +929,27 @@ export function LegacyOrderPage() {
   const groups = useMemo(() => {
     const byTenant = new Map();
     stores.forEach((st) => {
-      // OrderNMC.Stores.tenant_id first: a store code can exist under two tenants (.32 SMA).
-      const tid = (st.tenant_id && String(st.tenant_id).toUpperCase()) || tenantOf[codeKey(st.store_name)] || UNMAPPED;
-      if (!byTenant.has(tid)) byTenant.set(tid, []);
-      byTenant.get(tid).push(st);
+      if (!byTenant.has(st.tid)) byTenant.set(st.tid, []);
+      byTenant.get(st.tid).push(st);
     });
     const nameOf = (tid) => (tid === UNMAPPED
       ? 'Not in platform'
       : String(tenants.find((t) => String(t.tenant_id).toUpperCase() === tid)?.tenant_name || 'Unknown tenant').trim());
+    // Listed tenants with no stores still get a chip (count 0) so a missing one is visible.
+    asArray(tenants).forEach((t) => {
+      const tid = String(t.tenant_id || '').toUpperCase();
+      if (tid && t.is_active !== false && !byTenant.has(tid)) byTenant.set(tid, []);
+    });
     return [...byTenant.entries()]
       .map(([tid, list]) => ({ tid, name: nameOf(tid), stores: list }))
       .sort((a, b) => (a.tid === UNMAPPED) - (b.tid === UNMAPPED) || a.name.localeCompare(b.name));
-  }, [stores, tenantOf, tenants]);
+  }, [stores, tenants]);
 
   const visibleGroups = tenantFilter === 'all' ? groups : groups.filter((g) => g.tid === tenantFilter);
-  const visibleNames = visibleGroups.flatMap((g) => g.stores.map((st) => st.store_name));
+  const visibleNames = visibleGroups.flatMap((g) => g.stores.map((st) => st.key));
+  // Warehouse stock is per tenant: Push needs one tenant (the picked chip, or the only one shown).
+  const pushTenant = visibleGroups.length === 1 && visibleGroups[0].tid !== UNMAPPED ? visibleGroups[0].tid : '';
+  const pushTenantName = visibleGroups.length === 1 ? visibleGroups[0].name : '';
   const toRun = visibleNames.filter((n) => selected.has(n) && !BUSY.has(run[n]?.state));
   const warned = visibleNames.filter((n) => run[n]?.state === 'warning');
   const counts = useMemo(() => {
@@ -838,7 +963,14 @@ export function LegacyOrderPage() {
   }, [run]);
 
   const warehouses = new Set(asArray(defaults?.warehouse_stores).map(codeKey));
-  const isWarehouse = (name) => warehouses.has(codeKey(name));
+  const isWarehouse = (key) => warehouses.has(codeKey(keyName(key)));
+  // The evening and Saturday schedules live in HO's main order database, so
+  // only its stores can be in them (a regular Saturday order skips the warehouse).
+  const mainDbStores = stores.filter((st) => st.default_db !== false);
+  const scheduleStores = {
+    evening: mainDbStores.map((st) => st.store_name),
+    saturday: mainDbStores.filter((st) => !isWarehouse(st.key)).map((st) => st.store_name),
+  };
   // The store's saved default (set via "Save as default") wins over the
   // global/warehouse one -- these are the values Order Process actually
   // falls back to when the per-run field is left untouched, so the inputs
@@ -852,6 +984,8 @@ export function LegacyOrderPage() {
     const c = cfg[name];
     if (!c) return false;
     if (c.engine || typeof c.fast === 'boolean') return true;
+    const f = fastRules[name] || FAST_DEFAULT;
+    if ((c.fastMin && Number(c.fastMin) !== Number(f.min_days)) || (c.fastMax && Number(c.fastMax) !== Number(f.max_days))) return true;
     const checks = [['minDays', minDefault(name)], ['maxDays', maxDefault(name)], ['recencyDays', recencyDefault(name)]];
     return checks.some(([field, effective]) => c[field] != null && c[field] !== '' && Number(c[field]) !== Number(effective));
   };
@@ -884,18 +1018,24 @@ export function LegacyOrderPage() {
       max_days: c.maxDays !== undefined && c.maxDays !== '' ? Number(c.maxDays) : maxDefault(name),
       recency_days: c.recencyDays !== undefined && c.recencyDays !== '' ? Number(c.recencyDays) : recencyDefault(name),
     };
+    const fastNow = { ...FAST_DEFAULT, ...(fastRules[name] || {}) };
+    const fastNext = { ...fastNow, min_days: positiveInt(c.fastMin) ?? fastNow.min_days, max_days: positiveInt(c.fastMax) ?? fastNow.max_days };
     try {
       await legacyApi.setOrderDefaults(name, payload);
       setSavedDefaults((cur) => ({ ...cur, [name]: payload }));
+      if (!isWarehouse(name) && fastChanged(fastNow, fastNext)) {
+        const saved = await legacyApi.setFastRule(name, fastNext);
+        setFastRules((cur) => ({ ...cur, [name]: saved || fastNext }));
+      }
       setCfg((cur) => {
         const next = { ...cur };
         if (next[name]) {
-          const { minDays, maxDays, recencyDays, ...rest } = next[name];
+          const { minDays, maxDays, recencyDays, fastMin, fastMax, ...rest } = next[name];
           if (Object.keys(rest).length) next[name] = rest; else delete next[name];
         }
         return next;
       });
-      flashToast(`✓ Default saved for ${name}`);
+      flashToast(`✓ Default saved for ${keyName(name)}`);
     } catch (err) {
       flashToast(err.message || 'Could not save the default.', 'err');
     }
@@ -906,12 +1046,12 @@ export function LegacyOrderPage() {
   // this overwrites a permanently stored configuration, not just a draft.
   const resetStoreDefaults = async (name) => {
     // eslint-disable-next-line no-alert
-    if (!window.confirm(`Reset ${name}'s saved Min/Max/Recency back to the system default?\n\nThis clears the store's own configured values -- it does not affect the saved engine or compare mode.`)) return;
+    if (!window.confirm(`Reset ${keyName(name)}'s saved Min/Max/Recency back to the system default?\n\nThis clears the store's own configured values -- it does not affect the saved engine or compare mode.`)) return;
     try {
       await legacyApi.setOrderDefaults(name, { min_days: null, max_days: null, recency_days: null });
       setSavedDefaults((cur) => ({ ...cur, [name]: { min_days: null, max_days: null, recency_days: null } }));
       resetRunCfg(name);
-      flashToast(`✓ ${name} reset to system defaults`);
+      flashToast(`✓ ${keyName(name)} reset to system defaults`);
     } catch (err) {
       flashToast(err.message || 'Could not reset the default.', 'err');
     }
@@ -934,7 +1074,7 @@ export function LegacyOrderPage() {
       return;
     }
     // eslint-disable-next-line no-alert
-    if (!window.confirm(`Reset the saved Min/Max/Recency default for ${overridden.length} store${overridden.length === 1 ? '' : 's'} back to the system default?\n\n${overridden.join(', ')}\n\nThis overwrites permanently saved store configuration.`)) {
+    if (!window.confirm(`Reset the saved Min/Max/Recency default for ${overridden.length} store${overridden.length === 1 ? '' : 's'} back to the system default?\n\n${overridden.map(keyName).join(', ')}\n\nThis overwrites permanently saved store configuration.`)) {
       return;
     }
     try {
@@ -962,15 +1102,15 @@ export function LegacyOrderPage() {
   // existing job-watch/status-column machinery, so progress shows per row
   // exactly like a Generate job.
   const pushStockAll = async () => {
-    if (pushingStock) return;
+    if (pushingStock || !pushTenant) return;
     // eslint-disable-next-line no-alert
-    if (!window.confirm("Push this tenant's warehouse stock into every other active store's SupplierStock now?\n\nEach store runs as its own background job (same as Stock update), skipping any store with a job already running.")) return;
+    if (!window.confirm(`Push ${pushTenantName}'s warehouse stock into every other active ${pushTenantName} store's SupplierStock now?\n\nEach store runs as its own background job (same as Stock update), skipping any store with a job already running.`)) return;
     setPushingStock(true);
     setError('');
     try {
-      const result = await legacyApi.stockUpdateAll(null);
-      result.started.forEach((s) => patchRun(s.store_name, { state: 'running', message: '' }));
-      result.started.forEach((s) => watch(s.job_id, s.store_name));
+      const result = await legacyApi.stockUpdateAll(pushTenant);
+      result.started.forEach((s) => patchRun(storeKey(pushTenant, s.store_name), { state: 'running', message: '' }));
+      result.started.forEach((s) => watch(s.job_id, storeKey(pushTenant, s.store_name)));
       const parts = [`Started for ${result.started.length} store${result.started.length === 1 ? '' : 's'} from ${result.source_store}`];
       if (result.skipped.length) parts.push(`skipped ${result.skipped.length} (${result.skipped.map((s) => s.store_name).join(', ')})`);
       flashToast(`✓ ${parts.join(' · ')}`, result.skipped.length ? 'warn' : 'ok');
@@ -983,7 +1123,8 @@ export function LegacyOrderPage() {
 
   const generate = (names) => {
     if (!names.length) return;
-    const list = names.map((n) => `${n}  (${COMPARE_LABEL[compareToday[n] || 'NONE']})`).join('\n');
+    const groupOf = (n) => groups.find((g) => g.tid === (keyTenant(n) || UNMAPPED))?.name;
+    const list = names.map((n) => `${keyName(n)}${groupOf(n) ? ` · ${groupOf(n)}` : ''}  (${COMPARE_LABEL[compareToday[n] || 'NONE']})`).join('\n');
     // eslint-disable-next-line no-alert
     if (!window.confirm(`Generate a new order for ${names.length} store${names.length > 1 ? 's' : ''}?\n\n${list}\n\nEach store runs Order Process (sync + order) on the HO backend.${ackWarnings ? '\nWarnings (stale order / pending assignment) are acknowledged for this batch.' : ''}`)) return;
     setError('');
@@ -998,19 +1139,20 @@ export function LegacyOrderPage() {
       title="Legacy Order"
       actions={
         <div className="lgo-head-tools">
-          <button type="button" className="ntm-button lgo-push-btn" onClick={pushStockAll} disabled={pushingStock || !stores.length}
-            title="Push this tenant's warehouse stock into every other active store's SupplierStock">
+          <button type="button" className="ntm-button lgo-push-btn" onClick={pushStockAll} disabled={pushingStock || !pushTenant}
+            title={pushTenant ? `Push ${pushTenantName}'s warehouse stock into every other active ${pushTenantName} store's SupplierStock` : 'Pick one tenant first: each tenant has its own warehouse'}>
             ☁ <span className="lgo-push-label">{pushingStock ? 'Pushing…' : 'Push Warehouse Stock to All Stores'}</span>
           </button>
           <button type="button" className="ntm-button" onClick={resetAllDefaults} disabled={!visibleNames.length}
             title="Clear unsaved edits, and (with confirmation) reset every visible store's saved Min/Max/Recency to the system default">
             ↺ Reset Defaults
           </button>
-          <span className={`lgo-count${schedule?.enabled ? ' lgo-ok' : ''}`} title="Evening (second) order - change in Settings">
+          <button type="button" className={`lgo-count lgo-count-btn${schedule?.enabled ? ' lgo-ok' : ''}`} title="Evening (second) order - open its schedule"
+            onClick={() => setSchedulesTab('evening')}>
             Evening order: {scheduleRunning(schedule) ? 'running' : schedule ? fmtNextRun(schedule.next_run) : '…'}
-          </span>
+          </button>
           <button type="button" className="ntm-button" onClick={() => setSettingsOpen(true)} disabled={!stores.length}>⚙ Settings</button>
-          <button type="button" className="ntm-button" onClick={() => setMorningOpen(true)} title="One order per store every morning, started by the store coming online">🌅 Morning auto</button>
+          <button type="button" className="ntm-button" onClick={() => setSchedulesTab('week')} title="Morning, evening and Saturday orders: weekly plan, triggers and stores">🗓 Schedules</button>
         </div>
       }
       dense
@@ -1072,7 +1214,7 @@ export function LegacyOrderPage() {
               <th title="Min days of cover (blank = store/warehouse default)">Min</th>
               <th title="Max days of cover (blank = store/warehouse default)">Max</th>
               <th title="Only products sold in the last N days are ordered">Recency</th>
-              <th title="Fast-mover rule for this run: the top products by bills get the store's fast days plan (8/10) instead of Min/Max. Ticked = the store's saved setting; change it for this run only.">⚡ Fast</th>
+              <th title="Fast-mover rule for this run: the top products by bills get the fast days plan (F-min / F-max, default 8/10) instead of Min/Max, and products whose stock already covers F-min days are left out of the order. Ticked = the store's saved setting; change the tick or the days for this run, or Save them as the store default.">⚡ Fast (F-min / F-max)</th>
               <th className="lgo-left">Current order</th>
               <th title="How Order Process compares the new order. Saved for the store.">Compare mode</th>
               <th className="lgo-left lgo-status-col">Status</th>
@@ -1081,7 +1223,7 @@ export function LegacyOrderPage() {
           </thead>
           <tbody>
             {visibleGroups.map((g) => {
-              const names = g.stores.map((st) => st.store_name);
+              const names = g.stores.map((st) => st.key);
               const idle = names.filter((n) => !BUSY.has(run[n]?.state));
               const allOn = idle.length > 0 && idle.every((n) => selected.has(n));
               return [
@@ -1094,7 +1236,8 @@ export function LegacyOrderPage() {
                   </td>
                 </tr>,
                 ...g.stores.map((st) => {
-                  const name = st.store_name;
+                  const name = st.key;
+                  const label = st.display_name || st.store_name;
                   const entry = run[name];
                   const busy = BUSY.has(entry?.state);
                   const c = cfg[name] || {};
@@ -1104,17 +1247,17 @@ export function LegacyOrderPage() {
                   return (
                     <tr key={name} className={`lgo-row${logStore === name ? ' lgo-selected' : ''}`} onClick={() => setLogStore(name)}>
                       <td className="lgo-check-col" onClick={(e) => e.stopPropagation()}>
-                        <input type="checkbox" aria-label={`Select ${name}`} checked={selected.has(name)} disabled={busy} onChange={(e) => toggle([name], e.target.checked)} />
+                        <input type="checkbox" aria-label={`Select ${label}`} checked={selected.has(name)} disabled={busy} onChange={(e) => toggle([name], e.target.checked)} />
                       </td>
                       <td className="lgo-left lgo-store">
-                        <strong>{name}</strong>
+                        <strong>{label}</strong>
                         {compares(compareToday[name]) && <span className="lgo-cmp" title={COMPARE_LABEL[compareToday[name]]}>⇄</span>}
                       </td>
                       <td className="lgo-left">
                         {warehouse ? <span className="lgo-tag lgo-tag-wh">Warehouse</span> : agent ? <span className="lgo-tag lgo-tag-agent">Agent</span> : <span className="lgo-tag">LAN</span>}
                       </td>
                       <td className="lgo-left" onClick={(e) => e.stopPropagation()}>
-                        <select aria-label={`${name} engine`} value={c.engine || ''} disabled={busy} onChange={(e) => patchCfg(name, { engine: e.target.value })}>
+                        <select aria-label={`${label} engine`} value={c.engine || ''} disabled={busy} onChange={(e) => patchCfg(name, { engine: e.target.value })}>
                           <option value="">{`Saved · ${ENGINE_LABEL[engines[name]] || '…'}`}</option>
                           <option value="LEGACY">Legacy</option>
                           <option value="RULEBOOK">Rule book</option>
@@ -1123,7 +1266,7 @@ export function LegacyOrderPage() {
                       <td className="lgo-left" onClick={(e) => e.stopPropagation()}>
                         {agent ? (
                           <select
-                            aria-label={`${name} order source`}
+                            aria-label={`${label} order source`}
                             value="agent"
                             disabled
                             title="This store has no direct DB connection -- its agent pushes data to NEXORA_PLATFORM.sync.*, which is always relayed into the central copy before Order Process runs. The Source choice has no effect for an agent-synced store, so it's fixed here rather than offering options that would silently be ignored."
@@ -1131,7 +1274,7 @@ export function LegacyOrderPage() {
                             <option value="agent">Agent sync (fixed)</option>
                           </select>
                         ) : (
-                          <select aria-label={`${name} order source`} value={c.mode || 'local'} disabled={busy} title={warehouse ? "Remote live isn't available for a warehouse: order_warehouse.sql reads a StoreName column only the central copy has, so there is no branch-schema equivalent." : ''} onChange={(e) => patchCfg(name, { mode: e.target.value })}>
+                          <select aria-label={`${label} order source`} value={c.mode || 'local'} disabled={busy} title={warehouse ? "Remote live isn't available for a warehouse: order_warehouse.sql reads a StoreName column only the central copy has, so there is no branch-schema equivalent." : ''} onChange={(e) => patchCfg(name, { mode: e.target.value })}>
                             <option value="local">Local copy</option>
                             {!warehouse && <option value="remote">Remote live</option>}
                             <option value="nexora">Nexora live</option>
@@ -1146,7 +1289,7 @@ export function LegacyOrderPage() {
                             <input
                               className={`lgo-num${overridden ? ' lgo-num-override' : ''}`}
                               inputMode="numeric"
-                              aria-label={`${name} ${field}`}
+                              aria-label={`${label} ${field}`}
                               value={c[field] ?? String(effective)}
                               disabled={busy}
                               title={overridden ? `This run only. Saved default: ${effective}` : ''}
@@ -1163,9 +1306,20 @@ export function LegacyOrderPage() {
                           return (
                             <label className={`lgo-inline lgo-fast${typeof c.fast === 'boolean' && c.fast !== savedFast ? ' lgo-num-override' : ''}`}
                               title={`${f ? `Top ${f.top_n} products → ${f.min_days}/${f.max_days} days` : 'Fast-mover rule'}${typeof c.fast === 'boolean' && c.fast !== savedFast ? ` · this run only (saved: ${savedFast ? 'on' : 'off'})` : ' · saved setting'}`}>
-                              <input type="checkbox" aria-label={`${name} fast-mover rule`} checked={on} disabled={busy}
+                              <input type="checkbox" aria-label={`${label} fast-mover rule`} checked={on} disabled={busy}
                                 onChange={(e) => patchCfg(name, { fast: e.target.checked === savedFast ? undefined : e.target.checked })} />
-                              {f ? `${f.min_days}/${f.max_days}` : ''}
+                              {[['fastMin', f?.min_days ?? FAST_DEFAULT.min_days, 'fast min days'], ['fastMax', f?.max_days ?? FAST_DEFAULT.max_days, 'fast max days']].map(([field, saved, what], i) => (
+                                <React.Fragment key={field}>
+                                  {i === 1 && <span className="lgo-muted">/</span>}
+                                  <input
+                                    className={`lgo-num lgo-num-fast${c[field] && Number(c[field]) !== Number(saved) ? ' lgo-num-override' : ''}`}
+                                    inputMode="numeric" aria-label={`${label} ${what}`} value={c[field] ?? String(saved)}
+                                    disabled={busy || !on}
+                                    title={`${what === 'fast min days' ? 'Fast min (F-min)' : 'Fast max (F-max)'} days. With the box ticked, products whose stock already covers F-min days are left out of the order.`}
+                                    onChange={(e) => patchCfg(name, { [field]: e.target.value.replace(/\D/g, '').slice(0, 2) })}
+                                  />
+                                </React.Fragment>
+                              ))}
                             </label>
                           );
                         })()}
@@ -1176,11 +1330,17 @@ export function LegacyOrderPage() {
                             #{head.order_no ?? head.order_id}
                             <span className="lgo-muted"> · {fmtStamp(head.order_datetime)}</span>
                             {isToday(head.order_datetime) && <span className="lgo-tag lgo-tag-today">today</span>}
+                            <div className="lgo-muted lgo-order-meta">
+                              {head.min_days != null && head.max_days != null ? `${head.min_days}/${head.max_days} days` : ''}
+                              {head.engine ? ` · ${ENGINE_LABEL[head.engine] || head.engine}` : ''}
+                              {head.fast_days ? ` · ⚡ ${head.fast_days}` : ''}
+                              {head.run_type ? ` · ${head.run_type}` : ''}
+                            </div>
                           </span>
                         ) : <span className="lgo-muted">—</span>}
                       </td>
                       <td onClick={(e) => e.stopPropagation()}>
-                        <select aria-label={`${name} compare mode`} value={compareToday[name] || 'NONE'} disabled={busy}
+                        <select aria-label={`${label} compare mode`} value={compareToday[name] || 'NONE'} disabled={busy}
                           onChange={(e) => changeCompareMode(name, e.target.value)}>
                           {COMPARE_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                         </select>
@@ -1226,29 +1386,32 @@ export function LegacyOrderPage() {
 
       <div className="lgo-log">
         <div className="lgo-log-head">
-          {logStore ? <>Task log · <strong>{logStore}</strong>{logEntry?.job?.kind ? <span className="lgo-muted"> · {logEntry.job.kind}</span> : null}{logEntry?.job ? <span className="lgo-muted"> · from {jobOrigin(logEntry.job)}</span> : null}</> : 'Task log · click a store'}
+          {logStore ? <>Task log · <strong>{keyName(logStore)}</strong>{logEntry?.job?.kind ? <span className="lgo-muted"> · {logEntry.job.kind}</span> : null}{logEntry?.job ? <span className="lgo-muted"> · from {jobOrigin(logEntry.job)}</span> : null}</> : 'Task log · click a store'}
         </div>
         <div className="lgo-log-body">
+          {/* Newest first: the outcome (error / warning), then the latest log line. */}
+          {logEntry?.job?.error && <div className="lgo-log-line lgo-bad">{logEntry.job.error}</div>}
+          {logEntry?.job?.warning && <div className="lgo-log-line lgo-warn">{logEntry.job.warning}</div>}
           {logLines.length
-            ? logLines.slice(-60).map((line, i) => (
+            ? logLines.slice(-60).reverse().map((line, i) => (
               <div key={i} className="lgo-log-line"><span className="lgo-muted">{fmtStamp(line.at)}</span> {line.message}</div>
             ))
             : <div className="lgo-muted">{logStore ? (logEntry?.message || 'No task run yet for this store.') : ''}</div>}
-          {logEntry?.job?.error && <div className="lgo-log-line lgo-bad">{logEntry.job.error}</div>}
-          {logEntry?.job?.warning && <div className="lgo-log-line lgo-warn">{logEntry.job.warning}</div>}
         </div>
       </div>
 
       {cardStore && statusText(run[cardStore]) && (
-        <StatusCard name={cardStore} entry={run[cardStore]} onContinue={() => enqueue([cardStore], true)} onClose={() => setCardStore(null)} />
+        <StatusCard name={keyName(cardStore)} entry={run[cardStore]} onContinue={() => enqueue([cardStore], true)} onClose={() => setCardStore(null)} />
       )}
 
-      {morningOpen && (
-        <MorningOrderDialog
-          load={legacyApi.morningSchedules}
-          save={legacyApi.saveMorningSchedule}
-          retry={legacyApi.retryMorningStore}
-          onClose={() => setMorningOpen(false)}
+      {schedulesTab && (
+        <OrderSchedulesDialog
+          api={legacyApi}
+          initialTab={schedulesTab}
+          eveningStores={scheduleStores.evening}
+          saturdayStores={scheduleStores.saturday}
+          onEveningSaved={setSchedule}
+          onClose={() => setSchedulesTab('')}
         />
       )}
 

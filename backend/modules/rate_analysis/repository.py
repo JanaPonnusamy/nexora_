@@ -119,3 +119,23 @@ def sales_qty(codes, date_from, date_to):
         return {(s.upper(), int(c)): float(q or 0) for s, c, q in cur.fetchall()}
     finally:
         conn.close()
+
+
+def current_stock(codes):
+    """Live stock (loose units) per (store_id, product_code), summed over
+    batches -- same source as the Stock Availability module (sync.Batches)."""
+    codes = list({(str(s).upper(), int(c)) for s, c in codes})
+    if not codes:
+        return {}
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        _load_codes(cur, codes)
+        cur.execute(
+            """SELECT CAST(b.store_id AS VARCHAR(36)), b.ProductCode, SUM(CASE WHEN b.Stock > 0 THEN b.Stock ELSE 0 END)
+                 FROM sync.Batches b
+                 JOIN #rc ON #rc.store_id = b.store_id AND #rc.ProductCode = b.ProductCode
+                GROUP BY b.store_id, b.ProductCode""")
+        return {(s.upper(), int(c)): float(q or 0) for s, c, q in cur.fetchall()}
+    finally:
+        conn.close()

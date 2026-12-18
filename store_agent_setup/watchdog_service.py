@@ -30,6 +30,7 @@ import win32service
 import win32serviceutil
 
 from . import WATCHDOG_DISPLAY_NAME, WATCHDOG_SERVICE_NAME, WATCHDOG_VERSION
+from .daily_log import DailyLogStream
 from .service_manager import ServiceManager
 
 POLL_SECONDS = 60
@@ -51,7 +52,7 @@ def _redirect_logs(root):
     try:
         logs = root / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        stream = open(logs / "watchdog.log", "a", buffering=1, encoding="utf-8")
+        stream = DailyLogStream(logs / "watchdog.log")
         stream.write(f"\n==== watchdog start {datetime.now().isoformat()} ====\n")
         sys.stdout = stream
         sys.stderr = stream

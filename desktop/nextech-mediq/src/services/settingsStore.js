@@ -13,8 +13,20 @@ const SETTINGS_KEY = 'nextechMediq.settings';
 // .80 is the platform HO (owner decision 2026-11-29): MediQ signs in there and
 // the platform forwards each request to the HO that owns the selected tenant
 // (.73 Nathan, .32 SMS/Success) -- see services/hoRouting.js.
-export const DEFAULT_LAN_URL = 'http://192.168.10.80:8000';
-export const DEFAULT_PUBLIC_URL = 'http://122.252.246.181:8443';
+// Opened in a normal browser (the multi-HO web portal served by .80 at /mediq/)
+// there is no Electron bridge: call the same origin that served the page.
+const WEB_ORIGIN = (() => {
+  try {
+    const w = globalThis.window;
+    if (!w || w.nextechMediq || !/^https?:$/.test(w.location.protocol)) return '';
+    if (import.meta.env?.DEV) return '';
+    return w.location.origin;
+  } catch {
+    return '';
+  }
+})();
+export const DEFAULT_LAN_URL = WEB_ORIGIN || 'http://192.168.10.80:8000';
+export const DEFAULT_PUBLIC_URL = WEB_ORIGIN || 'http://122.252.246.181:8445';
 export const DEFAULT_API_BASE_URL = DEFAULT_LAN_URL;
 
 function sanitizeUrl(value) {
@@ -35,6 +47,7 @@ export function defaultSettings() {
     // HO that owns the selected tenant (platform HO routing) and the HO this
     // PC's last pinned tenant user signed in through (tried first next time).
     hoId: '',
+    onSelf: false,
     loginHoHint: '',
   };
 }
@@ -44,7 +57,11 @@ export function loadSettings() {
     const raw = window.localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaultSettings();
     const parsed = JSON.parse(raw);
-    return { ...defaultSettings(), ...parsed };
+    const merged = { ...defaultSettings(), ...parsed };
+    // Web portal: addresses saved by an older build (e.g. a LAN-only HO) must
+    // never override the server that actually served this page.
+    if (WEB_ORIGIN) Object.assign(merged, { apiBaseUrl: WEB_ORIGIN, lanUrl: WEB_ORIGIN, publicUrl: WEB_ORIGIN });
+    return merged;
   } catch {
     return defaultSettings();
   }

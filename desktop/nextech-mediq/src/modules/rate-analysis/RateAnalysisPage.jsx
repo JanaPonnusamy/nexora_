@@ -14,6 +14,7 @@
 // legacyOrderService.js functions (tenantId comes from useAuth(), not from a
 // settings prop or session argument).
 import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import {
@@ -21,9 +22,11 @@ import {
   rateEngineVariantsUpload, rateEngineProductsSuggest, rateEngineVariantsSearch,
   rateEngineNmwActivity, rateEngineNmwActivityExcel,
   rateEngineVarianceReport, rateEngineVarianceReportExcel,
+  rateEngineGenericProducts, rateEngineGenericProductsExportZip,
 } from '../../services/legacyOrderService.js';
 import { fmtCell, parseQuoteLine, toNum } from './rateAnalysisView.js';
 import './rateAnalysis.css';
+import { useBusyCard } from '../../ui/pulse/busyCard.jsx';
 
 const TABS = [
   { id: 'quote', label: 'Quote Compare & Order' },
@@ -31,6 +34,8 @@ const TABS = [
   { id: 'diff', label: 'Rate Difference' },
   { id: 'nmw', label: 'NMW vs SMS/Success (Super Admin)' },
   { id: 'nmwActivity', label: 'NMW 90-Day Activity (Super Admin)' },
+  { id: 'generic', label: 'Generic Products - NMW Lowest (Super Admin)' },
+  { id: 'genericAnalysis', label: 'Generic Analysis (Admin Reports)' },
 ];
 const MAX_ROWS = 1000;
 const iso = (d) => d.toISOString().slice(0, 10);
@@ -46,7 +51,7 @@ function saveBlob(blob, filename) {
 
 const num = toNum;
 
-function ResultView({ result, onExcel, busy }) {
+export function ResultView({ result, onExcel, busy }) {
   const [sheetIdx, setSheetIdx] = useState(0);
   const [filter, setFilter] = useState('');
   useEffect(() => { setSheetIdx(0); setFilter(''); }, [result]);
@@ -183,6 +188,7 @@ function NmwVarianceTab() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  useBusyCard(exporting, 'Exporting rate analysis…');
   const [result, setResult] = useState(null);
 
   const autoSelect = (results) => {
@@ -470,6 +476,7 @@ function NmwActivityTab() {
   const [days, setDays] = useState(90);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  useBusyCard(exporting, 'Exporting…');
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
 
@@ -513,14 +520,122 @@ function NmwActivityTab() {
   );
 }
 
+// Generic-products report: NMW's lowest cost per product/month as the base
+// price vs every real SMS or Success purchase line in that month --
+// monthwise + product-wise loss, MRP checked (flagged, never assumed equal
+// to the NMW benchmark). Excel export is a ZIP of one workbook PER STORE
+// (owner: "each store in separate files"), not one combined file.
+function GenericProductsTab() {
+  const [tenant, setTenant] = useState('SMS');
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  const [month, setMonth] = useState(''); // '' = whole year
+  const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  useBusyCard(exporting, 'Preparing per-store Excel files…');
+  const [error, setError] = useState('');
+  const [result, setResult] = useState(null);
+
+  const fetchIt = async () => {
+    setError(''); setLoading(true);
+    try {
+      setResult(await rateEngineGenericProducts(tenant, year, month || undefined));
+    } catch (err) {
+      setError(err.message || 'Request failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const exportZip = async () => {
+    setExporting(true);
+    try {
+      const { blob, filename } = await rateEngineGenericProductsExportZip(tenant, year, month || undefined);
+      saveBlob(blob, filename);
+    } catch (err) {
+      setError(err.message || 'Export failed');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const asSheets = result && {
+    title: `Generic Products - NMW lowest vs ${result.tenant} - ${month ? `${year}-${String(month).padStart(2, '0')}` : year}`,
+    notes: [
+      `YTD total loss: ${result.ytd_total_loss?.toLocaleString('en-IN')}. Base price = NMW's LOWEST real unit cost for this product in the same month (the achievable floor), not a median.`,
+      `${result.mrp_mismatch_count} line(s) MRP-mismatched against the NMW benchmark, ${result.mrp_unknown_count} line(s) MRP unknown (MRP is checked, never assumed equal).`,
+      `Matched ${result.matched_line_count} of ${result.line_count} lines to an NMW benchmark (${(result.match_rate * 100).toFixed(1)}%).`,
+    ],
+    sheets: [
+      { name: 'Top 25 Products', columns: [
+        { key: 'product_code', label: 'Code' }, { key: 'product_name', label: 'Product', width: 34 },
+        { key: 'total_loss', label: 'Total Loss', format: 'money' },
+      ], rows: result.top_products.map((p) => ({ product_code: p.product_code, product_name: p.product_name, total_loss: p.total_loss })) },
+      { name: 'Monthwise', columns: [
+        { key: 'ym', label: 'Month' }, { key: 'store', label: 'Store' },
+        { key: 'qty', label: 'Qty', format: 'num1' }, { key: 'loss', label: 'Loss', format: 'money' },
+      ], rows: result.monthwise },
+      { name: `${(result.group_field || 'bill_no').replace('_', ' ')}-wise Detail`, columns: [
+        { key: 'bill_no', label: 'Bill No' }, { key: 'batch_code', label: 'Batch' }, { key: 'grn_date', label: 'Date', format: 'date' },
+        { key: 'store', label: 'Store' }, { key: 'product_code', label: 'Code' }, { key: 'product_name', label: 'Product', width: 34 },
+        { key: 'mrp', label: 'MRP', format: 'money' }, { key: 'nmw_mrp', label: 'NMW MRP', format: 'money' },
+        { key: 'mrp_mismatch', label: 'MRP Mismatch?' }, { key: 'qty', label: 'Qty', format: 'num1' },
+        { key: 'actual_cost', label: 'Actual Cost', format: 'money' }, { key: 'nmw_lowest_cost', label: 'NMW Lowest Cost', format: 'money' },
+        { key: 'nmw_rate_source', label: 'NMW Rate Source', width: 30 }, { key: 'loss', label: 'Loss', format: 'money' },
+      ], rows: result.bill_rows },
+    ],
+  };
+
+  return (
+    <>
+      <div className="trp-bar rta-bar">
+        <label className="trp-field">Tenant
+          <select value={tenant} onChange={(e) => setTenant(e.target.value)}>
+            <option value="SMS">SMS (bill-wise)</option>
+            <option value="SUCCESS">Success (batch-wise)</option>
+          </select>
+        </label>
+        <NumField label="Year" value={year} onChange={setYear} min={2020} max={2100} />
+        <label className="trp-field">Month (optional)
+          <select value={month} onChange={(e) => setMonth(e.target.value)}>
+            <option value="">Whole year</option>
+            {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+              <option key={m} value={m}>{new Date(2000, m - 1, 1).toLocaleString('en-IN', { month: 'long' })}</option>
+            ))}
+          </select>
+        </label>
+        <div className="trp-actions">
+          <button type="button" className="ntm-button ntm-button--primary" disabled={loading} onClick={fetchIt}>
+            {loading ? 'Working…' : `Generate ${tenant} report`}
+          </button>
+          <button type="button" className="ntm-button ntm-button--secondary" disabled={exporting} onClick={exportZip}>
+            {exporting ? 'Preparing…' : 'Download per-store Excel (.zip)'}
+          </button>
+        </div>
+      </div>
+      {error && <div className="status-line error">{error}</div>}
+      {asSheets && <ResultView result={asSheets} onExcel={exportZip} busy={exporting} />}
+      {!result && !loading && (
+        <div className="empty-state">
+          Pick a tenant (SMS or Success) and a period, then Generate. NMW's lowest cost per product/month is the base
+          price; a higher purchase anywhere in {tenant} that period is a traceable loss. The Excel download gives one
+          workbook per store in a zip, not a combined file.
+        </div>
+      )}
+    </>
+  );
+}
+
 export function RateAnalysisPage() {
   const { tenantId } = useAuth();
-  const [tab, setTab] = useState('quote');
+  const [searchParams] = useSearchParams();
+  const initialTab = TABS.some((t) => t.id === searchParams.get('tab')) ? searchParams.get('tab') : 'quote';
+  const [tab, setTab] = useState(initialTab);
   const [suppliers, setSuppliers] = useState([]);
   const [supLoading, setSupLoading] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  useBusyCard(exporting, 'Exporting…');
   const [results, setResults] = useState({});
   const [lastRequest, setLastRequest] = useState({});
 
@@ -542,6 +657,11 @@ export function RateAnalysisPage() {
   const [dateFrom, setDateFrom] = useState(iso(new Date(today.getFullYear(), today.getMonth() - 2, 1)));
   const [dateTo, setDateTo] = useState(iso(today));
   const [gapPct, setGapPct] = useState(20);
+  // generic analysis tab (Admin Reports)
+  const [gaPeriodMode, setGaPeriodMode] = useState('current_month');
+  const [gaYear, setGaYear] = useState(today.getFullYear());
+  const [gaMonth, setGaMonth] = useState(today.getMonth() + 1);
+  const [gaBenchmarkDays, setGaBenchmarkDays] = useState(45);
 
   const [supRequested, setSupRequested] = useState(false);
   useEffect(() => {
@@ -702,13 +822,50 @@ export function RateAnalysisPage() {
         </div>
       )}
 
+      {tab === 'genericAnalysis' && (
+        <div className="trp-bar rta-bar">
+          <label className="trp-field">Period
+            <select value={gaPeriodMode} onChange={(e) => setGaPeriodMode(e.target.value)}>
+              <option value="current_month">Current month</option>
+              <option value="last_90">Last 90 days</option>
+              <option value="month">Single month</option>
+            </select>
+          </label>
+          {gaPeriodMode === 'month' && (
+            <>
+              <NumField label="Year" value={gaYear} onChange={setGaYear} min={2020} max={2100} />
+              <label className="trp-field">Month
+                <select value={gaMonth} onChange={(e) => setGaMonth(Number(e.target.value))}>
+                  {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                    <option key={m} value={m}>{new Date(2000, m - 1, 1).toLocaleString('en-IN', { month: 'long' })}</option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
+          <NumField label="Best-rate window (days)" value={gaBenchmarkDays} onChange={setGaBenchmarkDays} min={7} max={365} />
+          <div className="trp-actions">
+            <button type="button" className="ntm-button ntm-button--primary" disabled={loading}
+              onClick={() => run('generic-analysis', {
+                tenant_id: tenantId, period_mode: gaPeriodMode,
+                year: gaPeriodMode === 'month' ? gaYear : undefined,
+                month: gaPeriodMode === 'month' ? gaMonth : undefined,
+                benchmark_days: days(gaBenchmarkDays, 45),
+              })}>{loading ? 'Working…' : 'Run analysis'}</button>
+          </div>
+        </div>
+      )}
+
       {tab === 'nmw' && <NmwVarianceTab />}
       {tab === 'nmwActivity' && <NmwActivityTab />}
+      {tab === 'generic' && <GenericProductsTab />}
 
-      {!['nmw', 'nmwActivity'].includes(tab) && error && <div className="status-line error">{error}</div>}
-      {!['nmw', 'nmwActivity'].includes(tab) && (result ? <ResultView result={result} onExcel={exportExcel} busy={exporting} />
+      {!['nmw', 'nmwActivity', 'generic'].includes(tab) && error && <div className="status-line error">{error}</div>}
+      {!['nmw', 'nmwActivity', 'generic'].includes(tab) && (result ? <ResultView result={result} onExcel={exportExcel} busy={exporting} />
         : !loading && <div className="empty-state">{tab === 'quote'
           ? 'Paste the quoted list, press "Match products", check the matches, then "Compare & order".'
+          : tab === 'genericAnalysis'
+          ? 'Pick a period and best-rate window, then Run analysis.'
           : 'Choose suppliers and press Show.'}</div>)}
     </PageLayout>
   );

@@ -1,0 +1,218 @@
+// RG (warehouse-purchase supplier) product detail — the stock client's
+// Supplier Stock Analysis layout: an info bar, then ONE ROW PER STORE with
+// product/stock, a 4-month trend chart, batches, purchase history and billing
+// history. Data = /supplier-stock-analysis/products/{code}/dashboard (all
+// stores, mapped), plus the warehouse "sent" figures from the RG analysis row.
+import React, { useEffect, useMemo, useState } from 'react';
+import { apiGet } from '../../api/client.js';
+
+const TIMEOUT = 240000;
+const DETAIL_CACHE = new Map(); // reopening a product within 5 min is instant
+const DETAIL_TTL_MS = 5 * 60 * 1000;
+const MATCH_LABEL = { mapped: 'Mapped', name: 'Same name', fuzzy: 'Similar name' };
+const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 1 });
+const n = (v) => (v === null || v === undefined || v === '' ? '-' : inr.format(Number(v)));
+const dmy = (v) => {
+  if (!v) return '-';
+  const [y, m, d] = String(v).slice(0, 10).split('-');
+  return `${d}/${m}/${y.slice(2)}`;
+};
+const mon = (v) => {
+  if (!v) return '-';
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? '-' : `${d.toLocaleString('en-US', { month: 'short' })}-${String(d.getFullYear()).slice(-2)}`;
+};
+const ageDays = (v) => {
+  if (!v) return null;
+  const t = new Date(v).getTime();
+  return Number.isNaN(t) ? null : Math.max(0, Math.round((Date.now() - t) / 86400000));
+};
+
+const GRID = '26px minmax(150px,0.9fr) minmax(190px,1fr) minmax(165px,0.8fr) minmax(250px,1.2fr) minmax(230px,1.1fr)';
+const SECTION = {
+  product: '#334155', trend: '#334155', batches: '#a16207', purchase: '#0e7490', billing: '#b91c1c',
+};
+const STORE_COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#a855f7', '#06b6d4', '#ef4444'];
+
+const panel = { background: '#0f2a3a', color: '#e6f1f5', borderRadius: 8, fontSize: 11 };
+const cellTable = { width: '100%', borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' };
+const th = { fontSize: 10, textAlign: 'right', color: '#e2e8f0', background: '#12384d', padding: '2px 4px', fontWeight: 700, textTransform: 'uppercase', position: 'static', cursor: 'default', borderBottom: '1px solid #1e5570' };
+const td = { textAlign: 'right', padding: '2px 4px', whiteSpace: 'nowrap' };
+
+function lastMonths(count = 4) {
+  const out = [];
+  const d = new Date();
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const x = new Date(d.getFullYear(), d.getMonth() - i, 1);
+    out.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`);
+  }
+  return out;
+}
+
+function Trend({ rows }) {
+  // The monthly roll-up has no row for a month with no movement: show every
+  // one of the last 4 months, carrying the previous month's stock forward.
+  const sorted = [...rows].sort((a, b) => String(a.month).localeCompare(String(b.month)));
+  let carry = 0;
+  const months = lastMonths(4);
+  sorted.filter((r) => r.month < months[0]).forEach((r) => { carry = Number(r.stock) || 0; });
+  const filled = months.map((m) => {
+    const hit = sorted.find((r) => r.month === m);
+    if (hit) { carry = Number(hit.stock) || 0; return hit; }
+    return { month: m, stock: carry, purchase_qty: 0, transfer_in_qty: 0, sale_qty: 0, transfer_out_qty: 0 };
+  });
+  rows = filled;
+  const bars = (r) => [
+    { v: (r.purchase_qty || 0) + (r.transfer_in_qty || 0), c: '#3b82f6', t: 'Purchase' },
+    { v: (r.sale_qty || 0) + (r.transfer_out_qty || 0), c: '#22c55e', t: 'Sale + transfer out' },
+    { v: r.stock || 0, c: '#ef4444', t: 'Stock' },
+  ];
+  const data = months.map((m) => ({ m, b: bars(rows.find((r) => r.month === m) || {}) }));
+  const max = Math.max(1, ...data.flatMap((d) => d.b.map((x) => x.v)));
+  const W = 250; const H = 92; const gw = W / data.length; const bw = Math.min(14, (gw - 8) / 3);
+  return (
+    <svg width="100%" viewBox={`0 0 ${W} ${H + 16}`} role="img" aria-label="4-month stock, purchase and sale">
+      {data.map((d, i) => (
+        <g key={d.m} transform={`translate(${i * gw + (gw - bw * 3) / 2},0)`}>
+          {d.b.map((x, j) => {
+            const h = Math.max(x.v ? 2 : 0, (x.v / max) * (H - 12));
+            return (
+              <g key={x.t}>
+                <rect x={j * bw} y={H - h} width={bw - 1} height={h} fill={x.c}><title>{`${d.m} ${x.t}: ${n(x.v)}`}</title></rect>
+                {x.v ? <text x={j * bw + bw / 2} y={H - h - 2} fontSize="8" textAnchor="middle" fill="#e6f1f5">{n(x.v)}</text> : null}
+              </g>
+            );
+          })}
+          <text x={(bw * 3) / 2} y={H + 11} fontSize="8" textAnchor="middle" fill="#94a3b8">{d.m}</text>
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+function Tbl({ head, rows, empty }) {
+  if (!rows.length) return <div style={{ opacity: 0.6, padding: 8 }}>{empty}</div>;
+  return (
+    <table style={cellTable}>
+      <thead><tr>{head.map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
+      <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} style={td}>{c}</td>)}</tr>)}</tbody>
+    </table>
+  );
+}
+
+function StoreRow({ store, color, sent, dash }) {
+  const by = (list) => (list || []).filter((r) => r.store_id === store.store_id);
+  const mv = by(dash.movement);
+  // Only batches that still hold stock; with none, just the most recent batch.
+  const allBatches = by(dash.batches);
+  const inStock = allBatches.filter((b) => Number(b.stock) > 0).sort((a, b) => String(a.expirydate).localeCompare(String(b.expirydate)));
+  const lastBatch = [...allBatches].sort((a, b) => String(b.grndate).localeCompare(String(a.grndate)))[0];
+  const batches = (inStock.length ? inStock : (lastBatch ? [lastBatch] : [])).slice(0, 6);
+  // The latest month's stock bar is the live stock, so chart and batches agree.
+  const liveMv = (() => {
+    const cur = new Date().toISOString().slice(0, 7);
+    const live = Number(store.total_stock) || 0;
+    if (!mv.some((r) => r.month === cur)) return [...mv, { month: cur, stock: live, purchase_qty: 0, transfer_in_qty: 0, sale_qty: 0, transfer_out_qty: 0 }];
+    return mv.map((r) => (r.month === cur ? { ...r, stock: live } : r));
+  })();
+  const purchases = by(dash.purchases).slice(0, 6);
+  const sales = by(dash.sales).slice(0, 6);
+  const unit = store.unit_description || (store.sale_unit ? `${store.sale_unit}` : '-');
+  return (
+    <div style={{ ...panel, display: 'grid', gridTemplateColumns: GRID, borderLeft: `3px solid ${color}`, marginBottom: 6, minHeight: 112 }}>
+      <div style={{ writingMode: 'vertical-rl', textOrientation: 'upright', letterSpacing: 2, fontWeight: 700, color, textAlign: 'center', padding: '4px 0' }}>
+        {store.store_code}
+      </div>
+      <div style={{ padding: 6 }}>
+        <div style={{ background: '#164e63', borderRadius: 4, padding: '4px 8px', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+          <span>
+            {store.product_name || <i>not matched here</i>}
+            {store.store_match_status === 'fuzzy' ? (
+              <b title={`${MATCH_LABEL.fuzzy}: matched by name similarity (not in Product Mapping) -- check it is the same product`}
+                style={{ marginLeft: 6, fontSize: 10, color: '#fbbf24' }}>≈ fuzzy</b>
+            ) : null}
+          </span>
+          <span style={{ whiteSpace: 'nowrap' }}>{unit} &nbsp; <b style={{ color: '#4ade80' }}>{n(store.total_stock)}</b></span>
+        </div>
+        {sent ? <div style={{ marginTop: 6, opacity: 0.85 }}>Sent from NMW <b>{n(sent.sent)}</b> · period sales <b>{n(sent.sales)}</b></div> : null}
+      </div>
+      <div style={{ padding: 6 }}><Trend rows={liveMv} /></div>
+      <div style={{ padding: 6 }}>
+        <Tbl empty="No batches." head={['Exp', 'Stk', 'MRP', 'P.Age', 'S.Age']}
+          rows={batches.map((b) => [mon(b.expirydate), n(b.stock), n(b.mrp), n(ageDays(b.grndate)), n(ageDays(b.lastsaledate))])} />
+      </div>
+      <div style={{ padding: 6 }}>
+        <Tbl empty="No purchases." head={['Qty', 'Free', 'All Dis', 'Prod Dis%', 'GRN Date', 'Sup']}
+          rows={purchases.map((p) => [n(p.qty), n(p.free), n(p.overall_discount), n(p.discount), dmy(p.grndate), String(p.supplier || '').trim().slice(0, 3).toUpperCase()])} />
+      </div>
+      <div style={{ padding: 6 }}>
+        <Tbl empty="No bills." head={['Qty', 'Dis%', 'Date', 'Bill No', 'MRP']}
+          rows={sales.map((s) => [n(s.qty), n(s.discount), dmy(s.bill_date), s.bill_no, n(s.mrp)])} />
+      </div>
+    </div>
+  );
+}
+
+// One RG product across every store. `item` is a /supplier-purchase-analysis row.
+export function ProductStoreDetails({ tenantId, item }) {
+  const [dash, setDash] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    const key = `${tenantId}:${item.wh_store_id}:${item.product_code}`;
+    const hit = DETAIL_CACHE.get(key);
+    setError('');
+    if (hit && Date.now() - hit.at < DETAIL_TTL_MS) { setDash(hit.d); setBusy(false); return undefined; }
+    setDash(null);
+    setBusy(true);
+    apiGet(`/api/supplier-purchase-analysis/product-detail?tenant_id=${tenantId}&store_id=${item.wh_store_id}&product_code=${item.product_code}&months=4`, { timeoutMs: TIMEOUT })
+      .then((d) => { DETAIL_CACHE.set(key, { d, at: Date.now() }); if (live) setDash(d); })
+      .catch((e) => live && setError(e?.message || 'Could not load product detail'))
+      .finally(() => live && setBusy(false));
+    return () => { live = false; };
+  }, [tenantId, item.product_code, item.wh_store_id]);
+
+  const all = dash?.all_store_stock || [];
+  const ordered = useMemo(() => [...all].sort((a, b) => (a.store_code === 'NMW' ? -1 : b.store_code === 'NMW' ? 1 : 0)), [all]);
+  const matched = all.filter((s) => s.store_match_status !== 'unresolved' && s.store_code !== 'NMW').length;
+  const fuzzy = all.filter((s) => s.store_match_status === 'fuzzy').length;
+  const totalStock = all.reduce((t, s) => t + (Number(s.total_stock) || 0), 0);
+  const lastGrn = (dash?.purchases || []).map((p) => String(p.grndate || '')).sort().pop();
+  const soon = Date.now() + 180 * 86400000;
+  const nearExpiry = (dash?.batches || []).filter((b) => b.expirydate && new Date(b.expirydate).getTime() < soon && Number(b.stock) > 0).length;
+
+  return (
+    <div style={{ padding: '6px 2px', minWidth: 1050 }}>
+      <div style={{ ...panel, padding: '8px 12px', marginBottom: 6, display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline' }}>
+        <b style={{ fontSize: 15 }}>{item.product}</b>
+        <span style={{ opacity: 0.8 }}>Code: {item.product_code}</span>
+        <span>Matched across {matched} stores{fuzzy ? <b style={{ color: '#fbbf24' }}> ({fuzzy} by similar name)</b> : null}</span>
+        <span>Stock: <b>{n(totalStock)}</b></span>
+        <span>Last purchase: {dmy(lastGrn)}</span>
+        <span>Near expiry: {nearExpiry}</span>
+        <span style={{ opacity: 0.8 }}>RG received <b>{n(item.received)}</b> · sent <b>{n(item.despatched)}</b> · cover <b>{item.cover_days ?? '-'}</b> d</span>
+        {item.flag ? <b style={{ color: '#fbbf24' }}>{item.flag}</b> : null}
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: GRID, marginBottom: 4, fontSize: 11, fontWeight: 700, color: '#fff' }}>
+        <div />
+        <div style={{ background: SECTION.product, padding: '3px 8px' }}>PRODUCT <span style={{ float: 'right' }}>Unit &nbsp; Stock</span></div>
+        <div style={{ background: SECTION.trend, padding: '3px 8px' }}>SALES TREND</div>
+        <div style={{ background: SECTION.batches, padding: '3px 8px' }}>BATCHES</div>
+        <div style={{ background: SECTION.purchase, padding: '3px 8px' }}>PURCHASE HISTORY</div>
+        <div style={{ background: SECTION.billing, padding: '3px 8px' }}>BILLING HISTORY</div>
+      </div>
+      {busy ? <p>Loading product details…</p> : null}
+      {error ? <div role="alert" style={{ color: 'var(--ntm-error)' }}>{error}</div> : null}
+      {dash ? ordered.map((s, i) => (
+        <StoreRow key={s.store_id} store={s} color={STORE_COLORS[i % STORE_COLORS.length]} sent={item.stores?.[s.store_code]} dash={dash} />
+      )) : null}
+      <div style={{ fontSize: 11, opacity: 0.7 }}>
+        Chart: <span style={{ color: '#3b82f6' }}>■</span> purchase <span style={{ color: '#22c55e' }}>■</span> sale + transfer out <span style={{ color: '#ef4444' }}>■</span> stock (month-end; this month live). P.Age / S.Age = days since purchase / last sale.
+      </div>
+    </div>
+  );
+}
+
+export default ProductStoreDetails;

@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 // is the app's API call, so this file is identical in both desktop apps.
 
 const whyCache = new Map(); // `${store}|${code}` -> Promise
+const whyReady = new Map(); // `${store}|${code}` -> answer already in hand (shown on the first frame)
 
 const fmt = (v) => {
   const n = Number(v);
@@ -28,7 +29,9 @@ export function useOrderWhy(store, code, load) {
     let cancelled = false;
     const timer = setTimeout(() => {
       let p = whyCache.get(key);
-      if (!p) {
+      // A prefetch still on its way: ask again 'now' (detailQueue.js moves a
+      // queued one to the front, or re-asks if it was dropped).
+      if (!p || p.prefetch) {
         p = load(store, code);
         whyCache.set(key, p);
         if (whyCache.size > 300) whyCache.delete(whyCache.keys().next().value);
@@ -39,11 +42,32 @@ export function useOrderWhy(store, code, load) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   const current = state.key === key;
+  const ready = !current && key ? whyReady.get(key) : null;
+  if (ready) return { data: ready, error: '', loading: false };
   return { data: current ? state.data : null, error: current ? state.error : '', loading: Boolean(key) && !current };
 }
 
 // Clear cached answers (after a reload / new order run).
-export function invalidateOrderWhy() { whyCache.clear(); }
+export function invalidateOrderWhy() { whyCache.clear(); whyReady.clear(); }
+
+/** Preloaded card for a row (detailPreload.js). */
+export function seedOrderWhy(store, code, data) {
+  if (store && code != null && data) {
+    whyCache.set(`${store}|${code}`, Promise.resolve(data));
+    whyReady.set(`${store}|${code}`, data);
+    if (whyReady.size > 300) whyReady.delete(whyReady.keys().next().value);
+  }
+}
+
+/** Warm the next row's card. `load(store, code, 'later')` queues it behind the selected row. */
+export function prefetchOrderWhy(store, code, load) {
+  const key = store && code != null ? `${store}|${code}` : null;
+  if (!key || whyCache.has(key)) return;
+  const p = load(store, code, 'later');
+  p.prefetch = true;
+  whyCache.set(key, p);
+  p.then(() => { p.prefetch = false; }, () => { if (whyCache.get(key) === p) whyCache.delete(key); });
+}
 
 function oneLine(w) {
   if (w.engine === 'RULEBOOK') {

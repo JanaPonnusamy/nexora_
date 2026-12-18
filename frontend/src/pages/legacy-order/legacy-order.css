@@ -396,6 +396,7 @@
 
 .lo-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 0.82rem;
 }
@@ -987,7 +988,7 @@
 
 .qc-workspace {
   display: grid;
-  grid-template-columns: minmax(38rem, 1.45fr) minmax(25rem, 0.85fr);
+  grid-template-columns: minmax(22rem, 1.45fr) minmax(18rem, 0.85fr);
   gap: 1rem;
   align-items: stretch;
 }
@@ -1877,8 +1878,49 @@ select.qc-col-filter--select { padding: 0 0.25rem; }
   .qc-product-search { flex-basis: auto; min-width: 100%; }
   .qc-queue-count { display: flex; min-width: 0; border-top: 1px solid var(--bs-border-color); border-left: 0; }
   .qc-queue-count i { display: inline; width: 1px; background: var(--bs-border-color); }
-  .qc-keyboard-help { display: none; }
+  /* Only the hint text hides on mobile -- the Filters/Reset Pending buttons
+     stay in .qc-keyboard-help and must keep working (see OrderWorkspacePage). */
+  .qc-keyboard-hints { display: none; }
+  .qc-keyboard-help { flex-wrap: wrap; gap: 0.4rem; }
   .qc-empty-state, .qc-detail-empty { min-height: 16rem; padding: 1.5rem; }
+
+  /* Toolbar: wrap instead of forcing one scrolling row. */
+  .lo-merged-filter .ds-filter-bar { flex-wrap: wrap; overflow-x: visible; }
+
+  /* Bigger tap targets + no iOS input zoom. */
+  .lo-icon-btn { width: 2.5rem; height: 2.5rem; }
+  .qc-qty-input { font-size: 1rem; min-height: 2.5rem; }
+
+  /* Column-hiding is the mobile strategy (not horizontal scroll): keep only
+     #, Product Name, Or Qty, Stock, Pack/MinQty, Wanted -- the rest collapse.
+     Position-based since the grids share no per-column class beyond
+     lo-col-idx/lo-col-grow/lo-num. */
+  .qc-grid-scroll .lo-table { table-layout: auto; }
+  /* Qty Review (13 cols): hide Desc, Sls Qty, MRP, LR Date, LS Date, Max Qty, Txn Date. */
+  #qty-review-table th:nth-child(6), #qty-review-table td:nth-child(6),
+  #qty-review-table th:nth-child(7), #qty-review-table td:nth-child(7),
+  #qty-review-table th:nth-child(8), #qty-review-table td:nth-child(8),
+  #qty-review-table th:nth-child(9), #qty-review-table td:nth-child(9),
+  #qty-review-table th:nth-child(10), #qty-review-table td:nth-child(10),
+  #qty-review-table th:nth-child(11), #qty-review-table td:nth-child(11),
+  #qty-review-table th:nth-child(12), #qty-review-table td:nth-child(12) { display: none; }
+  /* Pending (11 cols): hide Sls Qty, Desc, MRP, LR Date, LS Date, Max Qty. */
+  #pending-table th:nth-child(5), #pending-table td:nth-child(5),
+  #pending-table th:nth-child(6), #pending-table td:nth-child(6),
+  #pending-table th:nth-child(7), #pending-table td:nth-child(7),
+  #pending-table th:nth-child(8), #pending-table td:nth-child(8),
+  #pending-table th:nth-child(9), #pending-table td:nth-child(9),
+  #pending-table th:nth-child(10), #pending-table td:nth-child(10) { display: none; }
+  /* Assigned (7 cols): hide MRP, Remarks -- keep Supplier visible. */
+  #assigned-table th:nth-child(5), #assigned-table td:nth-child(5),
+  #assigned-table th:nth-child(7), #assigned-table td:nth-child(7) { display: none; }
+  /* Review/By-Supplier (9 or 13 cols): hide Desc, Sls, MRP always; S.Stock/
+     Disc/Rack only exist in stock mode and hide too, keep MinQty. */
+  #workspace-table th:nth-child(6), #workspace-table td:nth-child(6),
+  #workspace-table th:nth-child(7), #workspace-table td:nth-child(7),
+  #workspace-table th:nth-child(8), #workspace-table td:nth-child(8) { display: none; }
+  #workspace-table.is-stock th:nth-child(5), #workspace-table.is-stock td:nth-child(5),
+  #workspace-table.is-stock th:nth-child(6), #workspace-table.is-stock td:nth-child(6) { display: none; }
 }
 
 /* ---- Short viewports (e.g. 1366x768 laptops) ----
@@ -2125,3 +2167,42 @@ select.qc-col-filter--select { padding: 0 0.25rem; }
 }
 @keyframes lo-live-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .lo-live-dot { animation: none; } }
+
+/* Grid view (same columns as MediQ / Stock Client) + fast-mover F-min/F-max. */
+.lo-view-toggle { display: inline-flex; gap: 6px; }
+.lo-grid-wrap { overflow-x: auto; border: 1px solid var(--bs-border-color); border-radius: 10px; margin-top: 10px; }
+.lo-grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+.lo-grid th { position: sticky; top: 0; background: var(--bs-tertiary-bg); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--bs-secondary-color); padding: 8px; text-align: center; white-space: nowrap; border-bottom: 1px solid var(--bs-border-color); }
+.lo-grid td { padding: 8px; text-align: center; border-bottom: 1px solid var(--bs-border-color); vertical-align: middle; }
+.lo-grid .lo-left { text-align: left; }
+.lo-grid select { font-size: 12.5px; padding: 3px 6px; border: 1px solid var(--bs-border-color); border-radius: 6px; background: var(--bs-body-bg); color: var(--bs-body-color); }
+.lo-grid tr.is-running td { background: var(--bs-primary-bg-subtle, rgba(13, 110, 253, 0.06)); }
+.lo-grid-group td { text-align: left; font-weight: 700; background: var(--bs-tertiary-bg); }
+.lo-grid-num { width: 50px; text-align: center; padding: 3px 4px; border: 1px solid var(--bs-border-color); border-radius: 6px; background: var(--bs-body-bg); color: var(--bs-body-color); }
+.lo-grid-status { max-width: 220px; }
+.lo-grid-actions { white-space: nowrap; }
+.lo-grid-actions .lo-btn { margin-left: 6px; }
+.lo-inline { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; }
+.lo-muted { color: var(--bs-secondary-color); }
+.lo-fast { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.lo-fast-pair { display: inline-flex; align-items: center; gap: 3px; }
+.lo-fast-num { width: 34px; text-align: center; padding: 2px 3px; border: 1px solid var(--bs-border-color); border-radius: 6px; background: var(--bs-body-bg); color: var(--bs-body-color); }
+.lo-fast-num:disabled { opacity: 0.45; }
+.lo-fast-num.lo-top-num { width: 48px; }
+.lo-fast.is-override, .lo-fast-num.is-override { outline: 2px solid var(--bs-warning, #ffc107); outline-offset: 1px; border-radius: 6px; }
+.lo-chip-wh { border-color: var(--bs-info, #0dcaf0); }
+.lo-chip-agent { border-color: var(--bs-warning, #ffc107); }
+.lo-order-cell .lo-chip { margin-left: 6px; }
+.lo-order-meta { display: block; font-size: 11px; color: var(--bs-secondary-color); margin-top: 2px; white-space: nowrap; }
+.lo-op-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12px; margin: 6px 0; }
+.lo-op-meta > span:first-child { color: var(--bs-secondary-color); font-size: 11px; text-transform: uppercase; }
+
+/* The generic `.lo-grid` (card grid) rule turned the store-operations <table>
+   into a CSS grid, detaching the header row from its columns. Restore table layout. */
+.lo-grid-wrap > table.lo-grid { display: table; grid-template-columns: none; gap: 0; }
+
+/* Header: let the action buttons wrap instead of overlapping each other and the title. */
+.legacy-order .lo-header { flex-wrap: wrap !important; align-items: flex-start; }
+.legacy-order .lo-header > div:first-child { flex: 1 1 280px; min-width: 0; }
+.legacy-order .lo-header .lo-actions { flex-wrap: wrap !important; justify-content: flex-end; flex: 1 1 auto; min-width: 0; }
+.legacy-order .lo-header .lo-actions .lo-btn { flex: 0 0 auto; white-space: nowrap; }

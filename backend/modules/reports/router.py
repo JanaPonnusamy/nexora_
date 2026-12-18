@@ -196,6 +196,78 @@ def supplier_stock_sales_excel(
     )
 
 
+@router.get("/rg-sales", response_model=ReportResult)
+def rg_life_sales(
+    tenant_id: str = Query(...),
+    store_id: Optional[str] = Query(None, description="Omit for every retail store of the tenant"),
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    view: str = Query("summary", description="summary | daily | products"),
+    measure: str = Query("value", description="Per-store columns: value | qty | margin"),
+    current_user: dict = Depends(get_current_user),
+):
+    """RG LIFESCIENCES sales with margin for a period: store summary, daily or
+    product-wise, for all stores (store-wise columns) or one store."""
+    if store_id:
+        assert_store_access(current_user, tenant_id, store_id)
+    else:
+        assert_tenant_access(current_user, tenant_id)
+    return rg_sales.sales_report(tenant_id, from_date, to_date, view, store_id, measure)
+
+
+def _rg_sales_result(current_user, tenant_id, store_id, from_date, to_date, view, measure):
+    if store_id:
+        assert_store_access(current_user, tenant_id, store_id)
+    else:
+        assert_tenant_access(current_user, tenant_id)
+    return rg_sales.sales_report(tenant_id, from_date, to_date, view, store_id, measure)
+
+
+@router.get("/rg-sales/image.png")
+def rg_life_sales_image(
+    tenant_id: str = Query(...),
+    store_id: Optional[str] = Query(None),
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    view: str = Query("summary"),
+    measure: str = Query("value"),
+    current_user: dict = Depends(get_current_user),
+):
+    """The RG Life Sales view as a PNG (download / WhatsApp)."""
+    result = _rg_sales_result(current_user, tenant_id, store_id, from_date, to_date, view, measure)
+    return Response(
+        content=rg_sales.sales_render(result),
+        media_type="image/png",
+        headers={"Content-Disposition": f'attachment; filename="{rg_sales.sales_image_name(result)}"'},
+    )
+
+
+@router.get("/rg-sales/settings")
+def rg_life_sales_settings(current_user: dict = Depends(get_current_user)):
+    """The MD's name + mobile the report is sent to."""
+    return rg_sales.sales_settings()
+
+
+@router.put("/rg-sales/settings")
+def save_rg_life_sales_settings(body: dict, current_user: dict = Depends(get_current_user)):
+    return rg_sales.save_sales_settings(body.get("md_name"), body.get("md_phone"), current_user.get("username"))
+
+
+@router.post("/rg-sales/send-md")
+def rg_life_sales_send_md(
+    tenant_id: str = Query(...),
+    store_id: Optional[str] = Query(None),
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    view: str = Query("summary"),
+    measure: str = Query("value"),
+    current_user: dict = Depends(get_current_user),
+):
+    """Send the view's image to the saved MD mobile from this server's WhatsApp."""
+    result = _rg_sales_result(current_user, tenant_id, store_id, from_date, to_date, view, measure)
+    return rg_sales.send_to_md(result)
+
+
 @router.get("/eyrus-7day/stores")
 def eyrus_stores(tenant_id: str = Query(...), current_user: dict = Depends(get_current_user)):
     """Retail stores for the RG 7-day sheet, each with its WhatsApp group."""

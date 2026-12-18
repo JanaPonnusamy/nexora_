@@ -23,7 +23,7 @@ from io import BytesIO
 
 import pandas as pd
 
-from modules.supplier_stock_analysis import repository
+from modules.supplier_stock_analysis import auto_map, repository
 # Reuse the proven scheme parser + total-row detector so both importers behave
 # identically.
 from modules.procurement.supplier_stock_import import parse_scheme, looks_total_row
@@ -374,6 +374,8 @@ def import_file(tenant_id, store_id, supplier_code, file_bytes, mapping, importe
     result = repository.replace_supplier_stock(
         tenant_id, store_id, supplier_code, rows, imported_by or "desktop-import"
     )
+    # Renumbered supplier codes land unmapped: map the certain ones now.
+    result.update(auto_map.auto_map_after_import(tenant_id, store_id, supplier_code))
     repository.save_excel_mapping(
         tenant_id, store_id, supplier_code,
         {source: _LEGACY_COLUMN[target] for source, target in (mapping or {}).items()
@@ -419,6 +421,9 @@ def import_file_bulk(tenant_id, supplier_code, file_bytes, mapping, store_ids=No
     }
     for store in stores:
         repository.save_excel_mapping(tenant_id, store["store_id"], supplier_code, legacy_columns)
+        if store["store_code"] in results:
+            results[store["store_code"]].update(
+                auto_map.auto_map_after_import(tenant_id, store["store_id"], supplier_code))
 
     return {
         "success": True,

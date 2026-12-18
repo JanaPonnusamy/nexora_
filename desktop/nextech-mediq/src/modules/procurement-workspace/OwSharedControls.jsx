@@ -287,10 +287,14 @@ export function OwSupplierPicker({ suppliers, value, onChange, loadError = '', l
   const inputRef = useRef(null);
   const listRef = useRef(null);
 
+  // Capture phase: runs before React's own handlers re-render. In the bubble
+  // phase the ▼ switch button had already unmounted (it shows only while the
+  // list is closed), so its click counted as "outside" and closed the list it
+  // had just opened -- picking another supplier did nothing (2026-12-11).
   useEffect(() => {
     function onDoc(e) { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false); }
-    document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
+    document.addEventListener('mousedown', onDoc, true);
+    return () => document.removeEventListener('mousedown', onDoc, true);
   }, []);
 
   // Name OR code, substring, case-insensitive on BOTH sides -- supplier codes
@@ -299,19 +303,23 @@ export function OwSupplierPicker({ suppliers, value, onChange, loadError = '', l
   // why "search by code" turned up nothing. Cap the rendered rows (hundreds of
   // suppliers per store) and keep the code visible so a code search is useful.
   const term = query.trim().toLowerCase();
-  // Require 2+ characters before showing any matches -- on focus/click the
-  // box opens with an empty query, and dumping the full few-hundred-row
-  // supplier list on screen before the user has typed anything to narrow it
-  // is just noise to scroll past.
+  // On focus/click with nothing typed the box lists the suppliers A-Z so one
+  // can be picked straight from the list; typing narrows it. Names starting
+  // with ~ or \ are closed suppliers in the store's master (owner 2026-12-15:
+  // NMA's list opened on "\THRAI…", "~ANAND…" and the real ones were out of
+  // reach): they go to the bottom.
   const filtered = useMemo(() => {
-    if (term.length < 2) return [];
+    const closed = (s) => /^[^A-Za-z0-9]/.test(String(s.supplier_name || '').trim());
+    const byName = (a, b) => Number(closed(a)) - Number(closed(b))
+      || String(a.supplier_name || '').trim().localeCompare(String(b.supplier_name || '').trim());
+    if (!term) return [...suppliers].sort(byName).slice(0, 300);
     const list = suppliers.filter((s) =>
       String(s.supplier_name || '').toLowerCase().includes(term)
       || owCodeKey(s.supplier_code).includes(term));
     // An exact code match goes to the top, so "94" lists code 94 before
     // 1094 / 458945 / 494 (which merely contain it).
-    list.sort((a, b) => Number(owIsExactCode(b.supplier_code, term)) - Number(owIsExactCode(a.supplier_code, term)));
-    return list.slice(0, 50);
+    list.sort((a, b) => Number(owIsExactCode(b.supplier_code, term)) - Number(owIsExactCode(a.supplier_code, term)) || byName(a, b));
+    return list.slice(0, 100);
   }, [suppliers, term]);
 
   // Reset the keyboard-active row whenever the result set or open-state changes.
@@ -374,6 +382,7 @@ export function OwSupplierPicker({ suppliers, value, onChange, loadError = '', l
         type="text"
         placeholder="Search supplier or code…"
         value={open ? query : (value?.supplier_name || '')}
+        onMouseDown={() => { if (!document.hasFocus()) window.nexoraDesktop?.refocus?.(); }}
         onFocus={(e) => { setOpen(true); setQuery(''); e.target.select(); }}
         onClick={(e) => { if (!open) { setOpen(true); setQuery(''); } e.target.select(); }}
         onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
@@ -420,7 +429,7 @@ export function OwSupplierPicker({ suppliers, value, onChange, loadError = '', l
           )}
           {!!suppliers.length && !filtered.length && (
             <li className="ow-supplier-empty">
-              {term.length < 2 ? 'Type at least 2 characters…' : 'No suppliers match.'}
+              No suppliers match.
             </li>
           )}
         </ul>

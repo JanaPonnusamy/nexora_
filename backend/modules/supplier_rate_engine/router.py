@@ -114,6 +114,129 @@ def product_monthwise(
 
 
 # --------------------------------------------------------------------------
+# Generic-products report: NMW's lowest cost per product/month as the base
+# price vs SMS or Success's real purchases, monthwise + product-wise loss,
+# MRP checked (flagged, not assumed) -- owner's 2026-12-07 request. Excel
+# export is split one workbook PER STORE inside a zip, not one combined
+# file, per the owner's explicit "each store in separate files" instruction.
+# --------------------------------------------------------------------------
+
+_GENERIC_BILL_COLS = [
+    {"key": "bill_no", "label": "Bill No"},
+    {"key": "batch_code", "label": "Batch"},
+    {"key": "grn_date", "label": "Date", "format": "date"},
+    {"key": "store", "label": "Store"},
+    {"key": "product_code", "label": "Code"},
+    {"key": "product_name", "label": "Product", "width": 34},
+    {"key": "mrp", "label": "MRP", "format": "money"},
+    {"key": "nmw_mrp", "label": "NMW MRP", "format": "money"},
+    {"key": "mrp_mismatch", "label": "MRP Mismatch?"},
+    {"key": "qty", "label": "Qty", "format": "num1"},
+    {"key": "actual_cost", "label": "Actual Cost", "format": "money"},
+    {"key": "nmw_lowest_cost", "label": "NMW Lowest Cost", "format": "money"},
+    {"key": "nmw_rate_source", "label": "NMW Rate Source", "width": 30},
+    {"key": "loss", "label": "Loss", "format": "money"},
+]
+
+
+def _generic_report_period(year: int, month: Optional[int]):
+    if month:
+        start = date(year, month, 1)
+        end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    else:
+        start, end = date(year, 1, 1), date(year + 1, 1, 1)
+    return start, min(end, date.today() + timedelta(days=1))
+
+
+def _generic_report_sheets(res: dict, bill_rows: list) -> list:
+    return [
+        {"name": "Top 25 Products", "columns": _PRODUCT_COLS,
+         "rows": [{"product_code": p["product_code"], "product_name": p["product_name"],
+                    "total_loss": p["total_loss"]} for p in res["top_products"]]},
+        {"name": "Monthwise", "columns": _MONTH_COLS, "rows": res["monthwise"]},
+        {"name": "Bill-wise Detail", "columns": _GENERIC_BILL_COLS, "rows": bill_rows},
+    ]
+
+
+@router.get("/generic-products/{tenant}")
+def generic_products_report(
+    tenant: str,
+    year: int = Query(default_factory=lambda: date.today().year),
+    month: Optional[int] = Query(default=None, ge=1, le=12, description="Omit for the whole year"),
+    current_user: dict = Depends(require_super_admin),
+):
+    """NMW's lowest cost per product/month as the base price vs every real
+    SMS or Success purchase line in the period -- monthwise + product-wise
+    loss, MRP checked. `tenant` is SMS or SUCCESS (never both at once -- see
+    nmw_nmc_shared_entity_separate_stock: their stock/sales/purchase stay
+    separate even where the legal entity is shared)."""
+    start, end = _generic_report_period(year, month)
+    try:
+        res = service.nmw_lowest_vs_store_tenant_loss(tenant, start, end)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return res
+
+
+@router.get("/generic-products/{tenant}/export")
+def generic_products_report_export(
+    tenant: str,
+    year: int = Query(default_factory=lambda: date.today().year),
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+    current_user: dict = Depends(require_super_admin),
+):
+    """Same report as generic_products_report, as a ZIP of one .xlsx PER
+    STORE (owner: 'each store in separate files'), plus one All-Stores
+    workbook for a quick combined look."""
+    import zipfile
+
+    start, end = _generic_report_period(year, month)
+    try:
+        res = service.nmw_lowest_vs_store_tenant_loss(tenant, start, end)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    tenant = tenant.upper()
+    period_label = f"{year}-{month:02d}" if month else str(year)
+    notes = [
+        f"YTD total loss: {res['ytd_total_loss']:,.2f}. Generated {res['generated_at']}.",
+        "Base price = NMW's LOWEST real unit cost for this product in the same month (not median) -- "
+        "the achievable floor price, so any higher purchase elsewhere in the period is a traceable loss.",
+        f"MRP is checked against the NMW benchmark line's own MRP, never assumed equal: "
+        f"{res['mrp_mismatch_count']} line(s) MRP-mismatched, {res['mrp_unknown_count']} line(s) MRP unknown.",
+        f"Cost-ratio outliers beyond {service.OUTLIER_RATIO_HIGH}x / below {service.OUTLIER_RATIO_LOW}x excluded "
+        "as likely pack-size mismatches. Internal transfers (InvoiceSeries='TI') excluded.",
+    ]
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        all_stores_wb = excel.build_workbook({
+            "title": f"Generic Products - NMW lowest vs {tenant} - All Stores - {period_label}",
+            "notes": notes,
+            "sheets": _generic_report_sheets(res, res["bill_rows"]),
+        })
+        zf.writestr(f"{tenant}_AllStores_{period_label}.xlsx", all_stores_wb)
+
+        by_store = service.split_bill_rows_by_store(res["bill_rows"])
+        for store, store_rows in by_store.items():
+            store_agg = service.aggregate_loss(store_rows)
+            store_res = {**store_agg, "top_products": store_agg["top_products"], "monthwise": store_agg["monthwise"]}
+            wb = excel.build_workbook({
+                "title": f"Generic Products - NMW lowest vs {tenant} - {store} - {period_label}",
+                "notes": notes,
+                "sheets": _generic_report_sheets(store_res, store_rows),
+            })
+            safe_store = re.sub(r"[^A-Za-z0-9 _.-]", "_", store)
+            zf.writestr(f"{tenant}_{safe_store}_{period_label}.xlsx", wb)
+
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(), media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="GenericProducts_{tenant}_{period_label}.zip"'},
+    )
+
+
+# --------------------------------------------------------------------------
 # Reusable engine v2: upload reference list -> NMW variant picker -> select
 # variants + tenant -> single-tenant report. No AI involved at any step.
 # --------------------------------------------------------------------------

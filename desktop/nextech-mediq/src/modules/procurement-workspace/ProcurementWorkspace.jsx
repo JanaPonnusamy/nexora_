@@ -38,7 +38,11 @@ import {
   CoverCell, FastMoversCard, TransferCell, TransfersCard, setCoverRule, useOpenTransfers, useOrderCover,
 } from './coverTransfers.jsx';
 import { legacyCreateTransfer } from '../../services/legacyOrderService.js';
+import { legacyAiQty } from '../../services/legacyOrderService.js';
+import { isSuperAdmin } from '../../navigation/access.js';
 import { StoreTrendsPanel } from './storeTrends.jsx';
+import { DETAIL_GET, detailFetch, dropPrefetch } from './detailQueue.js';
+import { forgetPreloaded, useDetailChanges, useDetailPreload } from './detailPreload.js';
 import { SupplierCompareBadge, SupplierCompareCard, useSupplierCompare } from './supplierCompare.jsx';
 import WebPanel from './webPanel.jsx';
 import { SiteCheckBar, SiteMark, useSiteCheck } from './siteCheckBar.jsx';
@@ -57,7 +61,10 @@ import OrderMailSentCard from './OrderMailSentCard.jsx';
 import { OrderWhyCard, OrderWhyDialog, invalidateOrderWhy, useOrderWhy } from './OrderWhy.jsx';
 import { PageTitleIcon } from '../../ui/PageTitleIcon.jsx';
 import { PriceMark, PriceSummaryChip, PriceWhyDialog } from './priceCheck.jsx';
+import { AiWhyCard, aiForSupplier, aiGap, aiWhy, aiWithOffer, wholeAiItems } from './aiQtyWhy.jsx';
 import { OwExportCard, OwSupplierPicker, OW_EXPORT_COLUMN_DEFS } from './OwSharedControls.jsx';
+import { useBusyCard } from '../../ui/pulse/busyCard.jsx';
+import { PulseMonitor } from '../../ui/pulse/PulseMonitor.jsx';
 import {
   owDefaultExportSettings, readOwExportSettings, writeOwExportSettings, owExportDateFolder, owSaveExport,
   owSafeFileName, owSafePathSegment,
@@ -124,7 +131,8 @@ const PW_PROCESSES = [
 // Website (owner 2026-11-04): the open, unassigned products checked one by one
 // on the supplier's own site in the Sites panel (siteCheckBar.jsx).
 const PW_SUPPLIER_MODES = [['history', 'History'], ['stock', 'Live Stock'], ['all', 'All products'], ['site', 'Website']];
-const PW_PRODUCT_TYPES = ['All', 'Pharma', 'Non Pharma'];
+const PW_EXPORT_NAME_TAG = { stock: 'Live Stock', all: 'All Products', site: 'Website' };
+const PW_PRODUCT_TYPES =['All', 'Pharma', 'Non Pharma'];
 const PW_STATE_LABEL = { pending: 'Not Reviewed', checked: 'Reviewed', rejected: 'Rejected', assigned: 'Assigned', closed: 'Closed' };
 const PW_DETAIL_TABS = [['summary', 'Summary'], ['history', 'History'], ['decisions', 'Decisions']];
 // Skip modes -- the platform's skipModes.ts codes (backend repository.
@@ -144,16 +152,23 @@ const PW_COLUMNS = [
   // Pack, Desc, Sls Qty, MRP, LRD, LSD, Max Qty, Wanted, then supplier extras.
   { key: 'state', label: 'State', fixed: true },
   { key: 'qty', label: 'Or Qty', width: 88, align: 'right', fixed: true },
-  // Fast-mover cover rule (owner 2026-11-29): which plan the line uses --
-  // normal (13/18) or fast (8/10) -- and a click switches it; plus the packs
-  // coming by store transfer from another store's non-moving stock.
-  { key: 'cover', label: 'Cover', width: 74, align: 'center', title: 'Days plan of the line: normal (13/18) or ⚡ fast mover (8/10). Click to switch.' },
   { key: 'xfer', label: 'Transfer', width: 90, title: 'Packs coming from another store (store transfer request)' },
   // Export remark, next to the final qty (owner 2026-11-04): fills with the
   // offer the qty matches ("9+1"), or the operator types a short note
   // ("12%"). Export file only -- never saved to the order.
   { key: 'xremark', label: 'Remark', menu: 'Export remark', width: 64,
     title: 'Export remark: goes into the order export only, not saved to the order. Fills with the offer the qty matches (9+1); type up to 10 characters (12%, 9+1)' },
+  // Org Qty sits just before AI Qty so the two read side by side (AI review).
+  { key: 'org', label: 'Org Qty', width: 60, align: 'right', title: 'Original order qty from the order process' },
+  // AI suggested qty (backend modules/ai_order_qty): forecast sales over the
+  // order's cover days minus stock and pending (last order sent to a supplier,
+  // not received yet). Read-only; super admin only (owner 2026-12-09).
+  { key: 'ai', label: 'AI Qty', width: 56, align: 'right',
+    title: 'AI suggested qty (packs): forecast sales for the cover days minus stock and pending orders' },
+  // AI review (owner 2026-12-10): AI Qty minus Org Qty, and the main reason
+  // in a few words (the row panel shows the full working, aiQtyWhy.jsx).
+  { key: 'aidiff', label: 'AI−Org', width: 56, align: 'right', title: 'AI Qty minus Org Qty (packs): red = AI orders less, green = AI orders more' },
+  { key: 'aiwhy', label: 'AI Why', menu: 'AI reason', width: 140, title: 'Main reason for the AI qty; select the row for the full working' },
   { key: 'stock', label: 'Stock', width: 52, align: 'right' },
   // The picked supplier's live stock + its offer sit right after Stock
   // (owner 2026-11-04), so both are read together with the store's stock.
@@ -176,12 +191,16 @@ const PW_COLUMNS = [
   { key: 'remarks', label: 'Remarks', menu: 'Order remarks', width: 130 },
   // Optional extras (off by default; ticked in ⚙ settings).
   { key: 'code', label: 'Code', width: 64, align: 'right', title: 'Product code' },
-  { key: 'org', label: 'Org Qty', width: 60, align: 'right', title: 'Original order qty from the order process' },
   { key: 'diff', label: 'Diff', width: 54, align: 'right', title: 'Or Qty minus Org Qty' },
   { key: 'type', label: 'Type', width: 76, title: 'Pharma / Non Pharma' },
   { key: 'offerpat', label: 'Last Offer', width: 64, align: 'right', title: 'Last free-qty offer seen in purchases (base + free)' },
   { key: 'lrddate', label: 'Last GRN', width: 68, align: 'right', title: 'Last received date' },
   { key: 'lsddate', label: 'Last Sale', width: 68, align: 'right', title: 'Last sale date' },
+  // Fast-mover cover rule (owner 2026-11-29): which plan the line uses --
+  // at the far right (owner 2026-12-10: not beside Or Qty) --
+  // normal (13/18) or fast (8/10) -- and a click switches it; plus the packs
+  // coming by store transfer from another store's non-moving stock.
+  { key: 'cover', label: 'Cover', width: 74, align: 'center', title: 'Days plan of the line: normal (13/18) or ⚡ fast mover (8/10). Click to switch.' },
   // Last column: the assigned supplier (owner ruling) -- it shows itself as
   // soon as any listed row is assigned (empty columns hide).
   { key: 'supplier', label: 'Supplier', width: 150 },
@@ -196,10 +215,12 @@ const PW_TAIL_KEYS = ['act'];
 const PW_MOVABLE_KEYS = PW_COLUMNS.map((c) => c.key).filter((k) => !PW_LEAD_KEYS.includes(k) && !PW_TAIL_KEYS.includes(k));
 const PW_OPTIONAL_COLUMNS = PW_COLUMNS.filter((c) => !c.fixed);
 // Wanted is optional (off by default, owner ruling) -- enable it in ⚙.
-const PW_DEFAULT_COLUMNS = ['cover', 'xfer', 'xremark', 'offer', 'pack', 'stock', 'sstock', 'soffer', 'sls', 'lsd', 'lrd', 'mrp', 'disc', 'minqty', 'rack', 'supplier'];
+const PW_DEFAULT_COLUMNS = ['cover', 'xfer', 'xremark', 'ai', 'aidiff', 'aiwhy', 'offer', 'pack', 'stock', 'sstock', 'soffer', 'sls', 'lsd', 'lrd', 'mrp', 'disc', 'minqty', 'rack', 'supplier'];
 // Columns added after people saved their own column list: switched on once
 // for them too (they can still untick them in ⚙).
-const PW_ADDED_COLUMNS = [['nexora.desktop.pwCoverColsAdded', ['cover', 'xfer']]];
+const PW_ADDED_COLUMNS = [['nexora.desktop.pwCoverColsAdded', ['cover', 'xfer']], ['nexora.desktop.pwAiColAdded', ['ai']], ['nexora.desktop.pwAiWhyColsAdded', ['aidiff', 'aiwhy']]];
+// Shown to a super admin only (the AI Qty trial).
+const PW_AI_KEYS = new Set(['ai', 'aidiff', 'aiwhy']);
 // Shown on an empty list (nothing to probe for data yet).
 const PW_EMPTY_LIST_COLUMNS = new Set(['xremark', 'offer', 'pack', 'unit', 'stock', 'sls', 'lsd', 'lrd', 'mrp', 'maxqty', 'wanted']);
 const PW_ROW_HEIGHT = { compact: 28, normal: 32, large: 38 };
@@ -208,7 +229,14 @@ const PW_NOTE_MAX = 10;
 const PW_NOTES_PREFIX = 'nexora.desktop.pwExportRemarks::';
 // Product (the one flexible column) never shrinks below this; past it the
 // grid scrolls sideways inside its own box instead of hiding the name.
-const PW_PRODUCT_MIN = 100;
+const PW_PRODUCT_MIN = 170;
+// Column spacing (⚙ settings, owner 2026-12-10): Tight (default) narrows
+// the cell padding and these columns; a width the operator set still wins.
+const PW_SPACINGS = [['tight', 'Tight'], ['normal', 'Normal']];
+const PW_TIGHT_WIDTHS = {
+  sno: 44, qty: 70, cover: 62, xfer: 76, xremark: 48, org: 52, ai: 44, aidiff: 50, aiwhy: 116,
+  stock: 46, sstock: 52, soffer: 50, pack: 40, sls: 50, mrp: 58, lrd: 36, lsd: 36, maxqty: 50, disc: 40, minqty: 50,
+};
 
 const PW_STATUS_STYLES = [['tick', 'Tick'], ['text', 'Text']];
 const PW_GEAR_PATH = 'M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7 7 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.47.47 0 0 0-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61l-2.01-1.58ZM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2Z';
@@ -263,7 +291,7 @@ function pwState(row, reviewedHere) {
 
 function pwQty(value) {
   if (value === null || value === undefined || value === '') return '—';
-  const n = Number(value);
+  const n = Number(value) + 0; // no "-0"
   return Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—';
 }
 function pwMoney(value) {
@@ -320,6 +348,40 @@ function pwHasValue(row, key) {
   if (key === 'offerpat') return Number(row.raw?.LastOfferFreeQty) > 0;
   const v = row[key];
   return v !== null && v !== undefined && v !== '';
+}
+
+// AI mode: more than one earlier order of the product sent to a supplier and
+// not received yet (backend _mark_pending) -- warn before ordering again.
+function PendingOrdersCard({ rows, name }) {
+  const open = rows.filter((h) => Number(h.PendingQty) > 0);
+  if (open.length < 2) return null;
+  const total = open.reduce((t, h) => t + Number(h.PendingQty || 0), 0);
+  return (
+    <div className="pw-pending-card" role="alert">
+      <div className="pw-pending-head">
+        <span className="pw-pending-icon" aria-hidden="true">⏳</span>
+        <strong className="pw-pending-name" title={name}>{name}</strong>
+        <span className="pw-pending-text">{open.length} earlier orders not received yet</span>
+        <span className="pw-pending-total">{pwQty(total)} packs pending</span>
+      </div>
+      <div className="pw-pending-list">
+        <table>
+          <thead><tr><th>Ordered on</th><th>Supplier</th><th className="ow-num">Ordered</th><th className="ow-num">Received</th><th className="ow-num">Pending</th></tr></thead>
+          <tbody>
+            {open.map((h, i) => (
+              <tr key={i}>
+                <td>{pwDate(h.OrderDate)}</td>
+                <td className="pw-pending-sup" title={h.Orsupplier || ''}>{pwCleanName(h.Orsupplier) || '—'}</td>
+                <td className="ow-num">{pwQty(h.Orqty)}</td>
+                <td className="ow-num">{pwQty(h.ReceivedQty)}</td>
+                <td className="ow-num"><b>{pwQty(h.PendingQty)}</b></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 }
 
 // Row height / weight follow the operator's Order Workspace layout settings.
@@ -431,7 +493,13 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   // showing the operator's value, they retry in the background, and export /
   // finalize wait until every one is saved -- otherwise the HO's OLD qty
   // would be assigned and sent to the supplier.
-  const [unsaved, setUnsaved] = useState({});
+  // Kept on this PC too (owner 2026-12-10): a restart while the HO is
+  // unreachable keeps the queued changes and sends them when it is back.
+  const [unsaved, setUnsaved] = useState(() => {
+    const saved = pwLoad('nexora.desktop.pwUnsaved', {});
+    return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  });
+  useEffect(() => { pwSave('nexora.desktop.pwUnsaved', unsaved); }, [unsaved]);
   const unsavedRef = useRef(unsaved);
   unsavedRef.current = unsaved;
   const [assigningKey, setAssigningKey] = useState(null);
@@ -444,6 +512,8 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const [productType, setProductType] = useState(productScope || 'All');
   useEffect(() => { setProductType(productScope || 'All'); }, [productScope]);
   const [wantedFilter, setWantedFilter] = useState('All');
+  // AI review filter (super admin): lines where AI Qty is below / above Org Qty, biggest gap first.
+  const [aiFilter, setAiFilter] = useState('all');
 
   // ---- layout / settings ----
   const [layout, setLayout] = useState(pwReadLayout);
@@ -455,19 +525,34 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const [statusStyle, setStatusStyle] = useState(() => (pwLoad('nexora.desktop.pwStatusStyle2', 'tick') === 'text' ? 'text' : 'tick'));
   const [shownCols, setShownCols] = useState(() => {
     const saved = pwLoad('nexora.desktop.pwLegacyColumns4', null);
-    if (!Array.isArray(saved)) return PW_DEFAULT_COLUMNS;
-    let kept = saved.filter((k) => PW_OPTIONAL_COLUMNS.some((c) => c.key === k));
-    PW_ADDED_COLUMNS.forEach(([flag, keys]) => {
-      if (pwLoad(flag, false) === true) return;
-      kept = [...kept, ...keys.filter((k) => !kept.includes(k))];
-      pwSave(flag, true);
-    });
+    let kept = PW_DEFAULT_COLUMNS;
+    if (Array.isArray(saved)) {
+      kept = saved.filter((k) => PW_OPTIONAL_COLUMNS.some((c) => c.key === k));
+      PW_ADDED_COLUMNS.forEach(([flag, keys]) => {
+        if (pwLoad(flag, false) === true) return;
+        kept = [...kept, ...keys.filter((k) => !kept.includes(k))];
+        pwSave(flag, true);
+      });
+    }
+    // Org Qty beside AI Qty for the AI review, once, for a super admin.
+    if (isSuperAdmin(user) && pwLoad('nexora.desktop.pwAiOrgColAdded', false) !== true) {
+      if (!kept.includes('org')) kept = [...kept, 'org'];
+      pwSave('nexora.desktop.pwAiOrgColAdded', true);
+    }
     return kept;
   });
   // Column position + width overrides (⚙ settings), saved per PC like the
   // Order Workspace grids. Keys missing from an older save keep their
   // default slot.
-  const [colOrder, setColOrder] = useState(() => pwColumnOrder(pwLoad('nexora.desktop.pwColumnOrder4', null), PW_MOVABLE_KEYS));
+  const [colOrder, setColOrder] = useState(() => {
+    const order = pwColumnOrder(pwLoad('nexora.desktop.pwColumnOrder4', null), PW_MOVABLE_KEYS);
+    // Cover moved to the far right (owner 2026-12-10), once for a saved order too.
+    if (pwLoad('nexora.desktop.pwCoverRightMoved', false) === true) return order;
+    pwSave('nexora.desktop.pwCoverRightMoved', true);
+    const rest = order.filter((k) => k !== 'cover');
+    const at = rest.indexOf('supplier');
+    return at < 0 ? [...rest, 'cover'] : [...rest.slice(0, at), 'cover', ...rest.slice(at)];
+  });
   const [colWidths, setColWidths] = useState(() => {
     const saved = pwLoad('nexora.desktop.pwColumnWidths', null);
     return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
@@ -529,9 +614,11 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     const ho = stores.find((s) => String(s.store_name || s.name || '').toUpperCase() === String(store || '').toUpperCase())?.ho_code;
     return ho && supplier && String(supplier.supplier_code).split(',').map((x) => x.trim()).includes(String(ho).trim()) ? HO_SPLIT_DEFAULT : 0;
   })();
+  const toWarehouse = splitDefault > 0;
   const [exportDefaults, setExportDefaults] = useState(null);
   const canEditExportLock = pwIsSuperAdmin(session);
   const [exporting, setExporting] = useState(false);
+  useBusyCard(exporting, 'Exporting the order…');
   const [removingUnavailable, setRemovingUnavailable] = useState(false);
   const [lastExport, setLastExport] = useState(null);
   const [waSendOpen, setWaSendOpen] = useState(false);
@@ -544,6 +631,9 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
 
   useEffect(() => { if (!hidden) setLayout(pwReadLayout()); }, [hidden]);
   useEffect(() => { pwSave('nexora.desktop.pwStatusStyle2', statusStyle); }, [statusStyle]);
+  const [colSpacing, setColSpacing] = useState(() => (pwLoad('nexora.desktop.pwColSpacing', 'tight') === 'normal' ? 'normal' : 'tight'));
+  useEffect(() => { pwSave('nexora.desktop.pwColSpacing', colSpacing); }, [colSpacing]);
+  const tight = colSpacing === 'tight';
   useEffect(() => { pwSave('nexora.desktop.pwLegacyColumns4', shownCols); }, [shownCols]);
   useEffect(() => { pwSave('nexora.desktop.pwColumnOrder4', colOrder); }, [colOrder]);
   useEffect(() => { pwSave('nexora.desktop.pwColumnWidths', colWidths); }, [colWidths]);
@@ -674,11 +764,13 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   // Process on the web page) must replace the grid. The hidden->shown check
   // above never fires if the operator stays on this screen, which left a
   // fresh NMS order unseen (2026-10-26). Checks every minute and when the
-  // app window regains focus.
+  // app window regains focus. Also while the screen is hidden (owner
+  // 2026-12-10): a new order is loaded into this PC's grid cache in the
+  // background, so opening Procurement shows it at once.
   const orderIdRef = useRef(null);
   useEffect(() => { orderIdRef.current = orderHeader?.order_id ?? null; }, [orderHeader]);
   useEffect(() => {
-    if (hidden || !store) return undefined;
+    if (!store) return undefined;
     let cancelled = false;
     const check = () => {
       legacyOrderHeader(store).then((fresh) => {
@@ -756,6 +848,85 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   }, [rows, loading, refreshing]);
   useEffect(() => { setExportOpen(false); }, [processKey]);
 
+  // AI suggested qty for the current order, keyed by product code -- super
+  // admin only. The HO scores a new order on first request (a few seconds)
+  // or in its own loop; an HO without the feature returns no items, so the
+  // column stays hidden.
+  const superAdmin = isSuperAdmin(user);
+  const [aiQty, setAiQty] = useState({});
+  // Normal order / AI powered order (owner 2026-12-10, super admin): AI mode
+  // shows the AI columns, filter and working, and the Or Qty box of every
+  // line not reviewed yet starts at the AI qty -- saved like any edit when
+  // the line is reviewed (Enter). Normal mode is the plain screen.
+  const [orderMode, setOrderMode] = useState(() => (pwLoad('nexora.desktop.pwOrderMode', 'normal') === 'ai' ? 'ai' : 'normal'));
+  useEffect(() => { pwSave('nexora.desktop.pwOrderMode', orderMode); }, [orderMode]);
+  const aiOn = superAdmin && orderMode === 'ai';
+  // By Supplier too (owner 2026-12-11, for Live Stock): an open line not
+  // Qty-Checked yet starts at the AI qty, and Assign saves it. Website
+  // check keeps its own cart qty.
+  const aiQtyView = view === 'qty' || (view === 'supplier' && supplierMode !== 'site');
+  const aiDefault = (row) => {
+    const s = aiOn && aiQtyView && row.status === 0 && Number(row.qtycheck || 0) === 0 ? aiView[row.key] : null;
+    return s ? Math.max(0, Math.ceil((Number(s.qty) || 0) - 1e-9)) : null;
+  };
+  // The Or Qty a line shows before any edit: the AI qty in AI mode, else the order's.
+  const baseQty = (row) => aiDefault(row) ?? row.qty;
+  useEffect(() => {
+    if (!store || hidden || !superAdmin) { setAiQty({}); return undefined; }
+    let cancelled = false;
+    let timer = null;
+    setAiQty({});
+    // A new order may still be scoring (NMW 2026-12-18: 5 min), and an empty
+    // or failed answer left AI order mode on the Org qty until the order was
+    // reopened: ask again every 30 s until the AI qty is there.
+    const load = (tries) => legacyAiQty(store, orderHeader?.order_id ?? null)
+      .catch(() => ({ order_id: -1 }))
+      .then((r) => {
+        if (cancelled) return;
+        const items = r?.items || {};
+        // order_id null = AI off on this HO / no order: nothing to wait for.
+        if (Object.keys(items).length) setAiQty(wholeAiItems(items));
+        else if (r?.order_id != null && tries > 1) timer = setTimeout(() => load(tries - 1), 30000);
+      });
+    load(20);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [store, hidden, superAdmin, orderHeader?.order_id]);
+
+  // ---- supplier live stock: S.Stock / S.Offer columns, compare card ----
+  // Loaded for every view (one cheap call per store): S.Stock / S.Offer fill
+  // in History / All products / Supplier Orders, not only Live Stock, and the
+  // offer remark reads in-stock suppliers' offers in Qty Check / Pending.
+  // The ⚙ compare setting only gates the badge + card.
+  const supplierView = view === 'supplier' || view === 'assigned';
+  const compare = useSupplierCompare({ store, enabled: true, reloadKey: reloadTick });
+  const currentCodes = useMemo(() => (supplier ? String(supplier.supplier_code).split(',').map((c) => c.trim()).filter(Boolean) : []), [supplier]);
+  // The picked supplier's stock + offer for a row: Live Stock rows carry
+  // their own SupplierStock line; other views look it up. null = the
+  // supplier does not list the product (no stock).
+  const supplierStock = useCallback((row) => {
+    if (row.sstock != null) return { stock: row.sstock, sch: row.sch, free: row.free, offer: pwOfferText(row.sch, row.free) };
+    const line = supplierView ? pwSupplierLine(compare.byCode[row.key], currentCodes) : null;
+    return line ? { stock: line.stock, sch: line.sch, free: line.free, offer: pwOfferText(line.sch, line.free) } : null;
+  }, [supplierView, compare.byCode, currentCodes]);
+  // Supplier views (owner 2026-12-14): the AI qty follows how the store buys
+  // from the picked supplier (its own bills' offer / billing unit / box --
+  // backend detail.by_sup), then that supplier's live offer: half an offer or
+  // more takes whole offers, less with stock in hand waits for sales
+  // (aiQtyWhy.aiForSupplier / aiWithOffer). An order to the warehouse never
+  // takes an offer (owner 2026-12-15: it buys the offer, sends stores loose).
+  const aiView = useMemo(() => {
+    if (!supplierView) return aiQty;
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    const out = {};
+    for (const [k, s] of Object.entries(aiQty)) {
+      const row = byKey.get(k);
+      const sup = row ? supplierStock(row) : null;
+      const own = aiForSupplier(s, currentCodes);
+      out[k] = toWarehouse ? own : aiWithOffer(own, sup?.sch, sup?.free);
+    }
+    return out;
+  }, [aiQty, rows, supplierView, supplierStock, currentCodes, toWarehouse]);
+
   const finalized = workflow?.status === 'FINALIZED';
   // Supplier-wise WhatsApp: saved targets + auto-send while assigning.
   const supplierWa = useSupplierWhatsApp({
@@ -814,19 +985,31 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     if (term && !pwCleanName(r.name).toLowerCase().includes(term) && !r.key.includes(term)) return false;
     if (productType !== 'All' && r.type !== productType) return false;
     if (wantedFilter !== 'All' && (r.wanted ?? '—') !== wantedFilter) return false;
+    if (aiOn && aiFilter !== 'all') {
+      const g = aiGap(aiView[r.key], r.org);
+      if (g == null) return false;
+      if (aiFilter === 'lower' && !(g < 0)) return false;
+      if (aiFilter === 'higher' && !(g > 0)) return false;
+      if (aiFilter === 'same' && g !== 0) return false;
+      if (aiFilter === 'zero' && !(Number(aiView[r.key].qty) === 0 && Number(r.org) > 0)) return false;
+    }
     return true;
-  }), [rows, removedKeys, stickyKeys, process.scope, abnormalView, abnormalKeys, abnTouched, siteMode, term, productType, wantedFilter]);
+  }).sort((a, b) => (!aiOn || aiFilter === 'all' ? 0 : Math.abs(aiGap(aiView[b.key], b.org) ?? 0) - Math.abs(aiGap(aiView[a.key], a.org) ?? 0))),
+  [rows, removedKeys, stickyKeys, process.scope, abnormalView, abnormalKeys, abnTouched, siteMode, term, productType, wantedFilter, aiFilter, aiView, aiOn]);
+  const aiSummary = useMemo(() => {
+    let org = 0; let ai = 0; let lower = 0; let higher = 0; let same = 0;
+    rows.forEach((r) => {
+      const g = aiGap(aiView[r.key], r.org);
+      if (g == null) return;
+      org += Number(r.org || 0); ai += Number(aiView[r.key].qty || 0);
+      if (g < 0) lower += 1; else if (g > 0) higher += 1; else same += 1;
+    });
+    return { org, ai, lower, higher, same, lines: lower + higher + same };
+  }, [rows, aiView]);
+  useEffect(() => { if (!aiOn && aiFilter !== 'all') setAiFilter('all'); }, [aiOn, aiFilter]);
   const wantedOptions = useMemo(() => [...new Set(rows.map((r) => r.wanted ?? '—'))].sort(), [rows]);
   useEffect(() => { if (wantedFilter !== 'All' && !wantedOptions.includes(wantedFilter)) setWantedFilter('All'); }, [wantedOptions, wantedFilter]);
 
-  // ---- supplier live stock: S.Stock / S.Offer columns, compare card ----
-  // Loaded for every view (one cheap call per store): S.Stock / S.Offer fill
-  // in History / All products / Supplier Orders, not only Live Stock, and the
-  // offer remark reads in-stock suppliers' offers in Qty Check / Pending.
-  // The ⚙ compare setting only gates the badge + card.
-  const supplierView = view === 'supplier' || view === 'assigned';
-  const compare = useSupplierCompare({ store, enabled: true, reloadKey: reloadTick });
-  const currentCodes = useMemo(() => (supplier ? String(supplier.supplier_code).split(',').map((c) => c.trim()).filter(Boolean) : []), [supplier]);
   // Price check (owner 2026-11-29): as soon as a supplier's list loads, every
   // product's last purchase cost with THIS supplier is compared with the
   // cheapest other supplier's (same source as the Supplier Recommendation
@@ -867,19 +1050,12 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     }
     return latest;
   }, [compare.byCode, currentCodes]);
-  // The picked supplier's stock + offer for a row: Live Stock rows carry
-  // their own SupplierStock line; other views look it up. null = the
-  // supplier does not list the product (no stock).
-  const supplierStock = useCallback((row) => {
-    if (row.sstock != null) return { stock: row.sstock, sch: row.sch, free: row.free, offer: pwOfferText(row.sch, row.free) };
-    const line = supplierView ? pwSupplierLine(compare.byCode[row.key], currentCodes) : null;
-    return line ? { stock: line.stock, sch: line.sch, free: line.free, offer: pwOfferText(line.sch, line.free) } : null;
-  }, [supplierView, compare.byCode, currentCodes]);
   // The export remark box stays on even while every remark is empty.
   const hasValue = (r, key) => (key === 'xremark' ? true : key === 'sstock' ? supplierStock(r) != null
     : key === 'soffer' ? Boolean(supplierStock(r)?.offer)
       : key === 'cover' ? cover.byKey.has(r.key)
-        : key === 'xfer' ? transfers.byKey.has(r.key) : pwHasValue(r, key));
+        : key === 'xfer' ? transfers.byKey.has(r.key)
+          : PW_AI_KEYS.has(key) ? aiOn && aiView[r.key] != null : pwHasValue(r, key));
 
   const columns = useMemo(() => [...PW_LEAD_KEYS, ...colOrder.filter((k) => !PW_TAIL_KEYS.includes(k)), ...PW_TAIL_KEYS].map((k) => PW_COLUMNS.find((c) => c.key === k)).filter((c) => {
     if (!c) return false;
@@ -890,12 +1066,12 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   }).map((c) => {
     // State is just the status now (actions live in the last 'act' column).
     // A bare tick/dash needs no more than the header.
-    if (c.key === 'state') return { ...c, width: process.scope === 'rejected' ? 160 : statusStyle === 'text' ? 136 : 52 };
+    if (c.key === 'state') return { ...c, width: process.scope === 'rejected' ? 160 : statusStyle === 'text' ? 136 : tight ? 46 : 52 };
     if (c.key === 'act') return { ...c, width: siteChecking ? 150 : c.width };
-    return { ...c, width: pwColumnWidth(c.width, colWidths[c.key]) };
+    return { ...c, width: pwColumnWidth((tight && PW_TIGHT_WIDTHS[c.key]) || c.width, colWidths[c.key]) };
   }),
   [shownCols, colOrder, colWidths, rows, view, statusStyle, supplier, process.scope, supplierStock, siteChecking,
-    cover.byKey, transfers.byKey]);
+    cover.byKey, transfers.byKey, aiView, aiOn, tight]);
   // The grid column is only as wide as its columns need: Product is sized to
   // the longest name in the list (190-320px), so on a wide screen the spare
   // width goes to the panels instead of an empty Product column. Narrow
@@ -1019,6 +1195,24 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     attempt(6);
   }
 
+  // The pending-orders card / abnormal-sales strip open above the grid after the
+  // row is picked and shrink it, which pushed the current row out of sight
+  // (owner 2026-12-14): bring it back whenever the grid's height changes.
+  const selectedIndexRef = useRef(-1);
+  selectedIndexRef.current = visible.findIndex((r) => r.key === selectedKey);
+  useEffect(() => {
+    const box = gridRef.current;
+    if (!box || typeof ResizeObserver === 'undefined') return undefined;
+    let height = box.clientHeight;
+    const ro = new ResizeObserver(() => {
+      if (box.clientHeight === height) return;
+      height = box.clientHeight;
+      if (selectedIndexRef.current >= 0) revealRow(selectedIndexRef.current);
+    });
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [loading, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Land on row 0 once a grid finishes loading (VB FocusOrderQtyCell), unless
   // the operator is already somewhere else on the page.
   useEffect(() => {
@@ -1038,7 +1232,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   };
   const dropEdit = (key) => setEdits((cur) => { const n = { ...cur }; delete n[key]; return n; });
   const addTo = (setter, key) => setter((cur) => new Set(cur).add(key));
-  const valueOf = (row) => pwWholeQty(edits[row.key] ?? row.qty);
+  const valueOf = (row) => pwWholeQty(edits[row.key] ?? baseQty(row));
 
   // ---- Website check (By Supplier -> Website) ----
   // The supplier's site in the Sites panel; its HO portal list comes up from
@@ -1391,7 +1585,8 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     if (!store || !sup || finalized) return null;
     setAssigningKey(row.key); setBanner('');
     try {
-      const edited = edits[row.key];
+      // The shown qty: an edit, or the AI qty in AI order mode.
+      const edited = edits[row.key] ?? aiDefault(row);
       if (edited != null && Number(edited) !== Number(row.qty)) {
         await legacyUpdateOrderQty(store, row.code, Number(edited));
         patchRow(row.key, { qty: Number(edited) });
@@ -1617,8 +1812,9 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     if (!store || !selected || !decisionsShown) { setDecisions({ loading: false, rows: [] }); return undefined; }
     let cancelled = false;
     setDecisions({ loading: true, rows: [] });
+    const forKey = selected.key;
     legacyOrderHistory(store, selected.code)
-      .then((r) => { if (!cancelled) setDecisions({ loading: false, rows: pwAsArray(r) }); })
+      .then((r) => { if (!cancelled) setDecisions({ loading: false, rows: pwAsArray(r), key: forKey }); })
       .catch(() => { if (!cancelled) setDecisions({ loading: false, rows: [] }); });
     return () => { cancelled = true; };
   }, [store, selected?.key, decisionsShown]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1671,11 +1867,14 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
           ? visible.filter((r) => ['cart', 'available'].includes(site.marks[r.key]?.state)).map((r) => r.key)
           : visible.map((r) => r.key))
         : undefined;
+      // Live Stock / All products / Website exports share the supplier's order
+      // folder with the History export: a tag keeps one from replacing the other.
+      const nameSuffix = view === 'supplier' ? PW_EXPORT_NAME_TAG[supplierMode] : undefined;
       const { blob, filename: backendFilename, exportedCount, billValue, mail: mailed } = await legacyExportOrder(
         store, supplier.supplier_code, supplier.supplier_name, mode, Number(splitCount) || splitDefault || (mail ? 20 : 0),
-        { columns, fileFormat: exportSettings.fileFormat, orderNo, productCodes, allProducts, images: exportSettings.images, remarks: exportRemarks(), emailSupplier: mail },
+        { columns, fileFormat: exportSettings.fileFormat, orderNo, productCodes, allProducts, images: exportSettings.images, remarks: exportRemarks(), emailSupplier: mail, nameSuffix },
       );
-      const filename = `${exportKit.safeFileName(`${supplier.supplier_name} ${store}   ${dateFolder}`)}.${exportExt}`;
+      const filename = `${exportKit.safeFileName(`${supplier.supplier_name} ${store}   ${dateFolder}${nameSuffix ? ` ${nameSuffix}` : ''}`)}.${exportExt}`;
       const folderParts = [exportSettings.basePath, dateFolder, exportKit.safePathSegment(orderNo)];
       if (exportSettings.supplierWise) folderParts.push(exportKit.safePathSegment(supplier.supplier_name));
       const written = [];
@@ -1753,7 +1952,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const totals = useMemo(() => {
     const t = { products: visible.length, finalQty: 0, reviewed: 0, offers: 0, zero: 0 };
     visible.forEach((r) => {
-      const v = Number(edits[r.key] ?? r.qty) || 0;
+      const v = Number(edits[r.key] ?? baseQty(r)) || 0;
       t.finalQty += v;
       if (v <= 0) t.zero += 1;
       if (r.offer) t.offers += 1;
@@ -1775,8 +1974,11 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         : <span className={`pw-check pw-check--${state === 'checked' ? 'finalized' : state}`} title={title}>{state === 'rejected' ? '0' : '✓'}</span>;
     const supplierView = view === 'supplier' || view === 'assigned';
     const skipPicker = state === 'rejected' && row.status === 0 && !supplierView && (
-      <select className="pw-skip-mode" value={row.skipReason || 'current_refresh'} disabled={finalized || savingKey === row.key}
-        aria-label="Skip mode" title="Skip mode for this product"
+      // Narrow State column (every list but Rejected): caret-only picker, the
+      // mode is in the tooltip -- the full select drew over the Or Qty box.
+      <select className={`pw-skip-mode${process.scope === 'rejected' && statusStyle !== 'text' ? '' : ' pw-skip-mode--mini'}${(row.skipReason || 'current_refresh') !== 'current_refresh' ? ' pw-skip-mode--carry' : ''}`}
+        value={row.skipReason || 'current_refresh'} disabled={finalized || savingKey === row.key}
+        aria-label="Skip mode" title={`Skip: ${(PW_SKIP_MODES.find(([code]) => code === (row.skipReason || 'current_refresh')) || PW_SKIP_MODES[0])[1]} (change)`}
         onClick={(e) => e.stopPropagation()}
         onChange={(e) => skipRow(row, e.target.value, null)}>
         {PW_SKIP_MODES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
@@ -1828,6 +2030,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
       case 'xfer': return <TransferCell transfers={transfers.byKey.get(row.key)} />;
       case 'name': return (
         <span className="pw-name-wrap">
+          {cover.byKey.get(row.key)?.rule === 'FAST' && <span className="pw-fast-mark" title="Fast mover (8/10-day plan)">⚡</span>}
           <span className="ow-cellname pw-prod-name" title={`${pwCleanName(row.name)} (#${row.key})`}>{pwCleanName(row.name) || `#${row.key}`}</span>
           <AbnormalMark info={abnInfo(row.key)} />
           {supplierView && <PriceMark info={priceCheck.byCode[row.key]} onWhy={() => setPriceWhyKey(row.key)} />}
@@ -1879,9 +2082,29 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         );
       }
       case 'code': return row.key;
+      case 'ai': {
+        const s = aiView[row.key];
+        if (!s) return '—';
+        const tip = `AI forecast: ~${pwQty(s.demand)} units sold in the next ${s.cover_days} days`
+          + ` (last 28 days: ${pwQty(s.sales_28)}). Stock ${pwQty(s.stock)}`
+          + `${Number(s.pending) > 0 ? `, pending ${pwQty(s.pending)} (sent, not received)` : ''}`
+          + ` → order ${pwQty(s.qty)} pack(s).`;
+        return <span className="pw-ai" title={tip}>{pwQty(s.qty)}</span>;
+      }
+      case 'aidiff': {
+        const g = aiGap(aiView[row.key], row.org);
+        if (g == null) return '—';
+        return g === 0 ? <span className="pw-aiwhy-same">0</span>
+          : <span className={g > 0 ? 'pw-diff-up' : 'pw-diff-down'} title={`AI ${pwQty(aiView[row.key].qty)} − Org ${pwQty(row.org)}`}>{g > 0 ? `+${pwQty(g)}` : pwQty(g)}</span>;
+      }
+      case 'aiwhy': {
+        const w = aiWhy(aiView[row.key], row.org);
+        if (!w) return '—';
+        return <span className={`ow-cellname pw-aiwhy-cell pw-aiwhy-cell--${w.tone}`} title={w.reasons.join('\n') || w.short}>{w.short}</span>;
+      }
       case 'org': return pwQty(row.org);
       case 'diff': {
-        const d = Number(edits[row.key] ?? row.qty ?? 0) - Number(row.org ?? 0);
+        const d = Number(edits[row.key] ?? baseQty(row) ?? 0) - Number(row.org ?? 0);
         return Number.isFinite(d) && d !== 0 ? <span className={d > 0 ? 'pw-diff-up' : 'pw-diff-down'}>{d > 0 ? `+${pwQty(d)}` : pwQty(d)}</span> : '—';
       }
       case 'type': return <span className="ow-cellname">{row.type || '—'}</span>;
@@ -1889,15 +2112,17 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
       case 'lrddate': return pwDate(row.lrd);
       case 'lsddate': return pwDate(row.lsd);
       case 'qty': {
-        const value = edits[row.key] ?? row.qty ?? 0;
+        const value = edits[row.key] ?? baseQty(row) ?? 0;
         const locked = finalized || view === 'assigned' || row.status !== 0;
+        const aiValue = edits[row.key] == null && aiDefault(row) != null && Number(aiDefault(row)) !== Number(row.qty);
         return (
           <span className="ow-qty-cell">
             <span className="ow-qty-diff-slot"><PwQtyDiff from={row.org ?? 0} to={value} /></span>
             <input
               ref={(el) => { qtyRefs.current[index] = el; }}
-              className={`ow-qty pw-qty${edits[row.key] != null && Number(edits[row.key]) !== Number(row.qty) ? ' pw-qty--dirty' : ''}${unsaved[row.key] ? ' pw-qty--unsaved' : ''}`}
-              title={unsaved[row.key] ? 'NOT saved on the HO yet (connection lost) - retrying automatically' : undefined}
+              className={`ow-qty pw-qty${edits[row.key] != null && Number(edits[row.key]) !== Number(row.qty) ? ' pw-qty--dirty' : ''}${unsaved[row.key] ? ' pw-qty--unsaved' : ''}${aiValue ? ' pw-qty--ai' : ''}`}
+              title={unsaved[row.key] ? 'NOT saved on the HO yet (connection lost) - retrying automatically'
+                : aiValue ? `AI qty (order had ${pwQty(row.qty)}). ${view === 'supplier' ? 'Assign' : 'Enter'} saves it.` : undefined}
               type="number" min={0} step={1} inputMode="numeric"
               aria-label={`${pwCleanName(row.name) || `#${row.key}`} order quantity`}
               value={value}
@@ -1921,7 +2146,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
 
   // ---- detail header facts ----
   // Why this product is in the order (Product Summary) + its 90-day popup.
-  const whyLoader = useCallback((st, code) => legacyProductWhy(st, code), []);
+  const whyLoader = useCallback((st, code, priority = 'now') => detailFetch(`why|${st}|${code}`, () => legacyProductWhy(st, code, DETAIL_GET), priority), []);
   const why = useOrderWhy(store, selected?.code ?? null, whyLoader);
   const [whyOpen, setWhyOpen] = useState(false);
   // Price-check "Why" popup: the product key whose two bills are compared.
@@ -1934,8 +2159,29 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const holding = otherStores.filter((s) => Number(s.stock) > 0).length + (Number(selected?.stock) > 0 ? 1 : 0);
   const latestCard = suggestions.suppliers.find((s) => s.tags?.includes('latest'));
   const latestPurchase = pwGrnForSelection(latestGrn, selected?.key);
-  const visibleCodes = useMemo(() => visible.map((r) => r.code), [visible]);
   const cardsAvailable = Boolean(platformStore && tenantId);
+
+  // Every panel of the rows ahead of the cursor is preloaded in batches
+  // (detailPreload.js), behind the selected row's own calls (detailQueue.js),
+  // so arrow-down lands on filled cards. Batches not started yet are dropped
+  // when the cursor moves and re-planned from the new row.
+  useEffect(() => { dropPrefetch(); }, [selectedKey, store]);
+  useEffect(() => { forgetPreloaded(store); }, [store, reloadTick]);
+  const detailEpoch = useDetailChanges({
+    enabled: Boolean(store) && !hidden,
+    store,
+    storeId: cardsAvailable ? platformStore?.store_id || '' : '',
+  });
+  useDetailPreload({
+    epoch: detailEpoch,
+    enabled: Boolean(store) && !hidden,
+    store,
+    tenantId: cardsAvailable ? tenantId : '',
+    storeId: cardsAvailable ? platformStore?.store_id || '' : '',
+    months: PW_TREND_FIT.fetch,
+    rows: visible,
+    index: selectedIndex,
+  });
   const assignQty = selected ? valueOf(selected) : 0;
 
   let orderContext = 'Loading order…';
@@ -2046,6 +2292,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
                       </span>
                     </div>
                     <OrderWhyCard why={why} finalQty={valueOf(selected)} onOpen={() => setWhyOpen(true)} />
+                    {aiOn && aiView[selected.key] && <AiWhyCard s={aiView[selected.key]} org={selected.org} />}
                   </div>
                 </>
               ) : <span className="ow-side-hint">Select a product to see its trend, purchase &amp; sales.</span>}
@@ -2059,12 +2306,13 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
                   <div className="ow-panel-title">Previous Decisions{decisions.rows.length > 0 && <span className="ow-panel-count">Last {Math.min(decisions.rows.length, 25)}</span>}</div>
                   <div className="ow-panel-scroll">
                     <table className="ow-intel-table">
-                      <thead><tr><th className="ow-num">Or Qty</th><th className="ow-num">Org</th><th className="ow-num">Pack</th><th className="ow-num">MRP</th><th>Remarks</th><th>Wanted date</th><th>Wanted</th><th>Supplier</th></tr></thead>
+                      <thead><tr><th className="ow-num">Or Qty</th>{aiOn && <th className="ow-num" title="Packs sent to the supplier and not received yet (receipts matched to the orders oldest first)">Pending</th>}<th className="ow-num">Org</th><th className="ow-num">Pack</th><th className="ow-num">MRP</th><th>Remarks</th><th>Wanted date</th><th>Wanted</th><th>Supplier</th></tr></thead>
                       <tbody>
                         {decisions.rows.map((h, i) => (
-                          <tr key={i}><td className="ow-num">{pwQty(h.Orqty)}</td><td className="ow-num">{pwQty(h.OrgOrderQty)}</td><td className="ow-num">{pwQty(h.saleunit)}</td><td className="ow-num">{pwMoney(h.MRP)}</td><td>{h.remarks ?? '—'}</td><td>{pwDate(h.Wanteddate)}</td><td>{h.WantedType ?? '—'}</td><td>{h.Orsupplier ?? '—'}</td></tr>
+                          <tr key={i} className={aiOn && Number(h.PendingQty) > 0 ? 'pw-dec-pending' : undefined}><td className="ow-num">{pwQty(h.Orqty)}</td>
+                            {aiOn && <td className="ow-num">{Number(h.PendingQty) > 0 ? <b title={`Received ${pwQty(h.ReceivedQty)} of ${pwQty(h.Orqty)} since ${pwDate(h.OrderDate)}`}>{pwQty(h.PendingQty)}</b> : h.PendingQty != null ? <span title="Received">✓</span> : ''}</td>}<td className="ow-num">{pwQty(h.OrgOrderQty)}</td><td className="ow-num">{pwQty(h.saleunit)}</td><td className="ow-num">{pwMoney(h.MRP)}</td><td>{h.remarks ?? '—'}</td><td>{pwDate(h.Wanteddate)}</td><td>{h.WantedType ?? '—'}</td><td>{h.Orsupplier ?? '—'}</td></tr>
                         ))}
-                        {!decisions.rows.length && <tr><td colSpan={8} className="ow-empty">{!selected ? 'Select a product.' : decisions.loading ? 'Loading…' : 'No previous-order history for this product.'}</td></tr>}
+                        {!decisions.rows.length && <tr><td colSpan={aiOn ? 9 : 8} className="ow-empty">{!selected ? 'Select a product.' : decisions.loading ? 'Loading…' : 'No previous-order history for this product.'}</td></tr>}
                       </tbody>
                     </table>
                   </div>
@@ -2086,7 +2334,8 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
           trendFit={PW_TREND_FIT}
           store={detailStore}
           productCode={detailCode}
-          visibleCodes={peek ? [] : visibleCodes}
+          liveStock={peek ? null : selected?.stock}
+          visibleCodes={[]}
           mode="local"
           onError={setError}
           onPurchaseSelect={(row) => setRecord({ kind: 'purchase', row, productCode: detailCode, store: detailStore })}
@@ -2154,11 +2403,18 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
                 ))}
               </div>
               <span className="pw-settings-hint">{statusStyle === 'tick' ? '✓ reviewed · – not reviewed · 0 rejected' : 'Not Reviewed / Reviewed / Rejected / Assigned'}</span>
+              <span className="pw-section-label">Column spacing</span>
+              <div className="ow-tabs" role="radiogroup" aria-label="Column spacing">
+                {PW_SPACINGS.map(([key, label]) => (
+                  <button key={key} type="button" role="radio" aria-checked={colSpacing === key} className={colSpacing === key ? 'active' : ''} onClick={() => setColSpacing(key)}>{label}</button>
+                ))}
+              </div>
+              <span className="pw-settings-hint">{tight ? 'Less space between columns, more room for the product name' : 'Wider columns and cell padding'}</span>
               <span className="pw-section-label">Columns <small>(show, move, width · empty columns hide themselves)</small></span>
               <ul className="pw-col-list">
                 {colOrder.map((key, i) => {
                   const c = PW_COLUMNS.find((x) => x.key === key);
-                  if (!c) return null;
+                  if (!c || (PW_AI_KEYS.has(key) && !superAdmin)) return null;
                   const on = c.fixed || shownCols.includes(key);
                   return (
                     <li key={key} className={`pw-col-list__row${on ? '' : ' is-off'}`} title={c.title}>
@@ -2267,114 +2523,147 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         </span>
       </div>
 
-      <div className="pw-filterbar">
-        {(view === 'supplier' || view === 'assigned') && (
-          <span className="pw-supplier-pick" title="Supplier">
-            <SupplierPicker suppliers={suppliers} value={supplier} onChange={setSupplier}
-              loadError={suppliersError} loaded={suppliersLoaded} onReload={() => setSuppliersTick((t) => t + 1)} />
-          </span>
-        )}
-        {view === 'supplier' && (
-          <span className="pw-seg-stack">
-          <span className="pw-seg pw-seg--small" role="tablist" aria-label="Supplier list">
-            {PW_SUPPLIER_MODES.map(([key, label]) => (
-              <button key={key} type="button" role="tab" aria-selected={supplierMode === key} className={supplierMode === key ? 'active' : undefined}
-                title={key === 'all' ? 'Every open orderable product, not just this supplier’s match'
-                  : key === 'site' ? 'Check every open, unassigned product on this supplier’s website' : undefined}
-                onClick={() => setSupplierMode(key)}>{label}</button>
-            ))}
-            {supplierMode !== 'site' && supplier && (
-              <button type="button" className={siteCheckOn ? 'active' : undefined} aria-pressed={siteCheckOn}
-                title="Check these products on the supplier's website (opens the site on the right)"
-                onClick={() => setSiteCheckOn((v) => !v)}>🌐 Check in site</button>
-            )}
-          </span>
-          {supplierMode === 'stock' && supplier && (
-            <span className="pw-stock-updated" title="When this supplier's stock was last imported (mail, Excel or website)">
-              Last Stock Update: {stockUpdatedAt ? pwDateTime(stockUpdatedAt) : compare.loading ? '…' : '—'}
+      {/* Toolbar (owner 2026-12-14): two fixed rows, each a left group and a
+          right-anchored group, never wrapping (the window scales instead).
+          Row 1 left = what this tab works on (supplier, list mode); row 1
+          right = filters every tab shares. Row 2 left = keyboard; row 2
+          right = actions: the tab's own buttons in one slot, then the order
+          tools and the view buttons, always in the same place. */}
+      <div className="pw-filterbar pw-bar pw-bar--context">
+        <span className="pw-bar-left">
+          {(view === 'supplier' || view === 'assigned') && (
+            <span className="pw-supplier-pick" title="Supplier">
+              <SupplierPicker suppliers={suppliers} value={supplier} onChange={setSupplier}
+                loadError={suppliersError} loaded={suppliersLoaded} onReload={() => setSuppliersTick((t) => t + 1)} />
             </span>
           )}
-          </span>
-        )}
-        {view === 'supplier' && <OrderCacheChip cache={orderCache} store={store} onChange={() => setReloadTick((t) => t + 1)} />}
-        {view !== 'supplier' && <GridCacheChip info={gridInfo} refreshing={refreshing} loading={loading} onReload={() => setReloadTick((t) => t + 1)} />}
-        <select className="pw-select" value={productType} onChange={(e) => setProductType(e.target.value)} aria-label="Product type"
-          title={productScope ? `Your default is ${productScope}` : undefined}>
-          {PW_PRODUCT_TYPES.map((t) => <option key={t} value={t}>{t === 'All' ? 'All types' : t}</option>)}
-        </select>
-        <select className="pw-select pw-wanted-select" value={wantedFilter} onChange={(e) => setWantedFilter(e.target.value)} aria-label="Wanted" title={wantedFilter}>
-          <option value="All">Wanted: all</option>
-          {wantedOptions.map((w) => <option key={w} value={w}>Wanted: {w}</option>)}
-        </select>
-        {/* Right-hand group wraps as one unit, so Export / skip mode never run
-            off the window edge on narrow screens; only the key hints hide. */}
-        <span className="pw-filter-end">
-        <span className="pw-keys">
-          {view === 'assigned' ? <><kbd>↕</kbd> Move <kbd>→</kbd> Suppliers</>
-            : <><kbd>↕</kbd> Review &amp; move <kbd>Enter</kbd> {view === 'supplier' && supplier ? 'Assign' : 'Save'}{view === 'supplier' ? <> <kbd>Del</kbd> Remove</> : null} <kbd>→</kbd> Suppliers</>}
+          {view === 'supplier' && (
+            <span className="pw-seg-stack">
+            <span className="pw-seg pw-seg--small" role="tablist" aria-label="Supplier list">
+              {PW_SUPPLIER_MODES.map(([key, label]) => (
+                <button key={key} type="button" role="tab" aria-selected={supplierMode === key} className={supplierMode === key ? 'active' : undefined}
+                  title={key === 'all' ? 'Every open orderable product, not just this supplier’s match'
+                    : key === 'site' ? 'Check every open, unassigned product on this supplier’s website' : undefined}
+                  onClick={() => setSupplierMode(key)}>{label}</button>
+              ))}
+              <button type="button" className={siteCheckOn ? 'active' : undefined} aria-pressed={siteCheckOn}
+                disabled={!supplier || supplierMode === 'site'}
+                title={supplier ? "Check these products on the supplier's website (opens the site on the right)" : 'Pick a supplier first'}
+                onClick={() => setSiteCheckOn((v) => !v)}>🌐 Check in site</button>
+            </span>
+            {supplierMode === 'stock' && supplier && (
+              <span className="pw-stock-updated" title="When this supplier's stock was last imported (mail, Excel or website)">
+                Last Stock Update: {stockUpdatedAt ? pwDateTime(stockUpdatedAt) : compare.loading ? '…' : '—'}
+              </span>
+            )}
+            </span>
+          )}
         </span>
-        {view !== 'assigned' && (
-          <label className="pw-esc-skip" title="What Esc does: skip this order only, or keep skipping in later orders until the product sells again">
+        <span className="pw-bar-right">
+          {view === 'supplier' && <OrderCacheChip cache={orderCache} store={store} onChange={() => setReloadTick((t) => t + 1)} />}
+          {view !== 'supplier' && <GridCacheChip info={gridInfo} refreshing={refreshing} loading={loading} onReload={() => setReloadTick((t) => t + 1)} />}
+          <select className="pw-select" value={productType} onChange={(e) => setProductType(e.target.value)} aria-label="Product type"
+            title={productScope ? `Your default is ${productScope}` : undefined}>
+            {PW_PRODUCT_TYPES.map((t) => <option key={t} value={t}>{t === 'All' ? 'All types' : t}</option>)}
+          </select>
+          <select className="pw-select pw-wanted-select" value={wantedFilter} onChange={(e) => setWantedFilter(e.target.value)} aria-label="Wanted" title={wantedFilter}>
+            <option value="All">Wanted: all</option>
+            {wantedOptions.map((w) => <option key={w} value={w}>Wanted: {w}</option>)}
+          </select>
+          {superAdmin && (
+            <div className="ow-tabs pw-mode-tabs" role="radiogroup" aria-label="Order mode">
+              <button type="button" role="radio" aria-checked={!aiOn} className={!aiOn ? 'active' : ''} onClick={() => setOrderMode('normal')}
+                title="The order as the order process made it">Normal order</button>
+              <button type="button" role="radio" aria-checked={aiOn} className={aiOn ? 'active' : ''} onClick={() => setOrderMode('ai')}
+                disabled={!aiSummary.lines && !aiOn}
+                title="AI columns and working; Or Qty starts at the AI qty for lines not reviewed yet">✨ AI order</button>
+            </div>
+          )}
+        </span>
+      </div>
+      <div className="pw-filterbar pw-bar pw-bar--actions">
+        <span className="pw-bar-left">
+          <label className={`pw-esc-skip${view === 'assigned' ? ' is-off' : ''}`} title="What Esc does: skip this order only, or keep skipping in later orders until the product sells again">
             <kbd>Esc</kbd> Skip
-            <select className="pw-skip-mode" value={skipMode} onChange={(e) => setSkipMode(e.target.value)} aria-label="Esc skip mode">
+            <select className="pw-skip-mode" value={skipMode} disabled={view === 'assigned'} onChange={(e) => setSkipMode(e.target.value)} aria-label="Esc skip mode">
               {PW_SKIP_MODES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
             </select>
           </label>
-        )}
-        <span className="pw-filter-actions">
-          {view === 'assigned' && (
-            <button type="button" className="ow-btn ow-btn-sm" disabled={!supplier || removingUnavailable}
-              title={supplier ? "Check this supplier's stock and unassign anything they don't have" : 'Pick a supplier first'}
-              onClick={removeUnavailable}>{removingUnavailable ? 'Checking…' : 'Remove out-of-stock'}</button>
+          {superAdmin && aiOn && (
+            <span className="pw-ai-slot">
+              <select className="pw-select" value={aiFilter} onChange={(e) => setAiFilter(e.target.value)} aria-label="AI review"
+                disabled={!aiSummary.lines}
+                title="Compare AI Qty with Org Qty; a filter lists the biggest gap first">
+                <option value="all">AI: all lines</option>
+                <option value="lower">AI lower than Org ({aiSummary.lower})</option>
+                <option value="higher">AI higher than Org ({aiSummary.higher})</option>
+                <option value="same">AI same as Org ({aiSummary.same})</option>
+                <option value="zero">AI 0, Org orders</option>
+              </select>
+              <span className="pw-aiwhy-sum" title={`${aiSummary.lines} lines with an AI qty`}>
+                Org <b>{aiSummary.lines ? pwQty(aiSummary.org) : '—'}</b> · AI <b>{aiSummary.lines ? pwQty(aiSummary.ai) : '—'}</b> packs
+              </span>
+            </span>
           )}
-          {view === 'assigned' && (
-            <button type="button" className="ow-btn ow-btn-sm" disabled={!supplier || finalized || removingUnavailable || !rows.length}
-              title={supplier ? 'Unassign every product from this supplier — back to open for any supplier' : 'Pick a supplier first'}
-              onClick={unassignAll}>Unassign all</button>
-          )}
-          {supplier && (
-            <button type="button" className={`ow-btn ow-btn-sm${supplierContact ? ' pw-wa-on' : ''}`}
-              title={supplierContact ? `WhatsApp: ${supplierContact.targets.map((t) => t.name).join(', ')}${supplierContact.auto_send ? ` · auto every ${supplierContact.batch_size}` : ''}` : 'Set this supplier’s WhatsApp group / contacts'}
-              onClick={() => setWaContactOpen(true)}>💬 WhatsApp{supplierContact?.auto_send ? ' · Auto' : ''}</button>
-          )}
-          {/* A supplier with a mail id gets ONE button, Export & Mail -- a second plain Export beside it confused users. */}
-          {showExport && !(process.key !== 'pending' && supplier && mailInfo?.ready) && (
-            <button type="button" ref={exportBtnRef} className="ow-btn ow-btn-sm" disabled={process.key !== 'pending' && !supplier}
-              title={process.key === 'pending' ? 'Export pending (reviewed, not assigned) products' : supplier ? 'Export this supplier’s order' : 'Pick a supplier first'}
-              aria-expanded={exportOpen} onClick={() => setExportOpen((v) => !v)}>⬇ Export</button>
-          )}
-          {showExport && process.key !== 'pending' && supplier && (
-            <button type="button" className={`ow-btn ow-btn-sm${mailInfo?.ready ? ' pw-mail-on' : ''}`} disabled={exporting || !mailInfo?.ready}
-              title={mailInfo?.ready ? `Export with the default settings and mail it to ${mailInfo.to.join(', ')}` : (mailInfo?.reason || 'Checking the supplier mail id…')}
-              onClick={() => runExport({ mail: true })}>{exporting ? 'Sending…' : '✉ Export & Mail'}</button>
-          )}
-          {view !== 'assigned' && (
-            <button type="button" className={`ow-btn ow-btn-sm${bulkOpen ? ' ow-btn-primary' : ''}`} disabled={finalized} aria-pressed={bulkOpen}
+          <span className="pw-keys">
+            {view === 'assigned' ? <><kbd>↕</kbd> Move <kbd>→</kbd> Suppliers</>
+              : <><kbd>↕</kbd> Review &amp; move <kbd>Enter</kbd> {view === 'supplier' && supplier ? 'Assign' : 'Save'}{view === 'supplier' ? <> <kbd>Del</kbd> Remove</> : null} <kbd>→</kbd> Suppliers</>}
+          </span>
+        </span>
+        <span className="pw-bar-right pw-filter-actions">
+          <span className="pw-btn-group pw-btn-group--tab" aria-label="This tab">
+            {view === 'assigned' && (
+              <button type="button" className="ow-btn ow-btn-sm" disabled={!supplier || removingUnavailable}
+                title={supplier ? "Check this supplier's stock and unassign anything they don't have" : 'Pick a supplier first'}
+                onClick={removeUnavailable}>{removingUnavailable ? 'Checking…' : 'Remove out-of-stock'}</button>
+            )}
+            {view === 'assigned' && (
+              <button type="button" className="ow-btn ow-btn-sm" disabled={!supplier || finalized || removingUnavailable || !rows.length}
+                title={supplier ? 'Unassign every product from this supplier — back to open for any supplier' : 'Pick a supplier first'}
+                onClick={unassignAll}>Unassign all</button>
+            )}
+            {(showExport || supplier) && (
+              <button type="button" className={`ow-btn ow-btn-sm${supplierContact ? ' pw-wa-on' : ''}`} disabled={!supplier}
+                title={!supplier ? 'Pick a supplier first' : supplierContact ? `WhatsApp: ${supplierContact.targets.map((t) => t.name).join(', ')}${supplierContact.auto_send ? ` · auto every ${supplierContact.batch_size}` : ''}` : 'Set this supplier’s WhatsApp group / contacts'}
+                onClick={() => setWaContactOpen(true)}>💬 WhatsApp{supplierContact?.auto_send ? ' · Auto' : ''}</button>
+            )}
+            {/* A supplier with a mail id gets ONE button, Export & Mail -- a second plain Export beside it confused users. */}
+            {showExport && !(process.key !== 'pending' && supplier && mailInfo?.ready) && (
+              <button type="button" ref={exportBtnRef} className="ow-btn ow-btn-sm pw-export-slot" disabled={process.key !== 'pending' && !supplier}
+                title={process.key === 'pending' ? 'Export pending (reviewed, not assigned) products' : supplier ? 'Export this supplier’s order' : 'Pick a supplier first'}
+                aria-expanded={exportOpen} onClick={() => setExportOpen((v) => !v)}>⬇ Export</button>
+            )}
+            {showExport && process.key !== 'pending' && supplier && (
+              <button type="button" className={`ow-btn ow-btn-sm pw-export-slot${mailInfo?.ready ? ' pw-mail-on' : ''}`} disabled={exporting || !mailInfo?.ready}
+                title={mailInfo?.ready ? `Export with the default settings and mail it to ${mailInfo.to.join(', ')}` : (mailInfo?.reason || 'Checking the supplier mail id…')}
+                onClick={() => runExport({ mail: true })}>{exporting ? 'Sending…' : '✉ Export & Mail'}</button>
+            )}
+          </span>
+          <span className="pw-btn-group" aria-label="Order tools">
+            <button type="button" className={`ow-btn ow-btn-sm${bulkOpen ? ' ow-btn-primary' : ''}`} disabled={finalized || view === 'assigned'} aria-pressed={bulkOpen}
               title="Assign every reviewed product to the best supplier by purchase history — one click, no website, no screen switching"
               onClick={() => setBulkOpen((v) => !v)}>⚡ Auto Assign</button>
-          )}
-          {cover.lines.length > 0 && (
-            <button type="button" className={`ow-btn ow-btn-sm${fastOpen ? ' ow-btn-primary' : ''}`} aria-pressed={fastOpen}
-              title="Fast-mover lines of this order: switch 13/18 ↔ 8/10 days, pin products"
+            <button type="button" className={`ow-btn ow-btn-sm pw-fast-slot${fastOpen ? ' ow-btn-primary' : ''}`} aria-pressed={fastOpen}
+              disabled={!cover.lines.length}
+              title={cover.lines.length ? 'Fast-mover lines of this order: switch 13/18 ↔ 8/10 days, pin products' : 'No fast-mover lines in this order'}
               onClick={() => { setFastOpen((v) => !v); setXferOpen(false); }}>
               ⚡ Fast movers {cover.lines.filter((l) => l.rule === 'FAST').length}/{cover.lines.length}
             </button>
-          )}
-          {transfers.list.length > 0 && (
             <button type="button" className={`ow-btn ow-btn-sm${xferOpen ? ' ow-btn-primary' : ''}`} aria-pressed={xferOpen}
-              title="Store transfer requests into this store"
+              disabled={!transfers.list.length}
+              title={transfers.list.length ? 'Store transfer requests into this store' : 'No store transfer requests into this store'}
               onClick={() => { setXferOpen((v) => !v); setFastOpen(false); }}>
               ⇄ Transfers{transfers.openCount ? ` ${transfers.openCount}` : ''}
             </button>
-          )}
-          <button type="button" className="ow-btn ow-btn-sm" aria-pressed={webOn} onClick={() => setWebOn((v) => !v)}
-            title={webOn ? 'Back to supplier cards and product details' : 'Supplier websites beside the grid'}>🌐 Sites</button>
-          {!webOn && (
-            <button type="button" className="ow-btn ow-btn-sm" aria-pressed={!detailHidden} onClick={() => setDetailHidden((v) => !v)}>
+          </span>
+          <span className="pw-btn-group" aria-label="View">
+            <button type="button" className="ow-btn ow-btn-sm" aria-pressed={webOn} onClick={() => setWebOn((v) => !v)}
+              title={webOn ? 'Back to supplier cards and product details' : 'Supplier websites beside the grid'}>🌐 Sites</button>
+            <button type="button" className="ow-btn ow-btn-sm pw-details-slot" aria-pressed={!detailHidden} disabled={webOn}
+              title={webOn ? 'Supplier websites are open on the right' : undefined} onClick={() => setDetailHidden((v) => !v)}>
               {detailHidden ? 'Show details' : 'Hide details'}
             </button>
-          )}
-        </span>
+          </span>
         </span>
       </div>
       {siteChecking && supplier && (
@@ -2398,7 +2687,8 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
               </>
             )} />
           {harvestHook.progress && (
-            <div className="ow-banner" role="status">
+            <div className="ow-banner ow-banner--pulse" role="status">
+              {harvestHook.busy && <PulseMonitor moveKey={harvestHook.progress} label="Supplier stock harvest" />}
               {harvestHook.progress}
               {harvestHook.busy && <span className="pw-sitebar-left"> — no need to wait: use “Check” on any product to order it now.</span>}
             </div>
@@ -2525,6 +2815,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
       <div className={webOn ? 'pw-body pw-body--web' : `pw-body${midPanels.length ? '' : ' pw-body--nomid'}${sidePanels.length ? '' : ' pw-body--nodetail'}`}
         style={{ '--pw-grid-w': `${gridWidth}px` }}>
         <div className="pw-gridcol">
+          {aiOn && selected && <PendingOrdersCard rows={decisions.key === selected.key ? decisions.rows : []} name={pwCleanName(selected.name)} />}
           {selected && abnInfo(selected.key) && (
             <AbnormalSalesStrip
               info={abnInfo(selected.key)}
@@ -2537,7 +2828,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
             />
           )}
           <div className="ow-grid pw-gridbox" ref={gridRef}>
-            <table className="ow-fixed pw-grid" style={{ minWidth: `${columns.reduce((t, c) => t + (c.width || 0), 0) + PW_PRODUCT_MIN}px` }}>
+            <table className={`ow-fixed pw-grid pw-space--${colSpacing}`} style={{ minWidth: `${columns.reduce((t, c) => t + (c.width || 0), 0) + PW_PRODUCT_MIN}px` }}>
               <colgroup>{columns.map((c) => <col key={c.key} style={c.width ? { width: `${c.width}px` } : undefined} />)}</colgroup>
               <thead>
                 <tr>
@@ -2568,7 +2859,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
                   return (
                     <Fragment key={row.key}>
                     <tr data-index={index} ref={withCard ? undefined : virt.measureElement}
-                      className={`pw-row pw-row--${state}${selectedKey === row.key ? ' ow-row-sel' : ''}${withCard ? ' pw-row--carded' : ''}${cheaperElsewhere ? ' pw-row--cheaper-elsewhere' : ''}${priceVerdict === 'loss' ? ' pw-row--price-loss' : priceVerdict === 'best' ? ' pw-row--price-best' : ''}`}
+                      className={`pw-row pw-row--${state}${selectedKey === row.key ? ' ow-row-sel' : ''}${withCard ? ' pw-row--carded' : ''}${cover.byKey.get(row.key)?.rule === 'FAST' ? ' pw-row--fast' : ''}${cheaperElsewhere ? ' pw-row--cheaper-elsewhere' : ''}${priceVerdict === 'loss' ? ' pw-row--price-loss' : priceVerdict === 'best' ? ' pw-row--price-best' : ''}`}
                       onClick={() => focusRow(index)}>
                       {columns.map((c, ci) => (
                         <td key={c.key}
@@ -2627,7 +2918,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
           // Publishes the latest GRN to Product Summary even when the
           // Purchase panel is hidden (no section of its own; shared cache).
           <IntelPanel key="latest-grn" sections={[]} trendFit={PW_TREND_FIT} store={store} productCode={selected?.code ?? null}
-            visibleCodes={visibleCodes} mode="local" onError={setError} onLatest={onLatestPurchase} />
+            visibleCodes={[]} mode="local" onError={setError} onLatest={onLatestPurchase} />
         )}
       </div>
 

@@ -49,7 +49,9 @@
 :where(.ntm-shell__content) table thead th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
+  background-color: var(--ntm-elevated, var(--ntm-panel, #fff));
+  background-clip: padding-box;
   font-weight: 650;
   letter-spacing: 0.3px;
   text-transform: uppercase;

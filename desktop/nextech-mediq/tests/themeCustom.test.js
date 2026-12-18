@@ -17,7 +17,7 @@ import {
 } from '../src/themes/themeLogic.js';
 
 test('twelve built-in themes, every one readable (text on background >= 4.5:1)', () => {
-  assert.equal(THEME_IDS.length, 12);
+  assert.equal(THEME_IDS.length, 20);
   for (const id of THEME_IDS) {
     const t = themeById(id);
     assert.equal(t.id, id);

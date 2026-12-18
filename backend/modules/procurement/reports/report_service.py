@@ -13,6 +13,10 @@ logger = logging.getLogger(__name__)
 
 class ReportService:
     FALLBACK_SOURCE = "NEXORA"
+    # The warehouse books its store despatches in the TO (transfer-out) series,
+    # which ProductTrans keeps out of SaleValue. Its report counts them as sales
+    # (GP is still sales - cost on the Control Report rule, TO excluded).
+    WAREHOUSE_CODES = {"NMW"}
 
     @staticmethod
     def _normalize_source(source):
@@ -51,10 +55,29 @@ class ReportService:
                 tenant_id, store_id, from_month, to_month, source
             )
             supplier_lookup = {row["MonthOfStatistics"]: row for row in supplier_rows}
+            store = repository.store_by_id(tenant_id, store_id)
+            is_warehouse = bool(store) and str(store.get("store_code") or "").strip().upper() in self.WAREHOUSE_CODES
+
+            bill_totals = {}
+            if is_warehouse:
+                try:
+                    bill_totals = repository.warehouse_bill_totals(tenant_id, store_id, from_month, to_month)
+                except Exception:
+                    logger.warning("Warehouse bill totals unavailable", exc_info=True)
 
             results = []
             for product_row in product_rows:
                 month = product_row["MonthOfStatistics"]
+                if is_warehouse:
+                    product_row = dict(product_row)
+                    transfer_out = AggregationService.safe_float(product_row.get("TransferOutValue"))
+                    net_sales = AggregationService.safe_float(product_row.get("Sales"))
+                    # Sales = bill totals (tax incl.) with the TO bills, as the
+                    # third-party sales summary shows; GP keeps the net figure.
+                    key = (month.year, month.month) if hasattr(month, "year") else (int(str(month)[:4]), int(str(month)[5:7]))
+                    product_row["Sales"] = bill_totals.get(key, net_sales + transfer_out)
+                    product_row["TOInSales"] = transfer_out
+                    product_row["GPSales"] = net_sales
                 final_row = AggregationService.merge_product_supplier(
                     product_row,
                     supplier_lookup.get(month),
@@ -194,6 +217,8 @@ class ReportService:
             "StockB": 0.0,
             "PendingA": 0.0,
             "PendingB": 0.0,
+            "PendingNMWA": 0.0,
+            "PendingNMWB": 0.0,
         }
         ok_rows = [row for row in rows if row.get("Status") == "Success"]
         for row in ok_rows:
@@ -201,8 +226,8 @@ class ReportService:
                 totals[key] += float(row.get(key) or 0)
 
         compare = AggregationService.calculate_compare(
-            {"Sales": totals["SalesA"], "ClosingStock": totals["StockA"], "PendingAmount": totals["PendingA"]},
-            {"Sales": totals["SalesB"], "ClosingStock": totals["StockB"], "PendingAmount": totals["PendingB"]},
+            {"Sales": totals["SalesA"], "ClosingStock": totals["StockA"], "PendingAmount": totals["PendingA"], "PendingNMW": totals["PendingNMWA"]},
+            {"Sales": totals["SalesB"], "ClosingStock": totals["StockB"], "PendingAmount": totals["PendingB"], "PendingNMW": totals["PendingNMWB"]},
         )
         compare["StoresIncluded"] = len(ok_rows)
         compare["AvgDailySalesA"] = round(totals["SalesA"] / max(self._days_in_month(month_a), 1), 2)

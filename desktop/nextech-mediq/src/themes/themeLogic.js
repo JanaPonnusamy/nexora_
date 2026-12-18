@@ -15,6 +15,14 @@ export const THEME_IDS = Object.freeze([
   'rose-light',
   'mint-light',
   'ivory-light',
+  'crimson-night',
+  'forest-dark',
+  'slate-steel',
+  'teal-deep',
+  'lavender-light',
+  'sky-light',
+  'peach-light',
+  'sand-light',
 ]);
 
 export const DEFAULT_THEME_PREFERENCE = 'midnight-glass';
@@ -294,6 +302,14 @@ const EXTRA_THEMES = [
   { id: 'rose-light', label: 'Rose Light', mode: 'light', bg: '#FFF5F7', surface: '#FFFFFF', accent: '#DB2777', accent2: '#7C3AED', text: '#3B0A24' },
   { id: 'mint-light', label: 'Mint Light', mode: 'light', bg: '#F0FBF7', surface: '#FFFFFF', accent: '#0D9488', accent2: '#2563EB', text: '#0B2A26' },
   { id: 'ivory-light', label: 'Warm Ivory', mode: 'light', bg: '#FBF7EF', surface: '#FFFDF8', accent: '#B45309', accent2: '#0F766E', text: '#2B1D0E' },
+  { id: 'crimson-night', label: 'Crimson Night', mode: 'dark', bg: '#1A0D12', surface: '#271420', accent: '#F43F5E', accent2: '#FBBF24', text: '#FFF1F2' },
+  { id: 'forest-dark', label: 'Forest Dark', mode: 'dark', bg: '#0F1A12', surface: '#172619', accent: '#22C55E', accent2: '#FACC15', text: '#F0FDF4' },
+  { id: 'slate-steel', label: 'Slate Steel', mode: 'dark', bg: '#141A22', surface: '#1E2733', accent: '#60A5FA', accent2: '#34D399', text: '#F1F5F9' },
+  { id: 'teal-deep', label: 'Deep Teal', mode: 'dark', bg: '#071E22', surface: '#0E2F35', accent: '#2DD4BF', accent2: '#F59E0B', text: '#ECFEFF' },
+  { id: 'lavender-light', label: 'Lavender Light', mode: 'light', bg: '#F5F3FF', surface: '#FFFFFF', accent: '#7C3AED', accent2: '#DB2777', text: '#1E1B4B' },
+  { id: 'sky-light', label: 'Sky Light', mode: 'light', bg: '#EFF8FF', surface: '#FFFFFF', accent: '#0369A1', accent2: '#EA580C', text: '#0C2340' },
+  { id: 'peach-light', label: 'Peach Light', mode: 'light', bg: '#FFF4EC', surface: '#FFFFFF', accent: '#EA580C', accent2: '#0D9488', text: '#3A1A0A' },
+  { id: 'sand-light', label: 'Sand Light', mode: 'light', bg: '#F4F1EA', surface: '#FFFFFF', accent: '#4D7C0F', accent2: '#B45309', text: '#26231A' },
 ];
 
 export const THEMES = Object.freeze({

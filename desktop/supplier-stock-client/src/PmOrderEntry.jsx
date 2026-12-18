@@ -338,8 +338,8 @@ export default function PmOrderEntry({ session, onOpenGapReview }) {
   };
 
   const order = state?.latest_order;
-  // Order Entry runs Review pending -> Fetch data / last bill + GRN -> Process
-  // order; the server refuses the submit until step 1 is done too.
+  // Order Entry runs Review pending -> Fetch data / last bill + GRN, then
+  // Submit; the server refuses the submit until step 1 is done too.
   const gap = state?.gap_review;
   const gapOk = !gap?.required || gap?.done;
   const billsOk = Boolean(topBill && topGrn);
@@ -396,13 +396,6 @@ export default function PmOrderEntry({ session, onOpenGapReview }) {
             <div className="oe-step-text">
               <b>Fetch data · last bill / GRN</b>
               <span>{syncing ? 'Syncing the store…' : billsOk ? `${topBill} / ${topGrn}` : 'Fetch Data, then check the bills and GRNs below.'}</span>
-            </div>
-          </li>
-          <li className={running || busy ? 'is-now' : canSubmit ? 'is-now' : 'is-wait'}>
-            <span className="oe-step-no">3</span>
-            <div className="oe-step-text">
-              <b>Process order</b>
-              <span>{running || busy ? 'Processing…' : canSubmit ? 'Ready -- press Submit.' : 'After steps 1 and 2.'}</span>
             </div>
           </li>
         </ol>

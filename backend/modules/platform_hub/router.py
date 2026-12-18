@@ -384,3 +384,69 @@ def test_tenant_db(body: TestDbRequest, _: dict = Depends(require_super_admin)):
     if password is None and body.tenant_id:
         password = repository.link_db_password(_guid(body.tenant_id, "tenant id"))
     return service.test_db(body.model_dump(), password)
+
+
+# ---- users (created here, pushed to the HO that owns the tenant) -------------------------
+
+from modules.platform_hub import users as platform_users  # noqa: E402
+
+
+class PlatformUserRequest(BaseModel):
+    user_id: str | None = None
+    username: str = Field(min_length=3, max_length=50)
+    first_name: str = ""
+    last_name: str = ""
+    tenant_id: str
+    is_active: bool = True
+    password: str | None = None
+    force_password_change: bool = True
+    assignments: list[dict] = []
+
+
+class PlatformUserPasswordRequest(BaseModel):
+    tenant_id: str
+    password: str | None = None
+    force_password_change: bool = True
+
+
+class PlatformUserStatusRequest(BaseModel):
+    tenant_id: str
+    is_active: bool
+
+
+@router.get("/users")
+def list_platform_users(_: dict = Depends(require_super_admin)):
+    return platform_users.list_all()
+
+
+@router.get("/user-roles")
+def platform_user_roles(tenant_id: str, _: dict = Depends(require_super_admin)):
+    return platform_users.roles_for(tenant_id)
+
+
+@router.post("/users")
+def save_platform_user(body: PlatformUserRequest, request: Request, user: dict = Depends(require_super_admin)):
+    result = platform_users.upsert(body.model_dump())
+    _audit(request, user, "platform.user.save", "user", str((result.get("user") or {}).get("user_id") or ""),
+           body.username,
+           f"{'Created' if result.get('created') else 'Updated'} user '{body.username}' on tenant {body.tenant_id}",
+           body.model_dump(exclude={"password"}))
+    return result
+
+
+@router.post("/users/{user_id}/password")
+def set_platform_user_password(user_id: str, body: PlatformUserPasswordRequest, request: Request,
+                               user: dict = Depends(require_super_admin)):
+    result = platform_users.set_password(body.tenant_id, _guid(user_id, "user id"), body.password,
+                                         body.force_password_change)
+    _audit(request, user, "platform.user.password", "user", user_id, user_id, "Password changed by platform admin")
+    return result
+
+
+@router.patch("/users/{user_id}/status")
+def set_platform_user_status(user_id: str, body: PlatformUserStatusRequest, request: Request,
+                             user: dict = Depends(require_super_admin)):
+    result = platform_users.set_active(body.tenant_id, _guid(user_id, "user id"), body.is_active)
+    _audit(request, user, "platform.user.status", "user", user_id, user_id,
+           f"User {'enabled' if body.is_active else 'disabled'} by platform admin")
+    return result

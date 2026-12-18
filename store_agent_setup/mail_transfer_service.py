@@ -27,6 +27,7 @@ import win32service
 import win32serviceutil
 
 from . import MAIL_TRANSFER_DISPLAY_NAME, MAIL_TRANSFER_SERVICE_NAME
+from .daily_log import DailyLogStream
 
 
 def _install_path():
@@ -42,7 +43,7 @@ def _redirect_logs(root):
     try:
         logs = root / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        stream = open(logs / "mail_transfer.log", "a", buffering=1, encoding="utf-8")
+        stream = DailyLogStream(logs / "mail_transfer.log")
         stream.write(f"\n==== mail transfer start {datetime.now().isoformat()} ====\n")
         sys.stdout = stream
         sys.stderr = stream

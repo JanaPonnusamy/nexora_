@@ -8,6 +8,7 @@ import { useAuth } from '../../contexts/AuthContext.jsx';
 import { dailySalesSummary, dailySalesSummaryExcel } from '../../services/legacyOrderService.js';
 import { fmtMoney, fmtPct } from './monthlySalesView.js';
 import './monthlySales.css';
+import { useBusyCard } from '../../ui/pulse/busyCard.jsx';
 
 const SERIES_COLORS = ['#2f9e8f', '#4c7bd9', '#d98a2f', '#9b5fd0', '#d9534f', '#5aa469', '#c2578f', '#7a8794'];
 const PUBLISH_HOUR = 9;
@@ -66,6 +67,7 @@ export function DailySalesSummaryPage() {
   const [filter, setFilter] = useState('');
   const [sort, setSort] = useState({ key: 'Sales', dir: -1 });
   const [exporting, setExporting] = useState(false);
+  useBusyCard(exporting, 'Exporting daily sales…');
 
   const run = useCallback(async () => {
     if (!tenantId) return;

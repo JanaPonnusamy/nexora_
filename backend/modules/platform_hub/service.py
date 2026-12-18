@@ -101,6 +101,24 @@ def peer_get(node: dict, path: str, params: dict | None = None, *, username: str
     return resp.json()
 
 
+def peer_call(node: dict, method: str, path: str, *, json: dict | None = None, params: dict | None = None,
+              username: str = "platform-hub"):
+    """Write-capable twin of peer_get. Returns (status_code, body); a network
+    failure raises. Callers turn 4xx bodies into operator-facing messages."""
+    url = base_url(node)
+    try:
+        resp = requests.request(method, f"{url}{path}", json=json, params=params,
+                                headers=peer_headers(username), timeout=_TIMEOUT)
+    except requests.RequestException:
+        forget_url(node["ho_id"])
+        raise
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {"detail": resp.text[:300]}
+    return resp.status_code, body
+
+
 def _local_tenants() -> list[dict]:
     from services.tenant_service import TenantService
 
@@ -272,8 +290,15 @@ def directory() -> dict:
             ho_status.append({"ho_id": node["ho_id"], "label": node["label"], "reachable": False})
             errors.append({"ho_id": node["ho_id"], "ho": node["label"], "error": str(ex)[:300]})
     unreachable = {e["ho_id"] for e in errors}
+    # A tenant linked to another HO may also have a local copy here (e.g. a
+    # restored Nathan DB on the platform HO). Flag it so the switcher can offer
+    # "same tenant on this HO" without a second directory row.
+    local_ids = {t["tenant_id"] for t in _local_tenants() if t["is_active"]}
+    self_label = self_node["label"] if self_node else assertion.home_label()
     for t in tenants:
         t["ho_reachable"] = t["ho_id"] not in unreachable
+        t["local_copy"] = bool(not t.get("ho_is_self") and str(t["tenant_id"]).lower() in local_ids)
+        t["self_ho_label"] = self_label
     tenants.sort(key=lambda t: (str(t.get("ho_label") or ""), str(t.get("tenant_name") or "")))
     return {"hos": [{"ho_id": n["ho_id"], "ho_code": n["ho_code"], "label": n["label"],
                      "is_self": n["is_self"]} for n in nodes],

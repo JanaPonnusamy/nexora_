@@ -8,8 +8,12 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from api import accept_guard
 from config.database import get_connection
 from config.security import decode_access_token, decode_setup_token
+
+# Before uvicorn opens :8000 - one client's failed connect must not close it.
+accept_guard.install()
 
 # Force correct static MIME types at startup. StaticFiles resolves Content-Type
 # via mimetypes.guess_type, which on Windows reads the registry where .js is
@@ -118,8 +122,12 @@ from modules.nonmoving_report.router import (
 from modules.nonmoving_analysis.router import (
     router as nonmoving_analysis_router
 )
+from modules.supplier_purchase_analysis.router import router as supplier_purchase_analysis_router
 from modules.rate_analysis.router import (
     router as rate_analysis_router
+)
+from modules.tenant_analysis.router import (
+    router as tenant_analysis_router
 )
 from modules.supplier_rate_engine.router import (
     router as supplier_rate_engine_router
@@ -182,6 +190,7 @@ from repositories.tenant_repository import TenantRepository
 from modules.ho_ops.router import router as ho_ops_router
 from modules.ho_federation.router import router as ho_federation_router
 from modules.platform_hub.router import router as platform_hub_router
+from modules.platform_users.router import router as platform_users_router
 from modules.platform_hub import gateway as platform_gateway
 from modules.platform_hub.repository import ensure_schema as ensure_platform_hub_schema
 from modules.bootstrap.router import (
@@ -357,6 +366,13 @@ def _with_cors(response, request: Request):
 
 _error_logger = logging.getLogger('nexora.unhandled')
 
+from modules.whatsapp.home_proxy import Forwarded as _WaForwarded
+
+@app.exception_handler(_WaForwarded)
+async def _wa_forwarded(request: Request, exc: _WaForwarded):
+    return _with_cors(exc.response, request)
+
+
 @app.exception_handler(Exception)
 async def unhandled_exception(request: Request, exc: Exception):
     # An uncaught exception is turned into a 500 by Starlette's
@@ -466,6 +482,8 @@ from modules.user_prefs.router import router as user_prefs_router
 app.include_router(user_prefs_router)
 from modules.user_prefs.appearance import router as user_appearance_router
 app.include_router(user_appearance_router)
+from modules.wa_clients.router import router as wa_clients_router
+app.include_router(wa_clients_router)
 from modules.customer_enquiry.router import router as customer_enquiry_router
 app.include_router(customer_enquiry_router)
 app.include_router(expiry_report_router)
@@ -474,6 +492,8 @@ app.include_router(nonmoving_report_router)
 app.include_router(nonmoving_analysis_router)
 app.include_router(supplier_rate_engine_router)
 app.include_router(rate_analysis_router)
+app.include_router(tenant_analysis_router)
+app.include_router(supplier_purchase_analysis_router)
 app.include_router(sale_analysis_router)
 app.include_router(time_report_router)
 app.include_router(product_mapping_router)
@@ -508,6 +528,7 @@ app.include_router(ho_routes_admin_router)
 app.include_router(ho_ops_router)
 app.include_router(ho_federation_router)
 app.include_router(platform_hub_router)
+app.include_router(platform_users_router)
 app.include_router(device_auth_router)
 app.include_router(device_agent_router)
 app.include_router(device_admin_router)
@@ -526,6 +547,17 @@ def _start_sync_scheduler_on_startup():
     except Exception:
         import traceback
         print("[SCHEDULER] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
+def _start_index_maintenance_on_startup():
+    # Weekly index check of the platform DB and every tenant's order DB (Monday 10-12 by default).
+    # See modules/db_monitor/index_maintenance.py; INDEX_MAINTENANCE=0 turns it off.
+    try:
+        from modules.db_monitor import index_maintenance
+        index_maintenance.start_background_loop()
+    except Exception:
+        import traceback
+        print("[INDEX_MAINTENANCE] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
 def _start_legacy_auto_sync_on_startup():
@@ -584,6 +616,29 @@ def _start_legacy_saturday_order_on_startup():
         print("[SATURDAY_ORDER] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_legacy_stock_push_on_startup():
+    # Re-pushes the warehouse's current stock to every store's SupplierStock hourly
+    # so it is never the previous order's list. See legacy_order/stock_push_scheduler.py.
+    try:
+        from modules.legacy_order import stock_push_scheduler
+        stock_push_scheduler.start_background_loop()
+    except Exception:
+        import traceback
+        print("[STOCK_PUSH] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
+def _start_order_notice_drain_on_startup():
+    # Sends order images other HOs queued (.73 cannot send) from this HO's
+    # WhatsApp; only where ORDER_NOTICE_DRAIN_TENANTS is set. See
+    # legacy_order/order_notice.py.
+    try:
+        from modules.legacy_order import order_notice
+        order_notice.start_drain_loop()
+    except Exception:
+        import traceback
+        print("[ORDER_NOTICE] drain failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_legacy_morning_order_on_startup():
     # Morning auto order: one order per store per day once its agent is online
     # and today's bills are synced (off until enabled per tenant in Legacy
@@ -619,6 +674,29 @@ def _start_stock_at_purchase_on_startup():
     except Exception:
         import traceback
         print("[STOCK_AT_PURCHASE] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
+def _start_ai_order_qty_on_startup():
+    # Scores each store's current order with the active AI order-qty model
+    # (idle until a model is trained and saved). AI_ORDER_QTY_LOOP=0 disables.
+    # See modules/ai_order_qty/service.py.
+    try:
+        from modules.ai_order_qty import service as ai_order_qty_service
+        ai_order_qty_service.start_background_loop()
+    except Exception:
+        import traceback
+        print("[AI_ORDER_QTY] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
+def _start_tenant_analysis_on_startup():
+    # Tenant Analysis runs (MediQ): resumes runs that were waiting for a sync and
+    # fires the per-tenant daily auto-run. Idle until a run or setting exists.
+    try:
+        from modules.tenant_analysis import service as tenant_analysis_service
+        tenant_analysis_service.start_background_loop()
+    except Exception:
+        import traceback
+        print("[TENANT_ANALYSIS] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
 def _start_db_guard_on_startup():
@@ -741,6 +819,31 @@ app.mount('/updates', _UpdatesStaticFiles(directory=_updates_dir), name='desktop
 # generated /config.js that points the SPA at the configured API URL. API
 # routers above are registered first and therefore take precedence over the
 # routes below. Unset in development, so nothing changes when running locally.
+# index.html must never be cached: a phone that kept an old copy asks for hashed
+# chunks a newer build deleted, and in-app links stop working.
+_NO_CACHE_HEADERS = {'Cache-Control': 'no-cache, no-store, must-revalidate'}
+
+# Multi-HO web portal: the MediQ web build (desktop/nextech-mediq `npm run
+# build:web`) served at /mediq/ by the platform HO. Same origin as the API, so it
+# signs in and routes to every HO exactly like the desktop app.
+_mediq_web_dir = os.getenv('UNINEX_MEDIQ_WEB_DIR')
+if _mediq_web_dir and os.path.isfile(os.path.join(_mediq_web_dir, 'index.html')):
+    from fastapi.responses import FileResponse as _MediqFileResponse
+    from fastapi.staticfiles import StaticFiles as _MediqStaticFiles
+
+    _mediq_root = os.path.realpath(_mediq_web_dir)
+    _mediq_assets = os.path.join(_mediq_root, 'assets')
+    if os.path.isdir(_mediq_assets):
+        app.mount('/mediq/assets', _MediqStaticFiles(directory=_mediq_assets), name='mediq-assets')
+
+    @app.get('/mediq')
+    @app.get('/mediq/{full_path:path}')
+    def mediq_web(full_path: str = ''):
+        candidate = os.path.realpath(os.path.join(_mediq_root, full_path))
+        if full_path and candidate.startswith(_mediq_root + os.sep) and os.path.isfile(candidate):
+            return _MediqFileResponse(candidate)
+        return _MediqFileResponse(os.path.join(_mediq_root, 'index.html'), headers=_NO_CACHE_HEADERS)
+
 _frontend_dir = os.getenv('UNINEX_FRONTEND_DIR')
 if _frontend_dir and os.path.isdir(_frontend_dir):
     from fastapi.responses import FileResponse, Response
@@ -786,7 +889,7 @@ if _frontend_dir and os.path.isdir(_frontend_dir):
         candidate = os.path.join(_frontend_dir, full_path)
         if full_path and os.path.isfile(candidate):
             return FileResponse(candidate)
-        return FileResponse(os.path.join(_frontend_dir, 'index.html'))
+        return FileResponse(os.path.join(_frontend_dir, 'index.html'), headers=_NO_CACHE_HEADERS)
 
 if __name__ == '__main__':
     import uvicorn

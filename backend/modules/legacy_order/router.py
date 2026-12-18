@@ -10,7 +10,9 @@ tenant-scoped like the rest of the API.
 import logging
 import os
 import re
+import socket
 import threading
+import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File
@@ -107,6 +109,7 @@ _PM_WRITE_PATHS = (
     re.compile(r"^/api/legacy-order/orders/[^/]+/gap-review/pending(/bulk|/clear)?$"),
     re.compile(r"^/api/legacy-order/orders/[^/]+/gap-review/complete$"),
     re.compile(r"^/api/legacy-order/orders/[^/]+/daily-summary/sent$"),  # PM app: day summary sent from the PM's WhatsApp
+    re.compile(r"^/api/legacy-order/orders/[^/]+/order-notice/\d+/(claim|result)$"),  # PM app sends the order image HO could not
 )
 # DELETE paths a PM may call on their own store (remove one pending item).
 _PM_DELETE_PATHS = (
@@ -202,6 +205,15 @@ def require_admin_or_store_pm_body(
     raise HTTPException(status_code=403, detail="Legacy Order console is restricted to platform admins.")
 
 
+def _requested_tenant(request: Request):
+    """X-Nexora-Tenant header as an upper-case GUID, or None if absent/malformed."""
+    raw = (request.headers.get("x-nexora-tenant") or "").strip()
+    try:
+        return str(uuid.UUID(raw)).upper() if raw else None
+    except ValueError:
+        return None
+
+
 async def _scope_tenant(request: Request, current_user: dict = Depends(get_current_user)):
     """Multi-tenant HOs (.32: Success + SMS) keep OrderNMC/OrderSMS/OrderSuccess
     as SEPARATE databases now; every request must pick the right one before any
@@ -225,6 +237,11 @@ async def _scope_tenant(request: Request, current_user: dict = Depends(get_curre
     Task/Context, so set/reset always pair correctly."""
     store_name = request.path_params.get("store_name")
     tenant_id = database.platform_tenant_id_by_store_name(store_name) if store_name else None
+    if not tenant_id and has_unrestricted_scope(current_user):
+        # A super admin has no tenant of their own: use the tenant picked in
+        # the client (MediQ top bar). Also settles a store name both tenants
+        # use (.32: SMA), which the platform lookup leaves ambiguous.
+        tenant_id = _requested_tenant(request)
     if not tenant_id:
         tenant_id = current_user.get("tenant_id")
     token = database.set_active_tenant(tenant_id)
@@ -249,8 +266,36 @@ def _tag_origin(job_id, request: Request | None, current_user: dict | None):
     header = request.headers.get("x-nexora-client") if request is not None else None
     source = (header or "").strip().lower()[:20] or None
     user = current_user or {}
-    service.tag_job(job_id, started_by=user.get("username") or user.get("sub"), source=source)
+    # The PC: MediQ names itself (X-Nexora-Host); a browser does not, so its
+    # IP is looked up. A call forwarded by another HO carries the PC's IP first
+    # in X-Forwarded-For.
+    ip = host = None
+    if request is not None:
+        forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        ip = forwarded or (request.client.host if request.client else None)
+        host = (request.headers.get("x-nexora-host") or "").strip()[:64] or None
+    service.tag_job(job_id, started_by=user.get("username") or user.get("sub"), source=source,
+                    client_ip=ip, client_host=host)
+    if ip and not host:
+        threading.Thread(target=_tag_client_host, args=(job_id, ip), daemon=True).start()
     return job_id
+
+
+def _tag_client_host(job_id, ip):
+    """PC name for an IP: a Device Controller PC reporting that IP, else DNS."""
+    host = None
+    try:
+        from modules.device_controller import repository as dc
+        host = next((d.get("hostname") or d.get("machine_name") for d in dc.list_devices()
+                     if ip in (d.get("local_ip"), d.get("observed_ip"))), None)
+    except Exception:
+        logging.getLogger(__name__).debug("device lookup for %s failed", ip, exc_info=True)
+    if not host and ip not in ("127.0.0.1", "::1"):
+        try:
+            host = socket.gethostbyaddr(ip)[0]
+        except OSError:
+            pass
+    service.tag_job(job_id, client_host=host)
 
 
 # ---- Legacy DB health & recovery (RECOVERY_PENDING / single-user / repair) ----
@@ -364,6 +409,16 @@ def order_cache_view(store_name: str, have: Optional[str] = None):
         builder.refresh_supplier_stock(store_name)
     except Exception:
         logging.getLogger(__name__).exception("order cache supplier-stock refresh failed for %s", store_name)
+    # The order may be made by another HO node on the same database, so the
+    # file is checked against HO's current order, not only rebuilt by this
+    # node's Order Process. A stale copy is never served: the PC would find
+    # the new lines missing and fall back to live SQL on every load.
+    try:
+        if builder.rebuilding(store_name) or builder.order_outdated(store_name):
+            builder.rebuild_in_background(store_name)
+            return {"available": False, "rebuilding": True}
+    except Exception:
+        logging.getLogger(__name__).exception("order cache order check failed for %s", store_name)
     if have:
         # have = the stamp the PC already holds: answer with meta only when
         # nothing changed, so the 2-minute poll doesn't re-send megabytes.
@@ -523,6 +578,36 @@ def order_cache_import_file(
     return {"store_name": store_name, "imported": True, "writeback": result}
 
 
+def _stores_every_tenant(active_only):
+    """A super admin with no tenant picked sees every tenant's branches: the
+    default database plus each LEGACY_DB_DATABASE_BY_TENANT one (.32: OrderSMS
+    + OrderSuccess). A store name can repeat across tenants (SMA), so rows are
+    told apart by tenant_id; a tenant database that is down is skipped."""
+    stores, seen = [], set()
+    for tenant_id in [None, *database.mapped_tenants()]:
+        token = database.set_active_tenant(tenant_id)
+        try:
+            rows = repository.list_stores(active_only)
+        except database.LegacyDatabaseUnavailable:
+            if tenant_id is None:
+                raise
+            logging.getLogger(__name__).warning(
+                "legacy-order stores: database for tenant %s unavailable", tenant_id)
+            continue
+        finally:
+            database.reset_active_tenant(token)
+        for row in rows:
+            row["tenant_id"] = (row.get("tenant_id") or tenant_id or "").upper() or None
+            # Settings that live in the default database (evening schedule)
+            # only reach these stores.
+            row["default_db"] = tenant_id is None
+            key = (row["tenant_id"], str(row["store_name"]).upper())
+            if key not in seen:
+                seen.add(key)
+                stores.append(row)
+    return stores
+
+
 @router.get("/stores")
 def list_stores(active_only: bool = True, current_user: dict = Depends(get_current_user)):
     """Branches from OrderNMC.Stores. Credentials are never returned. A
@@ -530,7 +615,10 @@ def list_stores(active_only: bool = True, current_user: dict = Depends(get_curre
     require_order_console_access), so they can still populate the store
     picker without seeing -- or reaching -- any other branch."""
     try:
-        stores = repository.list_stores(active_only)
+        if has_unrestricted_scope(current_user) and not database.active_tenant():
+            stores = _stores_every_tenant(active_only)
+        else:
+            stores = repository.list_stores(active_only)
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if not has_unrestricted_scope(current_user):
@@ -547,6 +635,7 @@ def list_stores(active_only: bool = True, current_user: dict = Depends(get_curre
             "tenant_id": s.get("tenant_id"),
             "tenant_name": s.get("tenant_name"),
             "display_name": s.get("display_name") or s["store_name"],
+            "default_db": s.get("default_db", True),
         }
         for s in stores
     ]
@@ -611,6 +700,9 @@ def start_order_process(
             last_bill=payload.last_bill,
             last_grn=payload.last_grn,
             fast_rule=payload.fast_rule,
+            fast_min_days=payload.fast_min_days,
+            fast_max_days=payload.fast_max_days,
+            fast_top_n=payload.fast_top_n,
         )
         return JobStarted(job_id=_tag_origin(job_id, request, current_user))
     except service.QtyCheckConfirmationRequired as exc:
@@ -719,7 +811,8 @@ def get_evening_schedule(current_user: dict = Depends(require_admin)):
 def set_evening_schedule(payload: EveningScheduleRequest, current_user: dict = Depends(require_admin)):
     try:
         return evening_order.set_schedule(payload.enabled, payload.run_at, payload.stores,
-                                          current_user.get("username") or current_user.get("sub"))
+                                          current_user.get("username") or current_user.get("sub"),
+                                          days=payload.days)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except database.LegacyDatabaseUnavailable as exc:
@@ -799,6 +892,84 @@ def order_notice_preview(store_name: str, current_user: dict = Depends(require_a
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@router.get("/order-notice/pending-any")
+def order_notice_pending_any(current_user: dict = Depends(require_admin)):
+    """Newest order image of any store still waiting for a WhatsApp. Polled by
+    the super admin's Stock Client, the only sender of order images."""
+    from modules.legacy_order import order_notice
+
+    try:
+        return {"pending": order_notice.pending_any()}
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/orders/{store_name}/order-notice/pending")
+def order_notice_pending(store_name: str, current_user: dict = Depends(get_current_user)):
+    """The store's order image still waiting for a WhatsApp (HO could not send
+    it), or {"pending": None}. Polled by the PM's Stock Client."""
+    from modules.legacy_order import order_notice
+
+    try:
+        return {"pending": order_notice.pending(store_name)}
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/orders/{store_name}/order-notice/{order_id}/claim")
+def order_notice_claim(store_name: str, order_id: int, current_user: dict = Depends(require_admin_or_store_pm)):
+    """This PC's WhatsApp takes the image (one PC per image, 5-minute lease)."""
+    from modules.legacy_order import order_notice
+
+    try:
+        row = order_notice.claim(store_name, order_id, current_user.get("username"))
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not row:
+        raise HTTPException(status_code=409, detail="Another PC is sending this image, or it was already sent.")
+    return row
+
+
+@router.get("/orders/{store_name}/order-notice/{order_id}/image.png")
+def order_notice_image(store_name: str, order_id: int, current_user: dict = Depends(get_current_user)):
+    """The queued image, exactly as rendered when the order finished."""
+    from fastapi.responses import Response
+    from modules.legacy_order import order_notice
+
+    try:
+        png = order_notice.image(store_name, order_id)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not png:
+        raise HTTPException(status_code=404, detail="No queued image for this order.")
+    return Response(png, media_type="image/png")
+
+
+@router.post("/orders/{store_name}/order-notice/{order_id}/result")
+def order_notice_result(store_name: str, order_id: int, payload: dict, current_user: dict = Depends(require_admin_or_store_pm)):
+    """{status: 'sent'|'failed', sent_to?, error?} from the PC that claimed it."""
+    from modules.legacy_order import order_notice
+
+    payload = payload or {}
+    status = "sent" if payload.get("status") == "sent" else "failed"
+    try:
+        return order_notice.report(store_name, order_id, status, by=current_user.get("username"),
+                                   sent_to=payload.get("sent_to"), error=payload.get("error"))
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/order-notice/outbox")
+def order_notice_outbox(days: int = 7, store_name: str | None = None, current_user: dict = Depends(require_admin)):
+    """Every order image of the last days: who sent it, from where, or why not."""
+    from modules.legacy_order import order_notice
+
+    try:
+        return order_notice.outbox(max(1, min(int(days), 60)), store_name)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.post("/orders/{store_name}/order-notice/send")
 def order_notice_send(store_name: str, current_user: dict = Depends(require_admin)):
     """Send the current order's summary image to the store's linked group now
@@ -850,11 +1021,74 @@ def set_morning_schedule(tenant_key: str, payload: MorningScheduleRequest,
     try:
         return morning_order.set_schedule(tenant_key, payload.enabled, payload.run_at, payload.until,
                                           payload.stores, payload.retry_minutes,
-                                          actor=current_user.get("username"), days=payload.days)
+                                          actor=current_user.get("username"), days=payload.days,
+                                          extend=payload.extend, alert_chat=payload.alert_chat)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# ---- morning alerts: sent from the super admin's Stock Client WhatsApp --------
+
+@router.get("/schedule/morning/alerts/pending-any")
+def morning_alert_pending_any(current_user: dict = Depends(require_admin)):
+    """The oldest morning alert of today still waiting for a WhatsApp, from
+    any tenant this HO serves (with its tenant_key), or {"pending": None}."""
+    from modules.legacy_order import morning_alert
+
+    for t in morning_order.tenants():
+        try:
+            with morning_order._in_tenant(t["tenant_id"]):
+                row = morning_alert.pending()
+        except Exception:
+            logging.getLogger(__name__).debug("morning alerts unreadable for %s", t["database"], exc_info=True)
+            continue
+        if row:
+            return {"pending": {**row, "tenant_key": morning_order._tenant_key(t["tenant_id"])}}
+    return {"pending": None}
+
+
+@router.get("/schedule/morning/{tenant_key}/alerts")
+def morning_alert_list(tenant_key: str, days: int = 7, current_user: dict = Depends(require_admin)):
+    from modules.legacy_order import morning_alert
+
+    try:
+        t = morning_order._tenant_by_key(tenant_key)
+        with morning_order._in_tenant(t["tenant_id"]):
+            return morning_alert.recent(max(1, min(int(days), 60)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/schedule/morning/{tenant_key}/alerts/{alert_id}/claim")
+def morning_alert_claim(tenant_key: str, alert_id: int, current_user: dict = Depends(require_admin)):
+    from modules.legacy_order import morning_alert
+
+    try:
+        t = morning_order._tenant_by_key(tenant_key)
+        with morning_order._in_tenant(t["tenant_id"]):
+            row = morning_alert.claim(alert_id, current_user.get("username"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not row:
+        raise HTTPException(status_code=409, detail="Another PC is sending this alert, or it was already sent.")
+    return row
+
+
+@router.post("/schedule/morning/{tenant_key}/alerts/{alert_id}/result")
+def morning_alert_result(tenant_key: str, alert_id: int, payload: dict, current_user: dict = Depends(require_admin)):
+    """{status: 'sent'|'failed', error?} from the PC that claimed it."""
+    from modules.legacy_order import morning_alert
+
+    payload = payload or {}
+    try:
+        t = morning_order._tenant_by_key(tenant_key)
+        with morning_order._in_tenant(t["tenant_id"]):
+            return morning_alert.report(alert_id, "sent" if payload.get("status") == "sent" else "failed",
+                                        by=current_user.get("username"), error=payload.get("error"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/schedule/morning/{tenant_key}/stores/{store_code}/retry")
@@ -1250,7 +1484,7 @@ def _export_decor(store_name, payload):
     # Every image export carries the header: store, supplier, order date + time.
     if payload.image_header or payload.excel_header or payload.images:
         decor["title"] = True
-        decor["org_name"] = (payload.org_name or "").strip() or supplier_whatsapp.organization_name(store_name)
+        decor["org_name"] = (payload.org_name or "").strip() or supplier_whatsapp.store_display_name(store_name)
     if payload.bills_days and payload.bills_days > 0:
         try:
             decor["footer"] = supplier_whatsapp.recent_bills(store_name, payload.supplier_code, payload.bills_days)
@@ -1472,6 +1706,17 @@ def export_order(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except order_export.ExportGenerationFailed as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Surface the real cause (a bare "Internal Server Error" left nothing to
+        # diagnose on the exe HO nodes, which keep no log file).
+        logging.getLogger(__name__).exception(
+            "Order export failed: store=%s supplier=%s mode=%s", store_name, payload.supplier_code, payload.mode)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Export failed ({type(exc).__name__}): {str(exc)[:400]}",
+        ) from exc
 
     headers = {
         "Content-Disposition": _header_value(f'attachment; filename="{result.filename}"'),
@@ -1806,6 +2051,45 @@ def sale_bill_lines(store_name: str, bnumber: str, bill_date: str = ""):
         if not bill_date:
             raise HTTPException(status_code=400, detail="bill_date is required (bill numbers repeat across years).")
         return repository.sale_bill_lines(store_name, bnumber, bill_date[:10])
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/qty-check/{store_name}/details-bundle")
+def qty_check_details_bundle(
+    store_name: str,
+    codes: str = Query(..., description="Comma-separated product codes (max 20)"),
+    tenant_id: Optional[str] = Query(None),
+    store_id: Optional[str] = Query(None),
+    months: Optional[int] = Query(None, ge=1, le=24),
+    parts: Optional[str] = Query(None, description="Comma-separated subset of the parts; default all"),
+    current_user: dict = Depends(get_current_user),
+):
+    """Purchase / Sales / Trend / Why + Supplier Recommendation / other stores /
+    All Stores trend for several products at once (detail_bundle.py) -- the
+    Procurement workspace preloads the rows ahead of the cursor with it."""
+    from dependencies.store_scope import assert_tenant_access
+    from modules.legacy_order import detail_bundle
+    if tenant_id:
+        assert_tenant_access(current_user, tenant_id)
+    wanted = [p.strip() for p in parts.split(",")] if parts else detail_bundle.PARTS
+    try:
+        result = detail_bundle.bundle(store_name, codes.split(","), tenant_id, store_id, months, wanted)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="Store not found")
+    return result
+
+
+@router.get("/qty-check/{store_name}/details-changes")
+def qty_check_details_changes(store_name: str, since: Optional[int] = Query(None, ge=0)):
+    """Products whose row details moved since the client's last version (or a
+    reset for a new order) -- MediQ keeps the details cached for the whole
+    order and drops only these (detail_bundle.changes)."""
+    from modules.legacy_order import detail_bundle
+    try:
+        return detail_bundle.changes(store_name, since)
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -2181,5 +2465,22 @@ def close_store_transfer(transfer_id: int, payload: TransferStatusRequest,
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/ai-qty/{store_name}")
+def ai_order_qty(store_name: str, request: Request, order_id: Optional[int] = Query(None),
+                 current_user: dict = Depends(require_super_admin)):
+    """AI suggested qty (packs) per product of the store's current order (or
+    ``order_id``): forecast sales over the order's MaxDays minus stock and
+    pending (last assigned order not yet received). Super admin only, and
+    only for the client apps in AI_ORDER_QTY_CLIENTS (owner: MediQ on .80);
+    empty items otherwise or when no AI model is active. See modules/ai_order_qty."""
+    from modules.ai_order_qty import service as ai_order_qty_service
+    if not ai_order_qty_service.client_enabled(request.headers.get("x-nexora-client")):
+        return {"order_id": None, "model_version": None, "items": {}}
+    try:
+        return ai_order_qty_service.suggestions(store_name, order_id)
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

@@ -26,9 +26,27 @@ class AggregationService:
         cost_of_sales = cls.safe_float(row.get("CostOfSales"))
         pending_amount = cls.safe_float(row.get("PendingAmount"))
         pending_invoices = cls.safe_float(row.get("PendingInvoices"))
+        pending_nmw = cls.safe_float(row.get("PendingNMW"))
+        pending_nmw_invoices = cls.safe_float(row.get("PendingNMWInvoices"))
+        transfer_out_value = cls.safe_float(row.get("TransferOutValue"))
+        transfer_in_value = cls.safe_float(row.get("TransferInValue"))
+        to_in_sales = cls.safe_float(row.get("TOInSales"))
 
-        gp = sales - cost_of_sales
-        gp_percent = 0 if sales == 0 else round((gp / sales) * 100, 2)
+        # Control Report rule (Wondersoft): GP = C - D, where
+        #   C = sales value net of returns (transfer-out excluded)
+        #   D = (purchase net of returns + opening stock + transfer-in
+        #        + stock adjustment) - (closing stock + transfer-out)
+        # i.e. cost of sales is derived from the stock movement, not summed from
+        # the booked bill costs. Over a range, opening = first month and closing
+        # = last month, so the same formula holds for totals.
+        # Warehouse Sales are bill totals (tax incl.), so GP uses its net sales.
+        gp_sales = cls.safe_float(row.get("GPSales")) if row.get("GPSales") is not None else sales - to_in_sales
+        cost_of_sales = (
+            purchase + opening_stock + transfer_in_value + adjustment
+            - closing_stock - transfer_out_value
+        )
+        gp = gp_sales - cost_of_sales
+        gp_percent = 0 if gp_sales == 0 else round((gp / gp_sales) * 100, 2)
         purchase_sales_ratio = 0 if sales == 0 else round(purchase / sales, 4)
         stock_pending_ratio = (
             0 if pending_amount == 0 else round(closing_stock / pending_amount, 4)
@@ -46,6 +64,14 @@ class AggregationService:
             "CostOfSales": cost_of_sales,
             "PendingAmount": pending_amount,
             "PendingInvoices": pending_invoices,
+            # What this store owes the NMW warehouse (internal payable) and,
+            # for NMW itself, the transfer-out (TO series) value.
+            "PendingNMW": pending_nmw,
+            "PendingNMWInvoices": pending_nmw_invoices,
+            "TransferOutValue": transfer_out_value,
+            "TransferInValue": transfer_in_value,
+            "TOInSales": to_in_sales,
+            "GPSales": gp_sales,
             "GP": round(gp, 2),
             "GPPercent": gp_percent,
             "PurchaseSalesRatio": purchase_sales_ratio,
@@ -70,9 +96,13 @@ class AggregationService:
         "TransferOut",
         "Adjustment",
         "CostOfSales",
+        "TransferOutValue",
+        "TransferInValue",
+        "TOInSales",
+        "GPSales",
     )
     # Point-in-time balances: never summed across months.
-    SNAPSHOT_KEYS = ("ClosingStock", "PendingAmount", "PendingInvoices")
+    SNAPSHOT_KEYS = ("ClosingStock", "PendingAmount", "PendingInvoices", "PendingNMW", "PendingNMWInvoices")
 
     @classmethod
     def calculate_totals(cls, rows):
@@ -126,6 +156,8 @@ class AggregationService:
             "StockGrowthPercent": cls.growth_percent(totals_a["ClosingStock"], totals_b["ClosingStock"]),
             "PendingA": totals_a["PendingAmount"],
             "PendingB": totals_b["PendingAmount"],
+            "PendingNMWA": totals_a.get("PendingNMW", 0),
+            "PendingNMWB": totals_b.get("PendingNMW", 0),
             "PaidUpStockA": round(paid_up_a, 2),
             "PaidUpStockPercentA": paid_up_percent_a,
             "PaidUpStockB": round(paid_up_b, 2),

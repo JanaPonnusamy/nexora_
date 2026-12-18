@@ -23,6 +23,7 @@ import { OrderIntelligence } from '../procurement-workspace/OwIntelligencePanel.
 import { OwDocumentCard } from '../procurement-workspace/OwDocumentCard.jsx';
 import { StoreTrendsPanel } from '../procurement-workspace/storeTrends.jsx';
 import { TrendBars, TrendTip, fmtMonthLabel, trendMax } from '../procurement-workspace/trendChart.jsx';
+import { useBusyCard } from '../../ui/pulse/busyCard.jsx';
 import {
   AGE_PRESETS, CLASSES, CLASS_BY_KEY, COMPARATORS, FLAG_TEXT, NON_MOVING_KEYS, OWN_COLS_BY_KEY, OWN_COLS_DEFAULT_ORDER,
   OWN_COLS_MANDATORY, OWN_COL_GROUPS, SECTIONS, activeFilterCount, barPct, fmtCompact, fmtDate, fmtDays, fmtMoney,
@@ -697,6 +698,7 @@ function OwnStoreSection({ ui, session, tenantId, store, refreshTick, onLoaded, 
   const [detailTab, setDetailTab] = useState('summary');
   const [showDetail, setShowDetail] = useState(true);
   const [exporting, setExporting] = useState(false);
+  useBusyCard(exporting, 'Exporting non-moving stock…');
   const [colSettings, setColSettings] = useState(() => readColSettings(globalThis.localStorage, tenantId, store?.store_id));
   const [showColSettings, setShowColSettings] = useState(false);
   const [trendRow, setTrendRow] = useState(null);
@@ -922,6 +924,7 @@ function OtherStoresSection({ ui, session, tenantId, store, refreshTick, onLoade
   const [selected, setSelected] = useState(-1);
   const [detailTab, setDetailTab] = useState('stores');
   const [exporting, setExporting] = useState(false);
+  useBusyCard(exporting, 'Exporting…');
   const gridRef = useRef(null);
   const lastTick = useRef(refreshTick);
 
@@ -1036,6 +1039,7 @@ function TransfersSection({ session, tenantId, store, refreshTick, onLoaded, set
   const [chosen, setChosen] = useState(() => new Set());
   const [open, setOpen] = useState(null);
   const [busy, setBusy] = useState('');
+  useBusyCard(busy === 'export' || busy === 'proposal', 'Preparing the Excel file…');
   const [reviewed, setReviewed] = useState(() => { try { return JSON.parse(localStorage.getItem(reviewedKey(tenantId)) || '{}'); } catch { return {}; } });
   const lastTick = useRef(refreshTick);
 

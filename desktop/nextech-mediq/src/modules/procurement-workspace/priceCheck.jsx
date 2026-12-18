@@ -38,11 +38,12 @@ export function PriceMark({ info, onWhy }) {
     <button
       type="button"
       className={`pw-price ${loss ? 'pw-price--loss' : 'pw-price--best'}`}
-      title={`${priceTitle(info)}\n\nClick for the full comparison`}
+      title={`${priceTitle(info)}\n\nClick for the full comparison (Why)`}
+      aria-label={`${loss ? `${Number(info.diff_pct).toFixed(1)}% dearer than another supplier` : 'Best price'} - why`}
       onClick={open}
     >
+      {/* Kept short so the product name keeps the room; the tooltip / click explain. */}
       {loss ? <>▲ {Number(info.diff_pct).toFixed(1)}%</> : <>★ Best</>}
-      <span className="pw-price__why">Why</span>
     </button>
   );
 }

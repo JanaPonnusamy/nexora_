@@ -19,6 +19,8 @@ import { isSuperAdmin } from '../../navigation/access.js';
 import * as api from '../../services/labelExportService.js';
 import { downloadBlob } from '../../services/labelExportService.js';
 import './labelExport.css';
+import { useBusyCard } from '../../ui/pulse/busyCard.jsx';
+import { PulseMonitor } from '../../ui/pulse/PulseMonitor.jsx';
 
 // ---------- Pure helpers (ported verbatim from the old App.jsx) ----------
 
@@ -44,6 +46,7 @@ const LABEL_COLUMNS = [
   { key: 'oldUnit', label: 'Old Unit', width: 75 },
   { key: 'newUnit', label: 'New Unit', width: 85 },
   { key: 'saleUnit', label: 'Sale Unit', width: 65 },
+  { key: 'perBox', label: 'Per Box', width: 78 },
   { key: 'oldLoc', label: 'Old Loc', width: 75 },
   { key: 'newLoc', label: 'New Loc', width: 120 },
   { key: 'stock', label: 'Stock', width: 55 },
@@ -89,6 +92,22 @@ function fmtDateTime(iso) {
   if (Number.isNaN(d.getTime())) return String(iso);
   return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
+
+// Text each column filter matches against (substring, case-insensitive); an empty cell reads as "-".
+const COL_FILTER_VALUE = {
+  code: (r) => r.product_code,
+  product: (r) => r.product_name,
+  oldUnit: (r) => lblOldUnit(r) || '-',
+  newUnit: (r) => lblNewUnit(r) || '-',
+  saleUnit: (r) => r.sale_unit,
+  perBox: (r) => (Number(r.per_box) === 1 ? 'single' : '7'),
+  oldLoc: (r) => lblOldLoc(r) || '-',
+  newLoc: (r) => lblNewLoc(r) || '-',
+  stock: (r) => r.total_stock,
+  lpd: (r) => r.purchase_days,
+  lsd: (r) => r.sale_days,
+  review: (r) => r.include_label || '-',
+};
 
 function lblOldUnit(row) { return String(row.old_unit_description || row.unit_description || '').trim(); }
 function lblNewUnit(row) { return String(row.corrected_unit || row.unit_description || '').trim(); }
@@ -293,9 +312,21 @@ function EditCombo({ current, options, onPick, onCancel, placeholder }) {
 // ---------- Main page ----------
 
 export function LabelExportPage() {
-  const { tenantId, storeId, storeName, stores, user } = useAuth();
+  const { tenantId, storeId, storeName, stores, tenants, allTenants, user, changeStore } = useAuth();
   const admin = isSuperAdmin(user);
   const canChangeStore = canChangeLabelStore(user);
+  const ROW_H = 31;
+  const [searchTick, setSearchTick] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
+  const tenantStores = useMemo(
+    () => (stores || []).filter((s) => allTenants || !tenantId || String(s.tenant_id ?? tenantId) === String(tenantId)),
+    [stores, tenantId, allTenants],
+  );
+  const tenantNameById = useMemo(() => {
+    const map = {};
+    (tenants || []).forEach((t) => { map[String(t.tenant_id)] = t.tenant_name || t.name || ''; });
+    return map;
+  }, [tenants]);
 
   const savedLayout = useRef(loadLayout() || {});
   const [selectedLetters, setSelectedLetters] = useState(() => new Set(savedLayout.current.letters || []));
@@ -331,7 +362,21 @@ export function LabelExportPage() {
 
   const visibleCols = useMemo(() => LABEL_COLUMNS.filter((c) => !hidden.has(c.key)), [hidden]);
 
-  const [rows, setRows] = useState([]);
+  const [allRows, setRows] = useState([]);
+  // Per-column header filters (client-side, on the loaded rows); the Filters button shows/hides the row.
+  const [showColFilters, setShowColFilters] = useState(() => {
+    try { return localStorage.getItem('ntm.labelExport.colFilters') === '1'; } catch { return false; }
+  });
+  const [colFilters, setColFilters] = useState({});
+  const rows = useMemo(() => {
+    const active = Object.entries(colFilters).filter(([, v]) => String(v || '').trim());
+    if (!showColFilters || !active.length) return allRows;
+    return allRows.filter((row) => active.every(([key, v]) => {
+      const needle = String(v).trim().toLowerCase();
+      const hay = (COL_FILTER_VALUE[key]?.(row) ?? '').toString().toLowerCase();
+      return hay.includes(needle);
+    }));
+  }, [allRows, colFilters, showColFilters]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [selectedCodes, setSelectedCodes] = useState(() => new Set());
   const [status, setStatus] = useState({ state: 'idle', message: 'Pick a letter and search.' });
@@ -356,6 +401,7 @@ export function LabelExportPage() {
   const [letterLock, setLetterLock] = useState(null);
   const [lockBusy, setLockBusy] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  useBusyCard(exportBusy, 'Exporting to Excel…');
   const isLocked = !!(letterLock && letterLock.locked && letterLock.letter === activeLetter);
 
   const refreshLetterLock = useCallback((letter) => {
@@ -434,8 +480,14 @@ export function LabelExportPage() {
       setStatus({ state: 'idle', message: 'Select a tenant/store in the header first.' });
       return;
     }
+    filtersDirtyRef.current = false;
     const startsWithParam = Array.from(selectedLetters).join(',');
     setStatus({ state: 'loading', message: 'Loading products...' });
+    setRows([]);
+    setActiveIndex(0);
+    setSelectedCodes(new Set());
+    setScrollTop(0);
+    setSearchTick((n) => n + 1);
     const requestId = ++searchRequestRef.current;
     api.searchLabelProducts(tenantId, storeId, {
       q,
@@ -472,6 +524,43 @@ export function LabelExportPage() {
     });
   }
 
+  // Auto-search: any filter change reloads the grid (typing is debounced); the Search button just refreshes.
+  const hasCriteria = selectedLetters.size > 0 || !!q.trim() || !!boxNumber || selectedSublocs.size > 0;
+  // Only the product text (and the header tenant/store) searches as you type; every other filter is
+  // applied when focus leaves the filter bar, so pickers stay usable while choosing.
+  const autoSearchKey = JSON.stringify([tenantId, storeId, q.trim()]);
+  const filterKey = JSON.stringify([
+    Array.from(selectedLetters).sort(), Array.from(selectedUnits).sort(), unitSource,
+    Array.from(selectedSublocs).sort(), boxNumber, stockFilter, reviewStatus, onlyNullSublocation, onlySaleUnitGtOne,
+  ]);
+  const filtersDirtyRef = useRef(false);
+  useEffect(() => {
+    if (!tenantId || !storeId) return undefined;
+    if (!hasCriteria) {
+      searchRequestRef.current += 1;
+      setRows([]);
+      setStatus({ state: 'idle', message: 'Pick a letter or type a product to load products.' });
+      return undefined;
+    }
+    const timer = setTimeout(runSearch, q.trim() ? 350 : 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSearchKey]);
+
+  const filtersMounted = useRef(false);
+  useEffect(() => {
+    if (!filtersMounted.current) { filtersMounted.current = true; return; }
+    filtersDirtyRef.current = true;
+  }, [filterKey]);
+
+  function onFilterBarBlur(e) {
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    if (!filtersDirtyRef.current) return;
+    filtersDirtyRef.current = false;
+    if (hasCriteria) runSearch();
+    else { searchRequestRef.current += 1; setRows([]); setStatus({ state: 'idle', message: 'Pick a letter or type a product to load products.' }); }
+  }
+
   function patchRow(productCode, patch) {
     setRows((current) => current.map((row) => (row.product_code === productCode ? { ...row, ...patch } : row)));
   }
@@ -487,6 +576,7 @@ export function LabelExportPage() {
     setOnlyNullSublocation(false);
     setOnlySaleUnitGtOne(false);
     setShowAdvanced(false);
+    setColFilters({});
     flashToast('✓ Filters reset');
   }
 
@@ -613,6 +703,20 @@ export function LabelExportPage() {
         refreshLetterLock(activeLetter);
       })
       .catch((error) => { setStatus({ state: 'error', message: error.message }); flashToast('⚠ Bulk update failed', 'err'); })
+      .finally(() => setBulkBusy(false));
+  }
+  // Per-box size: 1 = single product box, 7 = shared box (default). Applies to the given codes.
+  function setPerBox(codes, value) {
+    if (!codes.length || bulkBusy) return;
+    if (isLocked) { flashToast(`⚠ Letter ${activeLetter} is locked`, 'err'); return; }
+    const codeSet = new Set(codes);
+    setBulkBusy(true);
+    api.bulkSetLabelPerBox(tenantId, storeId, codes, value)
+      .then(() => {
+        setRows((current) => current.map((row) => (codeSet.has(row.product_code) ? { ...row, per_box: value } : row)));
+        if (codes.length > 1) flashToast(`✓ ${codes.length} product(s) set to ${value === 1 ? 'Single' : '7 per box'}`);
+      })
+      .catch((error) => { setStatus({ state: 'error', message: error.message }); flashToast('⚠ Per-box update failed', 'err'); })
       .finally(() => setBulkBusy(false));
   }
   function autoMarkStaleN() {
@@ -816,6 +920,7 @@ export function LabelExportPage() {
   const [queueBusy, setQueueBusy] = useState(false);
   const [queuePrintFilter, setQueuePrintFilter] = useState('all');
   const [queueLetterSel, setQueueLetterSel] = useState(() => new Set());
+  const [queueBoxType, setQueueBoxType] = useState('all'); // all = single + box labels in one PDF
   const [pdfBusy, setPdfBusy] = useState(false);
   const [queueClearBusy, setQueueClearBusy] = useState(false);
 
@@ -837,7 +942,8 @@ export function LabelExportPage() {
   const filteredQueueRows = useMemo(() => queueRows.filter((r) => (
     (queuePrintFilter === 'ready' ? !r.label_created_at : queuePrintFilter === 'printed' ? !!r.label_created_at : true)
     && (!queueLetterSel.size || queueLetterSel.has(queueLocationLetter(r.location)))
-  )), [queueRows, queuePrintFilter, queueLetterSel]);
+    && (queueBoxType === 'all' || (queueBoxType === 'single') === (r.assignment_type === 'single_product_box'))
+  )), [queueRows, queuePrintFilter, queueLetterSel, queueBoxType]);
 
   function escapeHtml(text) {
     return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -869,8 +975,8 @@ export function LabelExportPage() {
     setPdfBusy(true);
     const letters = Array.from(queueLetterSel).sort();
     const activeStore = stores.find((s) => s.store_id === storeId);
-    const fileName = `label-queue-${activeStore?.store_code || 'store'}-${letters.length ? letters.join('') : 'all'}-a3-${new Date().toISOString().slice(0, 10)}.pdf`;
-    api.exportLabelQueuePdf(tenantId, storeId, letters.join(','))
+    const fileName = `label-queue-${activeStore?.store_code || 'store'}-${letters.length ? letters.join('') : 'all'}${queueBoxType === 'all' ? '' : `-${queueBoxType}`}-a3-${new Date().toISOString().slice(0, 10)}.pdf`;
+    api.exportLabelQueuePdf(tenantId, storeId, letters.join(','), queueBoxType)
       .then((blob) => {
         downloadBlob(blob, fileName);
         return api.markLabelsPrinted(tenantId, storeId, filteredQueueRows.map((r) => r.product_code));
@@ -984,6 +1090,24 @@ export function LabelExportPage() {
       }
       case 'saleUnit':
         return <td key="saleUnit" className="lblx-num">{fmtQty(row.sale_unit)}</td>;
+      case 'perBox': {
+        const single = Number(row.per_box) === 1;
+        return (
+          <td key="perBox" className="lblx-perbox-cell">
+            <select
+              className={`lblx-perbox ${single ? 'is-single' : ''}`}
+              value={single ? '1' : '7'}
+              disabled={isLocked || savingCode === code}
+              title="Products per box label: Single = one label per product, 7 = shared box"
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setPerBox([code], Number(e.target.value))}
+            >
+              <option value="7">7</option>
+              <option value="1">Single</option>
+            </select>
+          </td>
+        );
+      }
       case 'oldLoc':
         return <td key="oldLoc">{lblOldLoc(row) || <span className="lblx-null">—</span>}</td>;
       case 'newLoc': {
@@ -1032,6 +1156,13 @@ export function LabelExportPage() {
     }
   }
 
+  // The letter-scoped unit list can be truncated by an older backend, so also offer every store-wide unit
+  // (new-unit mode only: old-unit mode must list raw master units).
+  const unitFilterOptions = useMemo(
+    () => (unitSource === 'old' ? unitOptions : Array.from(new Set([...unitOptions, ...unitChoices])).sort()),
+    [unitOptions, unitChoices, unitSource],
+  );
+
   const locationOptions = useMemo(() => {
     const used = rows.map((row) => lblNewLoc(row)).filter(Boolean);
     return Array.from(new Set(used)).sort();
@@ -1039,7 +1170,18 @@ export function LabelExportPage() {
 
   return (
     <PageLayout title="Label Export" dense>
-      <div className="lblx-filterbar">
+      <div className="lblx-filterbar" onBlur={onFilterBarBlur}>
+        {canChangeStore && (
+          <label className="lblx-field">
+            <span>Store</span>
+            <select value={storeId || ''} onChange={(e) => changeStore(e.target.value)}>
+              {!storeId && <option value="">Select store</option>}
+              {tenantStores.map((s) => (
+                <option key={s.store_id} value={s.store_id}>{allTenants && tenantNameById[String(s.tenant_id)] ? `${tenantNameById[String(s.tenant_id)]} · ` : ''}{s.store_code || s.store_name}</option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="lblx-field">
           <span>Letter</span>
           <MultiPicker options={LABEL_LETTER_OPTIONS} selected={selectedLetters} onChange={setSelectedLetters} placeholder="Any letter" noun="letter" />
@@ -1052,7 +1194,7 @@ export function LabelExportPage() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } }}
-            placeholder="Product name or code — press Enter or Search"
+            placeholder="Product name or code — loads as you type"
           />
         </label>
 
@@ -1064,7 +1206,7 @@ export function LabelExportPage() {
               <button type="button" className={unitSource === 'old' ? 'is-active' : ''} onClick={() => { if (unitSource !== 'old') { setUnitSource('old'); setSelectedUnits(new Set()); } }}>Old</button>
             </span>
           </span>
-          <MultiPicker options={unitOptions} selected={selectedUnits} onChange={setSelectedUnits} placeholder="Any unit" noun="unit" />
+          <MultiPicker options={unitFilterOptions} selected={selectedUnits} onChange={setSelectedUnits} placeholder="Any unit" noun="unit" />
         </label>
 
         <label className="lblx-field">
@@ -1118,6 +1260,8 @@ export function LabelExportPage() {
       <div className="lblx-actionbar">
         <button type="button" className="ntm-button" disabled={!rows.length || bulkBusy || isLocked} onClick={() => bulkMark('Y')}>Mark all Y</button>
         <button type="button" className="ntm-button" disabled={!rows.length || bulkBusy || isLocked} onClick={() => bulkMark('N')}>Mark all N</button>
+        <button type="button" className="ntm-button" disabled={!rows.length || bulkBusy || isLocked} onClick={() => setPerBox(rows.map((r) => r.product_code), 1)} title="Set every product shown to Single (one label per product)">All Single</button>
+        <button type="button" className="ntm-button" disabled={!rows.length || bulkBusy || isLocked} onClick={() => setPerBox(rows.map((r) => r.product_code), 7)} title="Set every product shown to 7 per box">All 7</button>
         <button type="button" className="ntm-button" disabled={!rows.length || bulkBusy || isLocked} onClick={autoMarkStaleN} title="Mark N only still-unreviewed, zero-stock, dead rows">Mark Dead Stock N</button>
         <button type="button" className="ntm-button" disabled={!rows.length || bulkBusy || isLocked} onClick={openUnitReplace} title="Find a unit and replace it (e.g. RM → TAB)">Replace Unit…</button>
         {admin && (
@@ -1149,6 +1293,15 @@ export function LabelExportPage() {
         )}
         <span className="lblx-spacer" />
         <div className="lblx-colsettings" ref={colSettingsRef}>
+          <button
+            type="button"
+            className={`ntm-button ${showColFilters ? 'is-on' : ''}`}
+            title="Show / hide the filter boxes in the column headers"
+            onClick={() => setShowColFilters((v) => {
+              try { localStorage.setItem('ntm.labelExport.colFilters', v ? '0' : '1'); } catch { /* private mode */ }
+              return !v;
+            })}
+          >Filters</button>
           <button type="button" className="ntm-button" onClick={() => setColSettingsOpen((v) => !v)}>Columns</button>
           {colSettingsOpen && (
             <div className="lblx-colsettings-panel">
@@ -1196,33 +1349,63 @@ export function LabelExportPage() {
 
       <div className="lblx-body">
         <div className="lblx-main">
-          <div className="lblx-tablewrap">
+          <div className="lblx-tablewrap" onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
             <table className="lblx-table">
               <thead>
                 <tr>
                   {visibleCols.map((c) => <th key={c.key} style={{ width: c.width }}>{c.label}</th>)}
                 </tr>
+                {showColFilters && (
+                  <tr className="lblx-filterrow">
+                    {visibleCols.map((c) => (
+                      <th key={c.key}>
+                        {COL_FILTER_VALUE[c.key] ? (
+                          <input
+                            type="text"
+                            value={colFilters[c.key] || ''}
+                            onChange={(e) => { setColFilters((cur) => ({ ...cur, [c.key]: e.target.value })); setActiveIndex(0); }}
+                            placeholder="filter"
+                            aria-label={`Filter ${c.label}`}
+                          />
+                        ) : null}
+                      </th>
+                    ))}
+                  </tr>
+                )}
               </thead>
               <tbody>
                 {rows.length === 0 ? (
                   <tr>
                     <td colSpan={visibleCols.length} className="lblx-empty">
-                      {status.state === 'loading' ? 'Loading products…' : status.state === 'error' ? (
+                      {status.state === 'loading' ? (
+                        <div className="lblx-loadbar">
+                          <PulseMonitor size="lg" label="Loading products" main="Loading products…" moveKey={searchTick} />
+                        </div>
+                      ) : status.state === 'error' ? (
                         <span>Unable to load products. {status.message} <button type="button" className="lblx-retry" onClick={runSearch}>Retry</button></span>
                       ) : 'Pick a letter, then Search to load products.'}
                     </td>
                   </tr>
-                ) : rows.map((row, index) => {
-                  const code = row.product_code;
-                  const selected = selectedCodes.has(code);
-                  return (
-                    <tr key={code}
-                      className={`${index === activeIndex ? 'is-active' : ''} ${selected ? 'is-picked' : ''} ${row.include_label === 'Y' ? 'is-y' : row.include_label === 'N' ? 'is-n' : ''}`}
-                      onClick={() => setActiveIndex(index)}>
-                      {visibleCols.map((col) => renderCell(col, row, index))}
-                    </tr>
-                  );
-                })}
+                ) : (() => {
+                  const start = Math.max(0, Math.floor(scrollTop / ROW_H) - 15);
+                  const end = Math.min(rows.length, start + 80);
+                  const out = [];
+                  if (start > 0) out.push(<tr key="pad-top" aria-hidden="true" style={{ height: start * ROW_H }}><td colSpan={visibleCols.length} style={{ padding: 0, border: 0 }} /></tr>);
+                  for (let index = start; index < end; index += 1) {
+                    const row = rows[index];
+                    const code = row.product_code;
+                    const selected = selectedCodes.has(code);
+                    out.push(
+                      <tr key={code} style={{ height: ROW_H }}
+                        className={`${index === activeIndex ? 'is-active' : ''} ${selected ? 'is-picked' : ''} ${row.include_label === 'Y' ? 'is-y' : row.include_label === 'N' ? 'is-n' : ''}`}
+                        onClick={() => setActiveIndex(index)}>
+                        {visibleCols.map((col) => renderCell(col, row, index))}
+                      </tr>,
+                    );
+                  }
+                  if (end < rows.length) out.push(<tr key="pad-bot" aria-hidden="true" style={{ height: (rows.length - end) * ROW_H }}><td colSpan={visibleCols.length} style={{ padding: 0, border: 0 }} /></tr>);
+                  return out;
+                })()}
               </tbody>
             </table>
             <datalist id="lblx-remarks-options">
@@ -1529,6 +1712,14 @@ export function LabelExportPage() {
                 <label className="lblx-field">
                   <span>Letter</span>
                   <MultiPicker options={queueLetters} selected={queueLetterSel} onChange={setQueueLetterSel} placeholder="All letters" noun="letter" />
+                </label>
+                <label className="lblx-field">
+                  <span>Type</span>
+                  <select value={queueBoxType} onChange={(e) => setQueueBoxType(e.target.value)} title="Same label size — export both together or one type">
+                    <option value="all">Both (single + box)</option>
+                    <option value="single">Single only</option>
+                    <option value="box">Box only (7)</option>
+                  </select>
                 </label>
                 {admin && (
                   <button type="button" className="ntm-button" disabled={!filteredQueueRows.some((r) => r.label_created_at) || queueClearBusy} onClick={clearPrintedInView}>

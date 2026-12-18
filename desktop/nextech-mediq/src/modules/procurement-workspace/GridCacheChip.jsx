@@ -1,4 +1,5 @@
 import React from 'react';
+import { PulseMonitor } from '../../ui/pulse/PulseMonitor.jsx';
 
 // Header chip for Qty Check / Pending / Supplier Orders: shows whether the
 // grid is this PC's saved copy (gridRowsCache.js) or fresh from the server,
@@ -39,7 +40,7 @@ export function GridCacheChip({ info, refreshing, loading, onReload }) {
   return (
     <button type="button" className={`pw-cache-chip is-${tone}`} title={title} onClick={onReload}
       aria-label={`Data source: ${label}. Reload`}>
-      {(refreshing || (loading && !info)) && <span className="pw-cache-chip__dot" aria-hidden="true" />}
+      {(refreshing || (loading && !info)) && <PulseMonitor size="xs" label="Updating the saved copy" />}
       {label}
     </button>
   );

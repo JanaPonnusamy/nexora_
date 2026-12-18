@@ -121,19 +121,13 @@ function storeTip(row, daysElapsed) {
 // `view="table"` shows the same numbers as a table (light-theme orange/aqua sit
 // under 3:1 contrast, so the values are always reachable as text too).
 export function StoreColumns({ rows, view = 'chart', daysElapsed = 1 }) {
-  const totals = STORE_SERIES.map((s) => ({ ...s, value: rows.reduce((t, r) => t + (Number(r[s.key]) || 0), 0) }));
   const max = Math.max(0, ...rows.flatMap((r) => STORE_SERIES.map((s) => Number(r[s.key]) || 0)));
   const ticks = niceTicks(max);
   const top = ticks[ticks.length - 1] || 1;
   return (
     <div className="ntm-dash__cols">
-      <div className="ntm-dash__cols-totals">
-        {totals.map((t) => (
-          <div key={t.key} className={`ntm-dash__cols-total ${t.cls}`}>
-            <span><i className={`sw ${t.cls}`} />{t.label}</span>
-            <b>{formatCompactInr(t.value)}</b>
-          </div>
-        ))}
+      <div className="ntm-dash__cols-legend">
+        {STORE_SERIES.map((t) => <span key={t.key}><i className={`sw ${t.cls}`} />{t.label}</span>)}
       </div>
       {view === 'table' ? (
         <table className="ntm-dash__table">
@@ -175,8 +169,11 @@ export function StoreColumns({ rows, view = 'chart', daysElapsed = 1 }) {
                 <div key={r.label} className="ntm-dash__cols-group" data-tip={storeTip(r, daysElapsed)} tabIndex={0}>
                   <div className="bars">
                     {STORE_SERIES.map((s) => (
-                      <span key={s.key} className={`bar ${s.cls}`}
-                        style={{ height: `${Math.max(0, ((Number(r[s.key]) || 0) / top) * 100)}%` }} />
+                      <span key={s.key} className={`colw ${s.cls}`}
+                        style={{ height: `${Math.max(0, ((Number(r[s.key]) || 0) / top) * 100)}%` }}>
+                        <em className="val">{formatCompactInr(r[s.key])}</em>
+                        <i className={`bar ${s.cls}`} />
+                      </span>
                     ))}
                   </div>
                   <span className="x">{r.label}</span>

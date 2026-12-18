@@ -1,8 +1,10 @@
 """Reads from the legacy OrderNMC database."""
 import datetime
 import os
+import logging
 import re
 import threading
+import time
 
 import pyodbc
 
@@ -471,12 +473,36 @@ def order_header_summary(store_name):
                 "updated_at": None,
             }
         header = cur.execute(
-            "SELECT TOP 1 OrderNo, OrderDateTime, LastGRN, LastSaleBillNo, LastBillDateTime "
+            "SELECT TOP 1 OrderNo, OrderDateTime, LastGRN, LastSaleBillNo, LastBillDateTime, MinDays, MaxDays, RunType "
             "FROM OrderHeaderDetails WHERE StoreName = ? AND OrderId = ? "
             "ORDER BY OrderDateTime DESC",
             store_name, order_id,
         ).fetchone()
+        # How the order was built, for the Legacy Order grid: engine (rule-book
+        # lines say so in WantedType) and the fast-mover days when 8/10 was on.
+        rulebook = cur.execute(
+            "SELECT TOP 1 1 FROM OrderManagement WHERE StoreName = ? AND OrderId = ? AND WantedType LIKE 'Rule Book%'",
+            store_name, order_id,
+        ).fetchone()
+        try:
+            fast = cur.execute(
+                "SELECT TOP 1 FastDays FROM dbo.OrderLineCover WHERE StoreName = ? AND OrderId = ? AND RuleApplied = 'FAST'",
+                store_name, order_id,
+            ).fetchone()
+        except Exception:  # cover table not created on this tenant yet
+            fast = None
         last_grn = (header.LastGRN or None) if header else None
+        # Only REGULAR orders carry the GRN watermark (owner ruling 2026-12-03):
+        # when the latest order is an HO one (MinDays > 25), use the newest
+        # regular header's GRN instead of the HO order's.
+        if header and header.MinDays is not None and header.MinDays > 25:
+            regular = cur.execute(
+                "SELECT TOP 1 LastGRN FROM OrderHeaderDetails WHERE StoreName = ? AND MinDays <= 25 "
+                "ORDER BY OrderDateTime DESC",
+                store_name,
+            ).fetchone()
+            if regular and regular.LastGRN:
+                last_grn = regular.LastGRN
         last_grn_datetime = None
         if last_grn:
             grn_row = cur.execute(
@@ -504,6 +530,11 @@ def order_header_summary(store_name):
             "last_sale_bill_no": (header.LastSaleBillNo or None) if header else None,
             "last_bill_datetime": header.LastBillDateTime if header else None,
             "updated_at": state.UpdatedAt if state else None,
+            "min_days": header.MinDays if header else None,
+            "max_days": header.MaxDays if header else None,
+            "run_type": header.RunType if header else None,
+            "engine": "RULEBOOK" if rulebook else "LEGACY",
+            "fast_days": fast[0] if fast else None,
         }
 
 
@@ -1319,13 +1350,98 @@ _LAST_OFFER_PATTERN_APPLY = (
 
 
 def _last_offer_sql(last_offer):
-    """(extra select columns, OUTER APPLY) adding the purchase-history last
-    offer to a grid read -- the Procurement grid's offer remark needs it in
-    every view, not only Qty Check / Pending. Off by default so the export's
-    own row reads (order_export) skip the extra PurchaseTrans work."""
+    """(extra select columns, OUTER APPLY) adding the last offer to a grid
+    read. Read off the line itself (see _ensure_offers_filled); no APPLY."""
     if not last_offer:
         return "", ""
-    return ", lastoffer.LastOfferBaseQty, lastoffer.LastOfferFreeQty", f"{_LAST_OFFER_PATTERN_APPLY} "
+    return ", om.LastOfferBaseQty, om.LastOfferFreeQty", ""
+
+
+# Last offer per order line, kept ON the line (owner 2026-12-10: "add a
+# column in OrderManagement for the offer and scheme details, filled when the
+# order is generated, so reading never goes to PurchaseTrans"). Every grid
+# read used to pay for PurchaseTrans (backfill_is_offer's EXISTS + a per-row
+# last-offer APPLY); on the .73 SQL Express buffer pool (page life ~40 s)
+# those pages were cold whenever a PM opened the order, 7-50 s. Order Process
+# now fills LastOfferBaseQty/LastOfferFreeQty (+ IsOffer) in the same
+# transaction that writes the order; the grids read OrderManagement only. A
+# line not filled yet (an order generated before this, a line added later)
+# has LastOfferFreeQty NULL and is filled once by the next read.
+_log = logging.getLogger(__name__)
+_OFFER_SCHEMA_READY = set()
+_offer_fill_locks = {}
+_offer_lock = threading.Lock()
+
+_FILL_OFFERS_SQL = """
+SET NOCOUNT ON;
+SELECT DISTINCT CAST(ProductCode AS int) AS pc INTO #op FROM OrderManagement
+WHERE StoreName = ? AND ProductCode IS NOT NULL AND LastOfferFreeQty IS NULL;
+SELECT x.pc, x.base_qty, x.free_qty INTO #lo FROM (
+  SELECT g.pc, g.base_qty, g.free_qty, ROW_NUMBER() OVER (PARTITION BY g.pc ORDER BY g.grn_date DESC) AS rn
+  FROM (
+    SELECT pt.ProductCode AS pc, pt.Grnnumber, SUM(pt.StockReceived) AS base_qty,
+           SUM(pt.FreeQty) AS free_qty, MAX(pt.GRNDate) AS grn_date
+    FROM PurchaseTrans pt WITH (NOLOCK) JOIN #op ON #op.pc = pt.ProductCode
+    WHERE pt.StoreName = ? AND pt.InvoiceSeries <> 'TI'
+    GROUP BY pt.ProductCode, pt.Grnnumber
+    HAVING SUM(pt.FreeQty) > 0
+  ) g
+) x WHERE x.rn = 1;
+UPDATE om SET om.LastOfferBaseQty = lo.base_qty, om.LastOfferFreeQty = ISNULL(lo.free_qty, 0),
+       om.IsOffer = CASE WHEN lo.pc IS NOT NULL THEN 1 ELSE om.IsOffer END
+FROM OrderManagement om
+JOIN #op ON #op.pc = CAST(om.ProductCode AS int)
+LEFT JOIN #lo lo ON lo.pc = #op.pc
+WHERE om.StoreName = ? AND om.LastOfferFreeQty IS NULL;
+DROP TABLE #lo;
+DROP TABLE #op;
+"""
+
+
+def _ensure_offer_schema():
+    """Apply sql/0019 once per database on its own connection (never inside
+    the caller's transaction)."""
+    db = database.active_database_name()
+    if db in _OFFER_SCHEMA_READY:
+        return
+    path = os.path.join(os.path.dirname(__file__), "sql", "0019_ordermanagement_last_offer_columns.sql")
+    with open(path, encoding="utf-8") as fh:
+        script = fh.read()
+    with database.get_central_connection() as conn:
+        ddl = conn.cursor()
+        for batch in [b.strip() for b in re.split(r"^\s*GO\s*$", script, flags=re.MULTILINE) if b.strip()]:
+            ddl.execute(batch)
+        conn.commit()
+    _OFFER_SCHEMA_READY.add(db)
+
+
+def fill_offer_columns(cur, store_name):
+    """Fill the last offer on every unfilled line of the store (one set-based
+    PurchaseTrans read). Runs in the caller's transaction; no commit."""
+    cur.execute(_FILL_OFFERS_SQL, store_name, store_name, store_name)
+
+
+def _ensure_offers_filled(store_name):
+    """Before a grid read: fill lines that have no last offer yet. A cheap
+    OrderManagement-only check when everything is filled."""
+    _ensure_offer_schema()
+    probe = ("SELECT TOP 1 1 FROM OrderManagement WHERE StoreName = ? "
+             "AND ProductCode IS NOT NULL AND LastOfferFreeQty IS NULL")
+    with database.get_central_connection() as conn:
+        if not conn.cursor().execute(probe, store_name).fetchone():
+            return
+    key = (database.active_database_name(), str(store_name).strip().upper())
+    with _offer_lock:
+        lock = _offer_fill_locks.setdefault(key, threading.Lock())
+    with lock:  # one fill per store; parallel reads wait for it
+        started = time.time()
+        with database.get_central_connection(timeout=120) as conn:
+            cur = conn.cursor()
+            if not cur.execute(probe, store_name).fetchone():
+                return
+            fill_offer_columns(cur, store_name)
+            conn.commit()
+        _log.info("last offer filled for %s in %.1fs", key, time.time() - started)
 
 
 def _supplier_codes(supplier_code):
@@ -1411,7 +1527,7 @@ def orders_by_supplier(store_name, supplier_code, mode, last_offer=False):
     supplier's code).
 
     See qty_check_rows for why backfill_is_offer runs first."""
-    backfill_is_offer(store_name)
+    _ensure_offers_filled(store_name)
     codes = _supplier_codes(supplier_code)
     if not codes:
         return []
@@ -1503,7 +1619,7 @@ def all_open_orderables(store_name, last_offer=False):
     which don't exist for an unmatched product).
 
     See qty_check_rows for why backfill_is_offer runs first."""
-    backfill_is_offer(store_name)
+    _ensure_offers_filled(store_name)
     offer_cols, offer_apply = _last_offer_sql(last_offer)
     sql = (
         f"SELECT {_WORKSPACE_COLS}, om.IsOffer{offer_cols} "
@@ -1632,7 +1748,7 @@ def assigned_orders(store_name, supplier_code, last_offer=False):
     with the most stock wins. A row assigned without a match still exports
     (the apply returns NULLs). Other mappings stay in SupplierProductMatch
     and in supplier_stock_compare."""
-    backfill_is_offer(store_name)
+    _ensure_offers_filled(store_name)
     assigned = _assigned_code_values(supplier_code)
     offer_cols, offer_apply = _last_offer_sql(last_offer)
     sql = (
@@ -1668,7 +1784,7 @@ def all_assigned_orders(store_name, last_offer=False):
     picked supplier).
 
     See qty_check_rows for why backfill_is_offer runs first."""
-    backfill_is_offer(store_name)
+    _ensure_offers_filled(store_name)
     offer_cols, offer_apply = _last_offer_sql(last_offer)
     sql = (
         "SELECT om.ProductCode, om.ProductName, om.OrderQty, om.OrgOrderQty, om.SaleUnit, om.MRP, om.OrSupplier, "
@@ -1682,8 +1798,7 @@ def all_assigned_orders(store_name, last_offer=False):
         cur = conn.cursor().execute(sql, store_name)
         cols = [d[0] for d in cur.description]
         # Same product assigned to two suppliers stays two lines.
-        return collapse_lines(
-            [dict(zip(cols, row)) for row in cur.fetchall()],
+        return collapse_lines([dict(zip(cols, row)) for row in cur.fetchall()],
             extra_fields=("OrSupplier",),
         )
 
@@ -2063,14 +2178,12 @@ def qty_check_rows(store_name):
     function's docstring) so a free-qty GRN posted after the order was last
     generated shows its 🎁 on this grid immediately, not just after the next
     order-generation run."""
-    backfill_is_offer(store_name)
+    _ensure_offers_filled(store_name)
     sql = (
         "SELECT om.productcode, om.productname, om.orderqty, om.orgorderqty, om.totalstock, om.saleunit, om.unitdescription, "
         "om.slsqty, om.mrp, om.lastreceiveddate, om.lastsaledate, om.maxsaleqty, om.Transactiondate, om.wantedtype, "
-        "om.producttypename, om.remarks, om.IsOffer, om.SkipReason, om.SkippedAt, "
-        "lastoffer.LastOfferBaseQty, lastoffer.LastOfferFreeQty "
+        "om.producttypename, om.remarks, om.IsOffer, om.SkipReason, om.SkippedAt, om.LastOfferBaseQty, om.LastOfferFreeQty "
         "FROM ordermanagement om "
-        f"{_LAST_OFFER_PATTERN_APPLY} "
         "WHERE ISNULL(om.qtycheck, 0) = 0 AND om.status = 0 AND om.orderqty > 0 AND om.storename = ? "
         "ORDER BY om.productname"
     )
@@ -2092,14 +2205,12 @@ def pending_order_rows(store_name):
     so callers can apply the All/Pharma/Non Pharma filter client-side -- same
     pattern as qty_check_rows -- instead of a network round-trip per filter
     change. See qty_check_rows for why backfill_is_offer runs first."""
-    backfill_is_offer(store_name)
+    _ensure_offers_filled(store_name)
     sql = (
         "SELECT om.productcode, om.productname, om.orderqty, om.orgorderqty, om.totalstock, om.slsqty, om.unitdescription, "
         "om.saleunit, om.mrp, om.lastreceiveddate, om.lastsaledate, om.maxsaleqty, om.Transactiondate, om.wantedtype, "
-        "om.producttypename, om.remarks, om.IsOffer, om.SkipReason, om.SkippedAt, "
-        "lastoffer.LastOfferBaseQty, lastoffer.LastOfferFreeQty "
+        "om.producttypename, om.remarks, om.IsOffer, om.SkipReason, om.SkippedAt, om.LastOfferBaseQty, om.LastOfferFreeQty "
         "FROM ordermanagement om "
-        f"{_LAST_OFFER_PATTERN_APPLY} "
         "WHERE om.qtycheck = 1 AND om.status = 0 AND om.storename = ? "
         "AND om.producttypename IN ('Pharma', 'Non Pharma') ORDER BY om.productname"
     )
@@ -2663,14 +2774,95 @@ def qty_check_order_history(store_name, product_code):
     of local/remote mode (matches the VB call site)."""
     sql = (
         "SELECT TOP 25 Productcode, ProductName, Orqty, OrgOrderQty, saleunit, MRP, "
-        "remarks, Wanteddate, WantedType, Orsupplier "
+        "remarks, Wanteddate, WantedType, Orsupplier, OrSupplierCode, OrderId, Status "
         "FROM OrderManagementBackup WHERE Productcode = ? AND StoreName = ? "
         "ORDER BY Wanteddate DESC"
     )
     with database.get_central_connection() as conn:
         cur = conn.cursor().execute(sql, product_code, store_name)
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, row)) for row in cur.fetchall()]
+        rows = [dict(zip(cols, row)) for row in cur.fetchall()]
+        _mark_pending(conn.cursor(), store_name, product_code, rows)
+        return rows
+
+
+_WAREHOUSE_NAMES = {}       # store -> (loaded at, ho_code, {supplier names the warehouse is ordered as})
+
+
+def _warehouse_supplier(cur, store_name):
+    """(ho_code, names): how this store's orders name the warehouse -- its
+    Stores.Ho_code, and the OrSupplier names used with that code (older lines
+    carry the name only). Cached an hour."""
+    key = str(store_name).upper()
+    hit = _WAREHOUSE_NAMES.get(key)
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1], hit[2]
+    row = cur.execute("SELECT Ho_code FROM Stores WHERE StoreName = ?", store_name).fetchone()
+    code = (row[0] or "").strip() if row else ""
+    names = set()
+    if code:
+        cur.execute("SELECT DISTINCT TOP 10 UPPER(LTRIM(RTRIM(OrSupplier))) FROM OrderManagementBackup "
+                    "WHERE StoreName = ? AND OrSupplierCode = ? AND OrSupplier IS NOT NULL", store_name, code)
+        names = {r[0] for r in cur.fetchall() if r[0]}
+    _WAREHOUSE_NAMES[key] = (time.time(), code, names)
+    return code, names
+
+
+PENDING_ORDER_DAYS = 30
+
+
+def _order_day(order_id):
+    try:
+        return datetime.datetime.strptime(str(int(order_id))[:8], "%Y%m%d").date()
+    except (TypeError, ValueError):
+        return None
+
+
+def _mark_pending(cur, store_name, product_code, rows):
+    """ReceivedQty / PendingQty (packs) on every order line of the last
+    PENDING_ORDER_DAYS that went to a supplier (Status 1 with a supplier):
+    the product's purchase receipts on or after each order's day are matched
+    to the orders oldest first (owner 2026-12-10: Procurement highlights
+    orders still to come, and warns when more than one is open).
+    Orders to the warehouse never count (owner 2026-12-15): when the warehouse
+    can't send (stock taking, a busy day) the store simply orders again."""
+    today = datetime.date.today()
+    wh_code, wh_names = _warehouse_supplier(cur, store_name)
+    sent = []
+    for r in rows:
+        day = _order_day(r.get("OrderId"))
+        r["OrderDate"] = day.isoformat() if day else None
+        r["ReceivedQty"] = r["PendingQty"] = None
+        qty = float(r.get("Orqty") or 0)
+        sup = (r.get("Orsupplier") or "").strip()
+        code = (r.get("OrSupplierCode") or "").strip()
+        warehouse = bool(wh_code) and (code == wh_code or (not code and sup.upper() in wh_names))
+        if (day and (today - day).days <= PENDING_ORDER_DAYS and qty > 0
+                and str(r.get("Status") or "").strip() == "1" and sup and not warehouse):
+            sent.append((day, qty, r))
+    if not sent:
+        return
+    sent.sort(key=lambda x: x[0])
+    cur.execute(
+        "SELECT CAST(grndate AS date), SUM(ISNULL(stockreceived, 0) + ISNULL(FreeQty, 0)) "
+        "FROM dbo.Purchasetrans WHERE StoreName = ? AND ProductCode = ? AND grndate >= ? "
+        "AND ISNULL(stockreceived, 0) + ISNULL(FreeQty, 0) > 0 "
+        "GROUP BY CAST(grndate AS date) ORDER BY 1",
+        store_name, product_code, sent[0][0],
+    )
+    receipts = [[d if isinstance(d, datetime.date) and not isinstance(d, datetime.datetime) else d.date(), float(q or 0)] for d, q in cur.fetchall()]
+    for day, qty, r in sent:
+        got = 0.0
+        for rec in receipts:
+            if rec[0] < day or rec[1] <= 0:
+                continue
+            take = min(rec[1], qty - got)
+            rec[1] -= take
+            got += take
+            if got >= qty:
+                break
+        r["ReceivedQty"] = round(got, 2)
+        r["PendingQty"] = round(qty - got, 2)
 
 
 def previous_orders(store_name):
@@ -3247,6 +3439,7 @@ def _not_received_rows(cur, store_name, order_id, watermark):
         "b.Orsupplier, b.MRP, b.TotalStock, b.SLSQty, b.Remarks "
         f"FROM {table} b "
         "WHERE b.StoreName = ? AND b.OrderId = ? AND b.OrQty IS NOT NULL AND b.OrQty > 0 "
+        "AND ISNULL(b.Status, 0) <> 2 AND ISNULL(b.OrderQty, 0) > 0 "
         "AND NOT EXISTS (SELECT 1 FROM PurchaseTrans pt WHERE pt.StoreName = b.StoreName "
         "                AND pt.ProductCode = b.ProductCode AND pt.InvoiceSeries = 'IV' "
         "                AND pt.grndate >= CAST(? AS date)) "
@@ -3290,6 +3483,7 @@ def _ordered_vs_received_rows(cur, store_name, order_id, watermark):
         f"             FROM PurchaseTrans pt WHERE {since} "
         "              ORDER BY COALESCE(pt.TransactionTime, pt.grndate) DESC, pt.Grnnumber DESC) l "
         "WHERE b.StoreName = ? AND b.OrderId = ? AND b.OrQty IS NOT NULL AND b.OrQty > 0 "
+        "AND ISNULL(b.Status, 0) <> 2 AND ISNULL(b.OrderQty, 0) > 0 "
         "ORDER BY b.ProductName",
         watermark, watermark, watermark, watermark, store_name, order_id,
     ).fetchall()
@@ -3363,11 +3557,22 @@ def _received_not_ordered_since(cur, store_name, watermark, product_type="pharma
     } for r in rows]
 
 
-def _auto_clear_pending(cur, store_name):
+def _auto_clear_pending(cur, store_name, expire_old_orders=True):
     """Side effect of order_gap_review: a still-open pending item whose
     product now has a GRN (IV) dated on/after it was flagged is self-pruned
     -- the PM shouldn't have to notice and manually dismiss an item that has
-    already arrived."""
+    already arrived. Owner ruling 2026-12-03: only the LAST order is analysed
+    (Thu -> Wed's order, Mon -> Sat's), so items flagged from any older order
+    expire too (skipped by compare_pending_list, which runs after the new
+    order is generated and must still see the previous order's items)."""
+    if expire_old_orders:
+        latest = _latest_order_id(cur, store_name)
+        if latest is not None:
+            cur.execute(
+                "UPDATE dbo.StorePendingOrderItems SET ClearedAt = GETDATE() "
+                "WHERE StoreName = ? AND ClearedAt IS NULL AND OrderId IS NOT NULL AND OrderId < ?",
+                store_name, latest,
+            )
     cur.execute(
         "UPDATE p SET p.ClearedAt = GETDATE() "
         "FROM dbo.StorePendingOrderItems p "
@@ -3635,7 +3840,14 @@ def compare_pending_list(store_name):
     with database.get_central_connection() as conn:
         cur = conn.cursor()
         try:
-            _auto_clear_pending(cur, store_name)
+            _auto_clear_pending(cur, store_name, expire_old_orders=False)
+            # Only the newest flagged order's items count -- never older weeks.
+            cur.execute(
+                "UPDATE dbo.StorePendingOrderItems SET ClearedAt = GETDATE() "
+                "WHERE StoreName = ? AND ClearedAt IS NULL AND OrderId IS NOT NULL AND OrderId < "
+                "(SELECT MAX(OrderId) FROM dbo.StorePendingOrderItems WHERE StoreName = ? AND ClearedAt IS NULL)",
+                store_name, store_name,
+            )
             pending = cur.execute(
                 "SELECT COUNT(*) FROM dbo.StorePendingOrderItems WHERE StoreName = ? AND ClearedAt IS NULL",
                 store_name,

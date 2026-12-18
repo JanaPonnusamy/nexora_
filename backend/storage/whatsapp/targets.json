@@ -1,5 +1,19 @@
 [
   {
+    "target_id": "None",
+    "profile_id": "79a4a363-7684-47c0-8cf1-06e60fd473c1",
+    "target_kind": "contact",
+    "target_name": "Jana1",
+    "target_ref": "8870183539",
+    "can_send": true,
+    "can_read": true,
+    "is_active": true,
+    "notes": "",
+    "created_at": "2026-08-09T11:29:46.014153+00:00",
+    "updated_at": "2026-08-12T15:22:07.933453+00:00",
+    "last_synced_at": ""
+  },
+  {
     "target_id": "6eeaaf07-c5d0-44b5-a12a-5a856abf2cbd",
     "profile_id": "79a4a363-7684-47c0-8cf1-06e60fd473c1",
     "target_kind": "group",
@@ -70,17 +84,17 @@
     "last_synced_at": ""
   },
   {
-    "target_id": "None",
+    "target_id": "4c35a42a-0a71-4867-ac54-e8dceea302e8",
+    "created_at": "2026-12-07T08:27:11.825443+00:00",
+    "last_synced_at": "",
     "profile_id": "79a4a363-7684-47c0-8cf1-06e60fd473c1",
     "target_kind": "contact",
-    "target_name": "Jana1",
-    "target_ref": "8870183539",
+    "target_name": "Giri Nathan Medicals",
+    "target_ref": "9842651436",
     "can_send": true,
-    "can_read": true,
+    "can_read": false,
     "is_active": true,
-    "notes": "",
-    "created_at": "2026-08-09T11:29:46.014153+00:00",
-    "updated_at": "2026-08-12T15:22:07.933453+00:00",
-    "last_synced_at": ""
+    "notes": "MD",
+    "updated_at": "2026-12-07T08:27:11.825443+00:00"
   }
 ]

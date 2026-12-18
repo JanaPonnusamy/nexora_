@@ -36,6 +36,7 @@ from . import (
     MAIL_RECEIVER_SERVICE_DESCRIPTION,
     MAIL_RECEIVER_SERVICE_NAME,
 )
+from .daily_log import DailyLogStream
 
 
 def _install_root():
@@ -64,7 +65,7 @@ def _redirect_logs(root):
     try:
         logs = Path(os.environ.get("UNINEX_LOG_PATH") or (root / "logs"))
         logs.mkdir(parents=True, exist_ok=True)
-        stream = open(logs / "mail_receiver.log", "a", buffering=1, encoding="utf-8")
+        stream = DailyLogStream(logs / "mail_receiver.log")
         stream.write(f"\n==== HO mail receiver start {datetime.now().isoformat()} ====\n")
         sys.stdout = stream
         sys.stderr = stream

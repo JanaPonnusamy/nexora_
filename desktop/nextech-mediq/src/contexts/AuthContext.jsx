@@ -6,6 +6,7 @@ import {
   clearSession,
   consumeSessionEndReason,
   getSession,
+  setSession,
   UNAUTHORIZED_EVENT,
 } from '../services/sessionStore.js';
 import { loadSettings, saveSettings } from '../services/settingsStore.js';
@@ -85,10 +86,22 @@ export function AuthProvider({ children }) {
     // and stores; everyone else gets their own HO's (already tenant-scoped)
     // directory -- a pinned tenant user's calls are routed to their own HO.
     const session = getSession();
-    const crossHo = Boolean(session?.platform && !session?.pinnedHo && isSuperAdmin(user));
+    const local = () => Promise.all([listTenants(), listStores()])
+      .then(([t, s]) => ({ tenants: t, stores: s, hos: [], errors: [] }));
+    // A remembered sign-in from before the platform login (or one that fell
+    // back to the plain login) carries platform=false for good, which hid the
+    // tenant/HO switch. So an unpinned super admin always asks for the platform
+    // directory; if it answers, this is the platform HO and the session is
+    // upgraded so HO routing works too. A plain HO refuses it -> local lists.
+    const crossHo = Boolean(session && !session.pinnedHo && isSuperAdmin(user));
     const load = crossHo
       ? platformDirectory()
-      : Promise.all([listTenants(), listStores()]).then(([t, s]) => ({ tenants: t, stores: s, hos: [], errors: [] }));
+        .then((dir) => {
+          if (!session.platform) setSession({ ...session, platform: true }, { remember: session.remember !== false });
+          return dir;
+        })
+        .catch((err) => (session.platform ? Promise.reject(err) : local()))
+      : local();
     load
       .then(({ tenants: tenantRows, stores: storeRows, hos: hoRows, errors }) => {
         if (cancelled) return;
@@ -98,7 +111,7 @@ export function AuthProvider({ children }) {
         setDirectoryWarnings(errors);
         setWorkspace((current) => {
           const next = reconcileWorkspace(current, user, tenantRows, storeRows);
-          saveSettings(next);
+          saveSettings({ onSelf: false, ...next });
           return next;
         });
       })
@@ -123,7 +136,7 @@ export function AuthProvider({ children }) {
     try {
       const loggedInUser = await loginRequest(username, password);
       const next = workspaceFromLogin(loadSettings(), loggedInUser);
-      saveSettings(next);
+      saveSettings({ onSelf: false, ...next });
       setWorkspace(next);
       setUser(loggedInUser);
       return loggedInUser;
@@ -145,19 +158,30 @@ export function AuthProvider({ children }) {
     setError(null);
   }, []);
 
-  const changeTenant = useCallback((tenantId) => {
+  // "All tenants" view for cross-tenant screens (e.g. Legacy Order). The picked
+  // tenant/store underneath is kept, so single-tenant screens keep working.
+  const [allTenants, setAllTenantsState] = useState(() => {
+    try { return localStorage.getItem('ntm.allTenants') === '1'; } catch { return false; }
+  });
+  const selectAllTenants = useCallback((on) => {
+    setAllTenantsState(Boolean(on));
+    try { localStorage.setItem('ntm.allTenants', on ? '1' : '0'); } catch { /* private mode */ }
+  }, []);
+
+  const changeTenant = useCallback((tenantId, onSelf = false) => {
+    selectAllTenants(false);
     setWorkspace((current) => {
-      const next = selectTenant(current, tenantId, stores, tenants);
-      saveSettings(next);
+      const next = selectTenant(current, tenantId, stores, tenants, onSelf);
+      saveSettings({ onSelf: false, ...next });
       return next;
     });
-  }, [stores, tenants]);
+  }, [stores, tenants, selectAllTenants]);
 
   const changeStore = useCallback((storeId) => {
     setWorkspace((current) => {
       const store = stores.find((row) => String(row.store_id) === String(storeId)) || null;
       const next = selectStore(current, store, tenants);
-      saveSettings(next);
+      saveSettings({ onSelf: false, ...next });
       return next;
     });
   }, [stores, tenants]);
@@ -175,6 +199,7 @@ export function AuthProvider({ children }) {
       storeId: workspace.storeId || '',
       storeName: workspace.storeName || '',
       hoId: workspace.hoId || '',
+      onSelf: Boolean(workspace.onSelf),
       tenants,
       stores,
       hos,
@@ -184,6 +209,8 @@ export function AuthProvider({ children }) {
       refreshDirectory,
       changeTenant,
       changeStore,
+      allTenants,
+      selectAllTenants,
     }),
     [
       user,
@@ -202,6 +229,8 @@ export function AuthProvider({ children }) {
       refreshDirectory,
       changeTenant,
       changeStore,
+      allTenants,
+      selectAllTenants,
     ]
   );
 

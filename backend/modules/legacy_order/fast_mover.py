@@ -12,8 +12,8 @@ What the rule does, per order line, after either engine (legacy SQL or rule
 book) has calculated it -- the same 90-day average both use:
     fast max = MIN(normal max, MAX(avgDaily * fastMaxDays, largest single bill))
     fast min = MIN(normal min, avgDaily * fastMinDays)
-    fast qty = 0 when stock already covers fast min, else
-               CEILING((fast max - stock) / SaleUnit), never above the normal qty
+    stock already covers fast min -> the product is left out of the order, else
+    fast qty = CEILING((fast max - stock) / SaleUnit), never above the normal qty
 Both quantities are kept in dbo.OrderLineCover, so the PM can switch any line
 between 13/18 and 8/10 during review without recalculating the order.
 
@@ -47,6 +47,10 @@ PIN_FAST = "FAST"
 PIN_NEVER = "NEVER"
 DEFAULTS = {"enabled": False, "auto_enabled": False, "min_days": 8, "max_days": 10, "top_n": 100}
 MAX_DAYS_LIMIT = 60
+# An order with more than this many Min days is an HO order (owner ruling
+# 2026-12-03, same cut-off as OrderHeaderDetails.OrderType): the fast rule is
+# for regular store orders only, so an HO order never uses it (2026-12-10).
+HO_ORDER_MIN_DAYS = 25
 TOP_N_LIMIT = 2000
 
 # Lines the rule never touches: special legacy rows and rare movers.
@@ -225,18 +229,34 @@ def _pins(cur, store_name):
 
 # ---- per-run decision ---------------------------------------------------------
 
-def set_run_override(store_name, value):
-    """A manual run's one-off on/off (None = use the store setting)."""
+def set_run_override(store_name, value, min_days=None, max_days=None, top_n=None):
+    """A manual run's one-off on/off (None = use the store setting), with the
+    fast min/max days and top-N typed on the Legacy Order grid (None = saved)."""
     with _override_lock:
-        if value is None:
+        if value is None and min_days is None and max_days is None and top_n is None:
             _run_override.pop(store_name, None)
         else:
-            _run_override[store_name] = bool(value)
+            _run_override[store_name] = (None if value is None else bool(value), min_days, max_days, top_n)
 
 
 def _take_run_override(store_name):
+    """(on/off or None, min_days, max_days, top_n) for this run, or None."""
     with _override_lock:
         return _run_override.pop(store_name, None)
+
+
+def run_days(settings, min_days, max_days, top_n=None):
+    """The saved settings with a run's own fast days / top-N put in (checked like the saved ones)."""
+    out = dict(settings)
+    if top_n is not None:
+        out["top_n"] = max(1, min(int(top_n), TOP_N_LIMIT))
+    if min_days is not None:
+        out["min_days"] = max(1, min(int(min_days), MAX_DAYS_LIMIT))
+    if max_days is not None:
+        out["max_days"] = max(1, min(int(max_days), MAX_DAYS_LIMIT))
+    if out["max_days"] < out["min_days"]:
+        raise ValueError("Fast max days cannot be below fast min days.")
+    return out
 
 
 def is_active(settings, trigger, override=None):
@@ -300,14 +320,24 @@ def fast_line(sls_qty, stock, sale_unit, normal_min, normal_max, normal_qty, max
     return fast_min, fast_max, int(max(0, min(fast_qty, normal_qty)))
 
 
-def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, normal_days=None):
+def is_ho_order(min_days):
+    return min_days is not None and int(min_days) > HO_ORDER_MIN_DAYS
+
+
+def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, normal_days=None, min_days=None):
     """Work out every fast-mover line of a freshly calculated order and, when
     the rule is on for this run, put the 8/10 quantities into the rows.
     Returns (rows, records, summary); records go to save_cover() once the
     order is written."""
-    override = _take_run_override(store_name)
+    run = _take_run_override(store_name)
+    override = run[0] if run else None
     settings = get_settings(store_name)
-    active = is_active(settings, trigger, override)
+    if run:
+        settings = run_days(settings, run[1], run[2], run[3] if len(run) > 3 else None)
+    # A regular order (manual or automatic) follows the store's fast rule; an
+    # HO order (Min days over 25) never does, whatever the switches say.
+    ho_order = is_ho_order(min_days)
+    active = False if ho_order else is_active(settings, trigger, override)
     idx = {c.lower(): i for i, c in enumerate(columns)}
     need = ["productcode", "slsqty", "totalstock", "saleunit", "minqty", "maxqty", "orderqty", "wantedtype"]
     if any(k not in idx for k in need) or not rows:
@@ -323,7 +353,7 @@ def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, norm
     wanted_fast = fast_wanted(settings)
     days = f"{settings['min_days']}/{settings['max_days']}"
 
-    out, records, saved_packs = [], [], 0
+    out, records, saved_packs, excluded = [], [], 0, 0
     for row in rows:
         row = list(row)
         out.append(row)
@@ -346,6 +376,14 @@ def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, norm
         if calc is None:
             continue
         fast_min, fast_max, fast_qty = calc
+        # 8/10 on and stock already covers the fast min: the product is left
+        # out of the order entirely (owner 2026-12-02) instead of sitting in
+        # Qty Check at 0 -- every trigger, manual or automatic.
+        if active and fast_qty == 0:
+            out.pop()
+            excluded += 1
+            saved_packs += normal_qty
+            continue
         records.append({
             "product_code": code, "reason": reason, "bills_rank": top.get(code),
             "bills": rank.get(code, {}).get("bills"),
@@ -362,10 +400,10 @@ def apply_to_order(store_name, columns, rows, trigger="manual", as_of=None, norm
             row[mx] = _like(row[mx], fast_max)
             row[wt] = wanted_fast
     summary = {
-        "active": active, "override": override, "trigger": trigger, "settings": settings,
+        "active": active, "override": override, "trigger": trigger, "settings": settings, "ho_order": ho_order,
         "lines": len(records), "fast_lines": len(records) if active else 0,
         "packs_saved": saved_packs if active else 0,
-        "zero_lines": sum(1 for r in records if r["fast_qty"] == 0) if active else 0,
+        "excluded_lines": excluded,
     }
     return out, records, summary
 

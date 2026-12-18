@@ -301,3 +301,64 @@ Module SQL_Connection_Module
     End Sub
 
 End Module
+
+
+' ================================
+'  Log housekeeping: keep 3 days, cap file size
+'  The app appends to many fixed files under D:\OrderDotNet\Log with no limit.
+'  Once a day (in the background) this deletes log files not written for
+'  KeepDays days and trims any file over MaxFileBytes down to its last KeepTailBytes.
+' ================================
+Module LogHousekeeping
+
+    Private Const KeepDays As Integer = 3
+    Private Const MaxFileBytes As Integer = 10 * 1024 * 1024
+    Private Const KeepTailBytes As Integer = 3 * 1024 * 1024
+    Private lastRunDate As Date = Date.MinValue
+
+    Public Sub RunIfDue()
+        If lastRunDate = Date.Today Then Exit Sub
+        lastRunDate = Date.Today
+        ThreadPool.QueueUserWorkItem(AddressOf RunNow)
+    End Sub
+
+    Private Sub RunNow(state As Object)
+        Try
+            Dim cutoff As Date = Date.Now.AddDays(-KeepDays)
+            If Directory.Exists("D:\OrderDotNet\Log") Then
+                For Each f As String In Directory.GetFiles("D:\OrderDotNet\Log")
+                    Dim ext As String = Path.GetExtension(f).ToLowerInvariant()
+                    If ext = ".log" OrElse ext = ".txt" Then TrimFile(f, cutoff)
+                Next
+            End If
+            ' one handler writes "D:\OrderDotNet\Log Selection Only error.txt" (missing backslash)
+            If Directory.Exists("D:\OrderDotNet") Then
+                For Each f As String In Directory.GetFiles("D:\OrderDotNet", "Log *.txt")
+                    TrimFile(f, cutoff)
+                Next
+            End If
+        Catch
+            ' housekeeping must never disturb the app
+        End Try
+    End Sub
+
+    Private Sub TrimFile(path As String, cutoff As Date)
+        Try
+            Dim fi As New FileInfo(path)
+            If fi.LastWriteTime < cutoff Then
+                fi.Delete()
+            ElseIf fi.Length > MaxFileBytes Then
+                Dim tail(KeepTailBytes - 1) As Byte
+                Using fs As New FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)
+                    fs.Seek(-KeepTailBytes, SeekOrigin.End)
+                    Dim n As Integer = fs.Read(tail, 0, tail.Length)
+                    fs.SetLength(0)
+                    fs.Write(tail, 0, n)
+                End Using
+            End If
+        Catch
+            ' file in use or already gone: try again tomorrow
+        End Try
+    End Sub
+
+End Module

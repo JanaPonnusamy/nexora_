@@ -112,7 +112,7 @@
 }
 .ow-btn:hover:not(:disabled) { background: var(--nx-surface-hover, var(--nx-surface-sunk)); border-color: var(--nx-accent); }
 .ow-btn-primary { border-color: var(--nx-accent); background: var(--nx-accent); color: var(--nx-accent-on); }
-.ow-btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+.ow-btn-primary:hover:not(:disabled) { border-color: var(--nx-accent-hover, var(--nx-accent)); background: var(--nx-accent-hover, var(--nx-accent)); color: var(--nx-accent-on); filter: none; }
 .ow-btn-danger { border-color: var(--nx-danger); background: var(--nx-danger); color: var(--nx-text-on); }
 .ow-btn-sm { min-height: 24px; padding: 1px 10px; font-size: 11px; }
 .ow-btn:disabled { opacity: 0.45; cursor: not-allowed; background: var(--nx-surface); }
@@ -140,6 +140,8 @@
    danger, which already mean something else in this grid) so it reads as
    "a different kind of number" without implying good/bad. */
 .ow-sstock-val { color: var(--nx-accent-ink, var(--nx-info-ink, #2563eb)); font-weight: 600; }
+/* AI Qty: read-only AI suggestion beside Or Qty (super admin only). */
+.pw-ai { color: var(--nx-info-ink, var(--nx-accent-ink)); font-weight: 600; cursor: help; }
 /* Procurement S.Offer: the picked supplier's live sch+free offer ("10+1"). */
 .pw-soffer { color: var(--nx-success-ink, #15803d); font-weight: 700; }
 /* Procurement export remark: a compact 10-character box beside Or Qty (owner
@@ -169,6 +171,7 @@
 }
 .ow-banner button { border: 0; background: none; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; }
 .ow-banner > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ow-banner--pulse > .ntm-monitor { flex: 0 0 auto; overflow: visible; }
 .ow-banner .ow-banner-open {
   flex: 0 0 auto; font-size: 12px; font-weight: 600; padding: 2px 10px;
   border: 1px solid currentColor; border-radius: var(--nx-radius-sm);
@@ -885,7 +888,11 @@ td.ow-empty { display: table-cell; }
 .pw-gridcol, .pw-supcol { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
 .pw-gridbox { flex: 1 1 auto; min-height: 0; }
 .pw-grid .pw-name-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; }
-.pw-grid .pw-prod-name { flex: 1 1 auto; min-width: 0; }
+/* The name keeps the room and ends in "…" (full name on hover); the badges
+   after it never draw over the text. */
+.pw-grid .pw-prod-name { flex: 1 1 auto; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pw-grid .pw-name-wrap > :not(.pw-prod-name) { flex: 0 0 auto; }
+.pw-grid .pw-name-wrap .pw-price { margin-left: 0; }
 .pw-tag { flex: 0 0 auto; padding: 0 6px; border-radius: 4px; font-size: 9.5px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1.6; }
 .pw-tag--network { background: var(--nx-accent-sunk); color: var(--nx-accent-ink); }
 .pw-tag--manual { background: var(--nx-warning-sunk); color: var(--nx-warning-ink); }
@@ -897,9 +904,8 @@ td.ow-empty { display: table-cell; }
 /* Current supplier's rate is worse than another in-stock supplier for this
    product (same "switch" verdict the ▲X% badge uses) -- a full-row flag so a
    bad buy is obvious without hovering the badge. */
-.pw-screen tbody tr.pw-row--cheaper-elsewhere > td { background: var(--nx-danger-sunk); }
+.pw-screen tbody tr.pw-row--cheaper-elsewhere > td { background: rgba(239, 68, 68, 0.06); }
 .pw-screen tbody tr.pw-row--cheaper-elsewhere > td:first-child { box-shadow: inset 3px 0 0 var(--nx-danger); }
-.pw-screen tbody tr.pw-row--cheaper-elsewhere .pw-prod-name { color: var(--nx-danger-ink); }
 .pw-state-cell { overflow: visible !important; }
 .pw-state-wrap { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .pw-pill {
@@ -1432,6 +1438,12 @@ button.pw-site-chip:disabled { cursor: default; }
 
 /* Product Summary panel: one compact tile grid (no half-empty columns). */
 .ow-panel.pw-facts-panel { flex: 0 0 auto; height: auto; padding: 6px 8px; }
+/* The Why / Why AI cards can run long: in the side dock the summary takes at
+   most ~38% of the screen height and scrolls, so Monthly Trend, Purchase / GRN and
+   Bill / Sales stay on screen (owner 2026-12-16). In the bottom dock it
+   scrolls inside the dock's height. */
+.pw-detail-panels > .ow-panel.pw-facts-panel { max-height: 38vh; overflow-y: auto; flex-shrink: 0; }
+.pw-bottom-dock > .ow-panel.pw-facts-panel { overflow-y: auto; }
 .pw-facts-panel .pw-dhead-main { gap: 4px; }
 .pw-facts-panel .pw-dhead-title { padding: 0; min-height: 0; }
 .pw-facts--tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); gap: 3px; margin: 0; }
@@ -2138,25 +2150,26 @@ button.pw-site-chip:disabled { cursor: default; }
 /* ---- Supplier price check (owner 2026-11-29) ------------------------------
    Red tone: another supplier's last purchase cost was lower (loss).
    Green tone: this supplier is the cheapest on record (best price). */
-.pw-screen tbody tr.pw-row--price-loss > td { background: rgba(239, 68, 68, 0.24); border-bottom-color: rgba(239, 68, 68, 0.35); }
-.pw-screen tbody tr.pw-row--price-loss > td:first-child { box-shadow: inset 4px 0 0 #ef4444; }
-.pw-screen tbody tr.pw-row--price-loss:hover > td { background: rgba(239, 68, 68, 0.32); }
-.pw-screen tbody tr.pw-row--price-best > td { background: rgba(34, 197, 94, 0.2); border-bottom-color: rgba(34, 197, 94, 0.32); }
-.pw-screen tbody tr.pw-row--price-best > td:first-child { box-shadow: inset 4px 0 0 #22c55e; }
-.pw-screen tbody tr.pw-row--price-best:hover > td { background: rgba(34, 197, 94, 0.28); }
+/* Calm (owner 2026-12-02: "not too much irritating colour"): a faint tint plus
+   a thin left bar carries the verdict; the ▲ / ★ chip says the rest. */
+.pw-screen tbody tr.pw-row--price-loss > td { background: rgba(239, 68, 68, 0.06); }
+.pw-screen tbody tr.pw-row--price-loss > td:first-child { box-shadow: inset 3px 0 0 rgba(220, 38, 38, 0.75); }
+.pw-screen tbody tr.pw-row--price-loss:hover > td { background: rgba(239, 68, 68, 0.1); }
+.pw-screen tbody tr.pw-row--price-best > td { background: rgba(34, 197, 94, 0.05); }
+.pw-screen tbody tr.pw-row--price-best > td:first-child { box-shadow: inset 3px 0 0 rgba(22, 163, 74, 0.7); }
+.pw-screen tbody tr.pw-row--price-best:hover > td { background: rgba(34, 197, 94, 0.09); }
 /* The selected row keeps its price tone (the generic selection rule is !important). */
-.ow-screen.pw-screen tbody tr.pw-row--price-loss.ow-row-sel > td { background: linear-gradient(0deg, rgba(239, 68, 68, 0.34), rgba(239, 68, 68, 0.34)), var(--nx-accent-selected) !important; }
-.ow-screen.pw-screen tbody tr.pw-row--price-best.ow-row-sel > td { background: linear-gradient(0deg, rgba(34, 197, 94, 0.3), rgba(34, 197, 94, 0.3)), var(--nx-accent-selected) !important; }
-.ow-screen.pw-screen tbody tr.pw-row--price-loss.ow-row-sel > td:first-child { box-shadow: inset 4px 0 0 #ef4444; }
-.ow-screen.pw-screen tbody tr.pw-row--price-best.ow-row-sel > td:first-child { box-shadow: inset 4px 0 0 #22c55e; }
-[data-bs-theme='light'] .pw-screen tbody tr.pw-row--price-loss > td { background: rgba(239, 68, 68, 0.16); }
-[data-bs-theme='light'] .pw-screen tbody tr.pw-row--price-best > td { background: rgba(34, 197, 94, 0.15); }
+/* Selected row: the normal selection colour; only the left bar keeps the verdict. */
+.ow-screen.pw-screen tbody tr.pw-row--price-loss.ow-row-sel > td,
+.ow-screen.pw-screen tbody tr.pw-row--price-best.ow-row-sel > td { background: var(--nx-accent-selected) !important; }
+.ow-screen.pw-screen tbody tr.pw-row--price-loss.ow-row-sel > td:first-child { box-shadow: inset 3px 0 0 rgba(220, 38, 38, 0.8); }
+.ow-screen.pw-screen tbody tr.pw-row--price-best.ow-row-sel > td:first-child { box-shadow: inset 3px 0 0 rgba(22, 163, 74, 0.75); }
 .pw-price {
   flex: none; display: inline-flex; align-items: center; height: 18px; margin-left: 6px; padding: 0 6px;
   border-radius: 999px; font-size: 10.5px; font-weight: 800; white-space: nowrap; cursor: help;
 }
-.pw-price--loss { color: #fecaca; background: rgba(239, 68, 68, 0.28); border: 1px solid rgba(239, 68, 68, 0.55); }
-.pw-price--best { color: #bbf7d0; background: rgba(34, 197, 94, 0.22); border: 1px solid rgba(34, 197, 94, 0.5); }
+.pw-price--loss { color: #fca5a5; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); }
+.pw-price--best { color: #86efac; background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.32); }
 .pw-price-chip {
   flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px; height: 30px; padding: 0 10px;
   border-radius: 8px; font-size: 12px; font-weight: 600; white-space: nowrap; border: 1px solid var(--nx-rule);
@@ -2265,9 +2278,180 @@ button.pw-price:focus-visible { outline: 2px solid var(--nx-accent); outline-off
 .sg-net-near { color: var(--nx-danger); font-weight: 700; }
 .sg-net-assign { width: auto; min-width: 44px; min-height: 22px; padding: 2px 8px; font-size: 11px; }
 
+/* Narrow windows: filter selects never shrink to a sliver (their text drew over
+   the Esc / Skip hint), the right-hand group wraps, and the key hints go. */
+.pw-screen .pw-filterbar > .pw-select { min-width: 96px; }
+.pw-screen .pw-filterbar > .pw-select.pw-wanted-select { min-width: 130px; }
+.pw-screen .pw-filter-end .pw-skip-mode { min-width: 0; text-overflow: ellipsis; }
+@media (max-width: 1300px) {
+  .pw-screen .pw-filter-end { flex-wrap: wrap; row-gap: 6px; }
+  .pw-screen .pw-filter-end .pw-keys { display: none; }
+}
 /* Row 2 never draws over itself at any width (2026-12-11: Esc / Skip sat on
    the Normal / AI order switch). A nowrap row with a flex-end group spills
    that group LEFT over the controls before it, so the row wraps instead and
    the right-hand group never shrinks below its own widest piece. */
-.pw-screen .pw-filterbar { flex-wrap: wrap; }
+.pw-screen .pw-filterbar { flex-wrap: wrap; row-gap: 6px; }
 .pw-screen .pw-filter-end { flex-wrap: wrap; row-gap: 6px; min-width: min-content; }
+/* One line per row, everything lined up (owner 2026-12-11): the filters keep
+   their natural widths from the left (no select stretching across the gap),
+   Last Stock Update sits beside the supplier tabs instead of under them, and
+   when the key hints + buttons drop to their own line the hints start at the
+   left edge and the buttons end at the right. */
+.pw-screen .pw-filterbar .pw-supplier-pick { flex: 0 1 300px; min-width: 220px; }
+.pw-screen .pw-filterbar > .pw-select { flex: 0 0 auto; width: auto; min-width: 110px; max-width: 180px; }
+.pw-screen .pw-filterbar > .pw-select.pw-wanted-select { flex: 0 0 auto; min-width: 140px; max-width: 220px; }
+.pw-screen .pw-seg-stack { flex-direction: row; align-items: center; gap: 8px; }
+.pw-screen .pw-filter-end { flex: 1 1 auto; justify-content: flex-end; }
+.pw-screen .pw-filter-end .pw-keys { margin-right: auto; }
+.pw-screen .pw-mode-tabs { height: 30px; align-items: stretch; }
+.pw-screen .pw-mode-tabs button { display: inline-flex; align-items: center; }
+
+/* AI review (super admin): AI−Org gap, short reason, row-panel working. */
+.pw-aiwhy-same { color: var(--nx-text-muted, #6b7280); }
+.pw-aiwhy-cell { font-size: 0.92em; }
+.pw-aiwhy-cell--lower { color: var(--nx-danger-ink, #b91c1c); }
+.pw-aiwhy-cell--higher { color: var(--nx-success-ink); }
+.pw-aiwhy-cell--same { color: var(--nx-text-muted, #6b7280); }
+.pw-aiwhy-sum { font-size: 12px; white-space: nowrap; color: var(--nx-text-muted, #6b7280); }
+.pw-aiwhy-sum b { color: var(--nx-info-ink, var(--nx-accent-ink)); }
+.pw-aiwhy { margin-top: 6px; }
+.pw-aiwhy-gap { font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 8px; }
+.pw-aiwhy-gap--lower { color: var(--nx-danger-ink, #b91c1c); background: color-mix(in srgb, var(--nx-danger-ink, #b91c1c) 12%, transparent); }
+.pw-aiwhy-gap--higher { color: var(--nx-success-ink); background: color-mix(in srgb, var(--nx-success-ink) 12%, transparent); }
+.pw-aiwhy-gap--same { color: var(--nx-text-muted, #6b7280); }
+.pw-aiwhy-steps { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.pw-aiwhy-steps li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; padding: 3px 0; border-top: 1px solid var(--nx-rule); }
+.pw-aiwhy-steps li:first-child { border-top: 0; }
+.pw-aiwhy-step { color: var(--nx-text-muted, #6b7280); font-weight: 600; }
+.pw-aiwhy-val { white-space: nowrap; text-align: right; font-weight: 700; }
+.pw-aiwhy-formula { grid-column: 1 / -1; color: var(--nx-text-soft); font-size: 11px; overflow-wrap: anywhere; white-space: normal; }
+.pw-aiwhy-reasons { overflow-wrap: anywhere; }
+.pw-aiwhy-reasons { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+.pw-aiwhy-reasons li { margin: 1px 0; }
+
+/* Column spacing (⚙ > Column spacing). Tight is the default. */
+#root .pw-screen table.pw-grid.pw-space--tight > thead > tr > th,
+#root .pw-screen table.pw-grid.pw-space--tight > tbody > tr > td { padding-left: 3px; padding-right: 3px; }
+/* .ow-screen thead th sets 0 8px !important, which kept headers at 8px inside
+   tight columns ("OR QT", "REMARI", "ORG QI"). */
+#root .pw-screen table.pw-grid.pw-space--tight > thead > tr > th { padding-left: 3px !important; padding-right: 3px !important; }
+#root .pw-screen table.pw-grid.pw-space--tight .ow-qty-diff-slot { width: 1.6rem; }
+#root .pw-screen table.pw-grid.pw-space--tight .ow-qty-cell { gap: 1px; }
+#root .pw-screen table.pw-grid.pw-space--tight .ow-qty { max-width: 2.7rem; min-width: 1.8rem; padding: 0 4px; }
+
+/* Normal order / AI order switch. */
+.pw-mode-tabs { flex: 0 0 auto; }
+.pw-mode-tabs button { white-space: nowrap; }
+/* Or Qty box holding the AI qty (not saved until the line is reviewed). */
+.pw-qty.pw-qty--ai { border-color: var(--nx-info-ink, var(--nx-accent-ink)) !important; color: var(--nx-info-ink, var(--nx-accent-ink)); font-weight: 600; }
+
+/* Fast movers: amber edge + ⚡ before the name. */
+.pw-screen .pw-grid tr.pw-row--fast > td:first-child { box-shadow: inset 3px 0 0 var(--nx-warning); }
+.pw-fast-mark { flex: 0 0 auto; color: var(--nx-warning); font-size: 11px; line-height: 1; }
+
+/* AI mode: orders sent and not received yet. */
+.pw-decisions tr.pw-dec-pending > td { background: var(--nx-warning-sunk); }
+.pw-decisions tr.pw-dec-pending > td:first-child { box-shadow: inset 3px 0 0 var(--nx-warning); }
+
+/* Skip-mode picker in the narrow State column: a caret only (mode in the
+   tooltip), so it never draws over the Or Qty box. Amber = carries into
+   later orders (Until next sales / demand). */
+.pw-state-wrap { gap: 3px; overflow: hidden; }
+.pw-screen .pw-state-wrap .pw-skip-mode.pw-skip-mode--mini {
+  -webkit-appearance: none; appearance: none; flex: 0 0 16px; width: 16px; min-width: 16px; min-height: 0; height: 18px; padding: 0;
+  color: transparent; cursor: pointer;
+  background: var(--nx-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0h8L4 5z' fill='%23888'/%3E%3C/svg%3E") center / 8px 5px no-repeat;
+}
+.pw-screen .pw-state-wrap .pw-skip-mode.pw-skip-mode--carry { border-color: var(--nx-warning); background-color: var(--nx-warning-sunk, var(--nx-surface)); }
+.pw-state-wrap .pw-skip-mode--mini option { color: var(--nx-text); background: var(--nx-surface-raised); }
+/* Tight spacing: header labels keep their full words (no "OR QT" / "REMARI"). */
+#root .pw-screen table.pw-grid.pw-space--tight > thead > tr > th { letter-spacing: 0; text-overflow: clip; font-size: 10.5px; }
+
+/* Or Qty boxes: one solid look on every row (striped rows showed through and
+   made alternate boxes grey). AI mode marks an AI-filled box with a thin
+   accent edge and coloured number, not a full blue frame. */
+.pw-screen .pw-grid .ow-qty { background: var(--nx-surface); }
+.pw-qty.pw-qty--ai { border-color: var(--nx-rule-strong) !important; box-shadow: inset 3px 0 0 var(--nx-info-ink, var(--nx-accent-ink)); }
+
+/* Orders not received yet (AI mode, 2+ open orders): its own card, a small table. */
+.pw-pending-card { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; padding: 6px 10px;
+  border: 1px solid var(--nx-warning); border-left-width: 4px; border-radius: var(--nx-radius-sm); background: var(--nx-warning-sunk); font-size: 12px; }
+.pw-pending-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.pw-pending-icon { color: var(--nx-warning); }
+.pw-pending-name { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pw-pending-text { font-weight: 600; }
+.pw-pending-total { margin-left: auto; padding: 0 8px; border-radius: 999px; background: var(--nx-warning); color: #1f1300; font-weight: 800; white-space: nowrap; }
+.pw-pending-list { max-height: 104px; overflow: auto; border: 1px solid var(--nx-rule); border-radius: var(--nx-radius-sm); background: var(--nx-surface); }
+.pw-pending-list table { width: 100%; border-collapse: collapse; }
+.pw-pending-list th, .pw-pending-list td { padding: 2px 8px; white-space: nowrap; text-align: left; }
+.pw-pending-list th { position: sticky; top: 0; background: var(--nx-surface-raised); font-size: 11px; color: var(--nx-text-soft); }
+.pw-pending-list .ow-num { text-align: right; font-variant-numeric: tabular-nums; }
+.pw-pending-list td.pw-pending-sup { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.pw-pending-list b { color: var(--nx-danger-ink); }
+
+/* Store stock (owner 2026-12-10): a brighter green when in stock, red at nil. */
+.pw-screen .pw-grid .pw-stock-pos { color: #16a34a; font-weight: 700; }
+:root[data-bs-theme="dark"] .pw-screen .pw-grid .pw-stock-pos { color: #4ade80; }
+.pw-screen .pw-grid .ow-stock-zero { color: #dc2626; font-weight: 700; }
+:root[data-bs-theme="dark"] .pw-screen .pw-grid .ow-stock-zero { color: #f87171; }
+
+/* Toolbar alignment (owner 2026-12-14): every control on the title and filter
+   rows is one 30px box with the same 8px corner, centred on the row, so no
+   button, tab group, chip or picker sits higher, lower or rounder than the
+   ones beside it. Last in the file: it wins over the earlier size patches. */
+.pw-screen .pw-topbar, .pw-screen .pw-filterbar,
+.pw-screen .pw-topbar-end, .pw-screen .pw-filter-end, .pw-screen .pw-filter-actions { align-items: center; }
+.pw-screen .pw-topbar .pw-seg, .pw-screen .pw-filterbar .pw-seg {
+  box-sizing: border-box; height: 30px; flex-wrap: nowrap; align-items: center; border-radius: 8px;
+}
+/* 30 = 1px border + 2px padding + 24px tab + 2px + 1px */
+.pw-screen .pw-topbar .pw-seg > button, .pw-screen .pw-filterbar .pw-seg > button { height: 24px; font-size: 12px; }
+.pw-screen .pw-seg-stack { height: 30px; }
+.pw-screen .pw-filterbar .pw-mode-tabs { box-sizing: border-box; height: 30px; border-radius: 8px; }
+.pw-screen .pw-filterbar .pw-mode-tabs button { padding: 0 12px; }
+.pw-screen .pw-cache-chip,
+.pw-screen .pw-order-cache-chip,
+.pw-screen .pw-abn-chip,
+.pw-screen .pw-unsaved-chip {
+  box-sizing: border-box; display: inline-flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 8px;
+}
+/* block text, so a long order line still ends in "…" */
+.pw-screen .pw-order-chip { box-sizing: border-box; display: inline-block; height: 30px; padding: 0 10px; line-height: 28px; border-radius: 8px; }
+/* OrderCacheChip (shared with the Stock Client) styles itself inline. */
+.pw-screen .pw-order-cache-chip { padding: 0 10px !important; border-radius: 8px !important; }
+.pw-screen .pw-topbar .pw-select, .pw-screen .pw-filterbar .pw-select,
+.pw-screen .pw-search--top input, .pw-screen .pw-supplier-pick input,
+.pw-screen .pw-filter-actions .ow-btn { box-sizing: border-box; height: 30px; border-radius: 8px; }
+/* the × clear button sits inside the picker: long supplier names stop short of it */
+.pw-screen .pw-supplier-pick input { padding-right: 28px; text-overflow: ellipsis; }
+.pw-screen .pw-esc-skip .pw-skip-mode { box-sizing: border-box; height: 30px; padding: 0 6px; border-radius: 8px; font-size: 12px; }
+
+/* Fixed slots (owner 2026-12-14): toolbar controls no longer appear, vanish
+   or change width as data loads; an unavailable one stays in place, greyed
+   (or hidden), and labels that change keep one width, so nothing jumps. */
+.pw-screen .pw-cache-chip, .pw-screen .pw-order-cache-chip { min-width: 150px; justify-content: center; }
+.pw-screen .pw-ai-slot { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.pw-screen .pw-aiwhy-sum { display: inline-block; min-width: 150px; font-variant-numeric: tabular-nums; }
+.pw-screen .pw-filter-actions .pw-export-slot { min-width: 118px; justify-content: center; }
+.pw-screen .pw-filter-actions .pw-fast-slot { min-width: 128px; justify-content: center; font-variant-numeric: tabular-nums; }
+.pw-screen .pw-filter-actions .pw-details-slot { min-width: 96px; justify-content: center; }
+.pw-screen .pw-filter-actions .ow-btn:disabled, .pw-screen .pw-seg > button:disabled, .pw-screen .pw-mode-tabs button:disabled { opacity: 0.45; cursor: default; }
+
+/* Toolbar rows (owner 2026-12-14): each row = left group + right-anchored
+   group, one line, never wrapping; the window scales instead (preload
+   fit-to-width). Right groups keep their place on every tab. */
+.pw-screen .pw-bar { display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; min-width: 0; min-height: 30px; padding-bottom: 0; }
+.pw-screen .pw-bar-left { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; }
+.pw-screen .pw-bar-right { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; margin-left: auto; }
+.pw-screen .pw-bar .pw-select { flex: 0 0 auto; width: 130px; min-width: 0; max-width: none; }
+.pw-screen .pw-bar .pw-select.pw-wanted-select { width: 210px; }
+.pw-screen .pw-bar .pw-ai-slot .pw-select { width: 190px; }
+.pw-screen .pw-bar .pw-supplier-pick { flex: 0 1 320px; min-width: 200px; max-width: 320px; }
+.pw-screen .pw-bar--actions .pw-keys { display: block; flex: 1 1 auto; min-width: 0; margin: 0; padding: 0; border: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.pw-screen .pw-bar .pw-esc-skip { flex: 0 0 auto; }
+.pw-screen .pw-esc-skip.is-off { opacity: 0.45; }
+.pw-screen .pw-btn-group { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.pw-screen .pw-btn-group:empty { display: none; }
+.pw-screen .pw-btn-group + .pw-btn-group { padding-left: 10px; border-left: 1px solid var(--nx-rule); }

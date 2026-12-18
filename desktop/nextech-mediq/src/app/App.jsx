@@ -18,10 +18,13 @@ import { SupplierOverviewPage } from '../modules/monthly-sales/SupplierOverviewP
 import { SupplierStockSalesPage } from '../modules/monthly-sales/SupplierStockSalesPage.jsx';
 import { StoreReportsPage } from '../modules/monthly-sales/StoreReportsPage.jsx';
 import { DailySalesSummaryPage } from '../modules/monthly-sales/DailySalesSummaryPage.jsx';
+import { TenantAnalysisPage } from '../modules/tenant-analysis/TenantAnalysisPage.jsx';
 import { RateAnalysisPage } from '../modules/rate-analysis/RateAnalysisPage.jsx';
 import { HelpPage } from '../help/HelpPage.jsx';
 import { HoFederationPage } from '../modules/ho-federation/HoFederationPage.jsx';
 import { PlatformHubPage } from '../modules/platform-hub/PlatformHubPage.jsx';
+import { PlatformUsersPage } from '../modules/platform-hub/PlatformUsersPage.jsx';
+import { WhatsAppProfilesPage } from '../modules/platform-hub/WhatsAppProfilesPage.jsx';
 import { NmwHsnPage } from '../modules/nmw-hsn/NmwHsnPage.jsx';
 import { AiIntelligencePage } from '../modules/ai-intelligence/AiIntelligencePage.jsx';
 import { SupplierStockPage } from '../modules/supplier-stock/SupplierStockPage.jsx';
@@ -91,6 +94,7 @@ export function App() {
                 <Route path="admin-reports/store-reports" element={<StoreReportsPage />} />
                 <Route path="admin-reports/monthly-sales" element={<MonthlySalesPage />} />
                 <Route path="admin-reports/daily-summary" element={<DailySalesSummaryPage />} />
+                <Route path="admin-reports/tenant-analysis" element={<TenantAnalysisPage />} />
                 <Route path="supplier-intelligence/rate-analysis" element={<RateAnalysisPage />} />
                 <Route path="procurement" element={<ProcurementWorkspacePage />} />
                 <Route path="procurement/purchase" element={web('purchase-workspace')} />
@@ -136,6 +140,8 @@ export function App() {
                 <Route path="sync/terminal" element={web('remote-terminal')} />
                 <Route path="sync/all-hos" element={<HoFederationPage />} />
                 <Route path="sync/platform-hos" element={<PlatformHubPage />} />
+                <Route path="sync/platform-users" element={<PlatformUsersPage />} />
+                <Route path="sync/whatsapp-profiles" element={<WhatsAppProfilesPage />} />
                 <Route path="administration" element={workspace('administration')} />
                 <Route path="administration/permissions" element={web('permissions')} />
                 <Route path="administration/modules" element={web('modules')} />

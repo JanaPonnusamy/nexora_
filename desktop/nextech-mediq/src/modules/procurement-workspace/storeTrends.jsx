@@ -4,29 +4,62 @@
 // import with session dropped.
 import { useEffect, useState } from 'react';
 import { procurementStoreTrends } from '../../services/legacyOrderService.js';
+import { DETAIL_GET, detailFetch } from './detailQueue.js';
 import { TrendBars, TrendTip, fmtMonthLabel, trendMax } from './trendChart.jsx';
 
 const cache = new Map();
-const CACHE_MS = 3 * 60 * 1000;
+const CACHE_MS = 4 * 60 * 60 * 1000; // safety net: useDetailChanges drops what moved
 const SERIES = [{ key: 'in', label: 'In', cls: 'in' }, { key: 'out', label: 'Out', cls: 'out' }, { key: 'stock', label: 'Stock', cls: 'stock' }];
+
+function loadTrends(tenantId, storeId, productCode, priority) {
+  const key = `${tenantId}|${storeId}|${productCode}`;
+  return detailFetch(`trend|${key}`, () => procurementStoreTrends(tenantId, storeId, productCode, DETAIL_GET), priority)
+    .then((data) => { cache.set(key, { at: Date.now(), data }); return data; });
+}
+
+// Drop cached details for some products (codes = Set of canonical product
+// codes) or, codes = null, every product of the store (useDetailChanges).
+export function forgetStoreTrends(storeId, codes) {
+  for (const key of [...cache.keys()]) {
+    const [, sid, code] = key.split('|');
+    if (sid === storeId && (!codes || codes.has(String(code).replace(/\.0$/, '')))) cache.delete(key);
+  }
+}
+
+/** Preloaded All Stores chart for a row (detailPreload.js). */
+export function seedStoreTrends({ tenantId, storeId, productCode }, data) {
+  cache.set(`${tenantId}|${storeId}|${productCode}`, { at: Date.now(), data });
+}
+
+/** Warm the next row's All Stores chart (detailQueue.js prefetch). */
+export function prefetchStoreTrends({ tenantId, storeId, productCode }) {
+  if (!tenantId || !storeId || productCode == null) return;
+  const hit = cache.get(`${tenantId}|${storeId}|${productCode}`);
+  if (hit && Date.now() - hit.at < CACHE_MS) return;
+  loadTrends(tenantId, storeId, productCode, 'later').catch(() => {});
+}
 
 function useStoreTrends({ tenantId, storeId, productCode }) {
   const [state, setState] = useState({ loading: false, error: '', data: null });
   const key = tenantId && storeId && productCode != null ? `${tenantId}|${storeId}|${productCode}` : '';
   useEffect(() => {
-    if (!key) { setState({ loading: false, error: '', data: null }); return undefined; }
+    if (!key) { setState({ key, loading: false, error: '', data: null }); return undefined; }
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ loading: false, error: '', data: hit.data }); return undefined; }
+    if (hit && Date.now() - hit.at < CACHE_MS) { setState({ key, loading: false, error: '', data: hit.data }); return undefined; }
     let cancelled = false;
-    setState({ loading: true, error: '', data: null });
+    setState({ key, loading: true, error: '', data: null });
     const t = setTimeout(() => {
-      procurementStoreTrends(tenantId, storeId, productCode)
-        .then((data) => { cache.set(key, { at: Date.now(), data }); if (!cancelled) setState({ loading: false, error: '', data }); })
-        .catch((e) => { if (!cancelled) setState({ loading: false, error: e.message || 'Could not load store trends.', data: null }); });
+      loadTrends(tenantId, storeId, productCode, 'now')
+        .then((data) => { if (!cancelled) setState({ key, loading: false, error: '', data }); })
+        .catch((e) => { if (!cancelled) setState({ key, loading: false, error: e.message || 'Could not load store trends.', data: null }); });
     }, 150);
     return () => { cancelled = true; clearTimeout(t); };
   }, [key, tenantId, storeId, productCode]);
-  return state;
+  // A preloaded row's chart shows on the first frame, never the previous row's.
+  if (state.key === key) return state;
+  const hit = key ? cache.get(key) : null;
+  if (hit && Date.now() - hit.at < CACHE_MS) return { key, loading: false, error: '', data: hit.data };
+  return { key, loading: Boolean(key), error: '', data: null };
 }
 
 function qty(v) {

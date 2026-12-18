@@ -8,8 +8,12 @@ const frontendSrc = path.resolve(rootDir, '../../frontend/src');
 const frontendModules = path.resolve(rootDir, '../../frontend/node_modules');
 const apiClient = path.normalize(path.resolve(frontendSrc, 'services/apiClient.ts'));
 const authContext = path.normalize(path.resolve(frontendSrc, 'contexts/AuthContext.tsx'));
-const webApiClient = path.resolve(rootDir, 'src/bridge/webApiClient.js');
-const webAuthContext = path.resolve(rootDir, 'src/bridge/webAuthContext.jsx');
+// Forward slashes on purpose: Vite ids its own imports of these files with '/', and a
+// backslash id makes Rollup bundle the file TWICE, so the hosted web pages read a
+// different React context (and api client) than the one MediQ provides.
+const toViteId = (file) => file.replace(/\\/g, '/');
+const webApiClient = toViteId(path.resolve(rootDir, 'src/bridge/webApiClient.js'));
+const webAuthContext = toViteId(path.resolve(rootDir, 'src/bridge/webAuthContext.jsx'));
 
 function sameFile(candidate, target) {
   return path.normalize(candidate).toLowerCase() === path.normalize(target).toLowerCase();

@@ -4,6 +4,9 @@ import { GlassDropdown } from '../ui/glass.jsx';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { storesForTenant } from '../services/workspaceSelection.js';
 
+const ALL_TENANTS = '__all__';
+const SELF_SUFFIX = '@self';
+
 export function TenantContext() {
   const {
     tenantId,
@@ -14,12 +17,16 @@ export function TenantContext() {
     directoryLoading,
     directoryWarnings,
     changeTenant,
+    onSelf,
     changeStore,
+    refreshDirectory,
+    allTenants,
+    selectAllTenants,
   } = useAuth();
   // Platform HO directory rows name their HO; group the tenant list by it so
   // a super admin sees which HO serves each tenant.
   const currentTenant = tenants.find((tenant) => String(tenant.tenant_id) === String(tenantId));
-  const hoLabel = currentTenant?.ho_label || '';
+  const hoLabel = (onSelf && currentTenant?.self_ho_label) || currentTenant?.ho_label || '';
   const byHo = tenants.some((tenant) => tenant.ho_label) ? groupByHo(tenants) : null;
   const unreachable = (directoryWarnings || []).length > 0;
   const tenantStores = storesForTenant(stores, tenantId);
@@ -32,8 +39,8 @@ export function TenantContext() {
   const label = (
     <span className="ntm-tenant-trigger">
       <Icon name="store" size={15} />
-      <span className="ntm-tenant-trigger__name">{storeName || (storeId ? 'Saved store' : 'No store')}</span>
-      {hoLabel ? <span className="ntm-tenant-trigger__ho" title="HO serving this tenant">{hoLabel}</span> : null}
+      <span className="ntm-tenant-trigger__name">{allTenants ? 'All tenants' : (storeName || (storeId ? 'Saved store' : 'No store'))}</span>
+      {hoLabel && !allTenants ? <span className="ntm-tenant-trigger__ho" title="HO serving this tenant">{hoLabel}</span> : null}
       {unreachable ? <span className="ntm-tenant-trigger__warn" title={warningText(directoryWarnings)}>!</span> : null}
       {switchable ? <Icon name="chevron" size={13} /> : null}
     </span>
@@ -54,7 +61,14 @@ export function TenantContext() {
         {canSwitchTenant ? (
           <label className="ntm-tenant-menu__field">
             <span>Tenant</span>
-            <select aria-label="Tenant" value={tenantId} onChange={(event) => changeTenant(event.target.value)}>
+            <select aria-label="Tenant" value={allTenants ? ALL_TENANTS : (onSelf ? `${tenantId}${SELF_SUFFIX}` : tenantId)}
+              onChange={(event) => {
+                const v = event.target.value;
+                if (v === ALL_TENANTS) selectAllTenants(true);
+                else if (v.endsWith(SELF_SUFFIX)) changeTenant(v.slice(0, -SELF_SUFFIX.length), true);
+                else changeTenant(v);
+              }}>
+              <option value={ALL_TENANTS}>All tenants</option>
               {byHo
                 ? byHo.map(([label, rows]) => (
                   <optgroup key={label} label={label}>
@@ -70,6 +84,15 @@ export function TenantContext() {
                     {tenant.tenant_name || tenant.tenant_code || 'Tenant'}
                   </option>
                 ))}
+              {tenants.some((t) => t.local_copy) ? (
+                <optgroup label={`${tenants.find((t) => t.local_copy)?.self_ho_label || 'This HO'} — local copy`}>
+                  {tenants.filter((t) => t.local_copy).map((tenant) => (
+                    <option key={`${tenant.tenant_id}${SELF_SUFFIX}`} value={`${tenant.tenant_id}${SELF_SUFFIX}`}>
+                      {tenant.tenant_name || tenant.tenant_code || 'Tenant'}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
             </select>
           </label>
         ) : (
@@ -87,7 +110,13 @@ export function TenantContext() {
             </select>
           </label>
         ) : null}
-        {unreachable ? <div className="ntm-tenant-menu__warn">{warningText(directoryWarnings)}</div> : null}
+        {unreachable ? (
+          <div className="ntm-tenant-menu__warn">
+            {warningText(directoryWarnings)}
+            {/* The directory loads once per sign-in; let a recovered HO come back without signing out. */}
+            <button type="button" className="ntm-tenant-menu__retry" onClick={refreshDirectory}>Retry</button>
+          </div>
+        ) : null}
       </div>
     </GlassDropdown>
   );

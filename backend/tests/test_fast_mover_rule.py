@@ -3,6 +3,8 @@ classes (procurement.nonmoving_network) -- pure logic, no database."""
 import contextlib
 import decimal
 
+import pytest
+
 from modules.legacy_order import fast_mover
 from modules.procurement import nonmoving_network as net
 
@@ -101,6 +103,61 @@ def test_apply_to_order_off_keeps_quantities_but_records_lines(monkeypatch):
     assert rows[0][8] == decimal.Decimal(10)
     assert {r["product_code"] for r in records} == {1, 2}
     assert all(r["rule"] == fast_mover.RULE_NORMAL for r in records)
+
+
+def test_apply_to_order_leaves_out_lines_stock_already_covers(monkeypatch):
+    rows = _rows()
+    # DOLO with 120 in stock: 900/90 = 10 a day, so the 8-day fast min (80) is covered.
+    rows[0] = (1, "DOLO 650", 120.0, 15.0, 900.0, 130.0, 180.0, "Regular Order Based Min & Max", 1.0, 20261129120000)
+    for trigger in ("manual", "morning", "evening", "auto"):
+        with _fake_db(monkeypatch, dict(S, enabled=True, auto_enabled=True), {4: "FAST"}):
+            out, records, summary = fast_mover.apply_to_order("NMA", COLUMNS, list(rows), trigger=trigger)
+        assert [r[0] for r in out] == [2, 3, 4, 5], trigger
+        assert {r["product_code"] for r in records} == {4}
+        assert summary["excluded_lines"] == 1
+
+
+def test_apply_to_order_off_keeps_covered_lines(monkeypatch):
+    rows = _rows()
+    rows[0] = (1, "DOLO 650", 120.0, 15.0, 900.0, 130.0, 180.0, "Regular Order Based Min & Max", 1.0, 20261129120000)
+    with _fake_db(monkeypatch, dict(S, enabled=False, auto_enabled=False), {}):
+        out, _, summary = fast_mover.apply_to_order("NMA", COLUMNS, list(rows), trigger="morning")
+    assert len(out) == 5 and summary["excluded_lines"] == 0
+
+
+def test_run_override_carries_its_own_fast_days(monkeypatch):
+    # The grid's 5/7 instead of the saved 8/10: DOLO (10 a day, stock 40) needs 70 - 40 = 30 -> 2 packs of 15.
+    fast_mover.set_run_override("NMA", True, 5, 7)
+    with _fake_db(monkeypatch, dict(S, enabled=False), {}):
+        rows, records, summary = fast_mover.apply_to_order("NMA", COLUMNS, _rows())
+    assert summary["active"] and summary["settings"]["min_days"] == 5 and summary["settings"]["max_days"] == 7
+    assert rows[0][7] == "Fast Mover 5/7 Days" and records[0]["fast_days"] == "5/7"
+    with pytest.raises(ValueError):
+        fast_mover.run_days(S, 9, 4)
+
+
+def test_run_override_carries_its_own_top_n(monkeypatch):
+    # Top 1 by bills is DOLO only (code 5 is an Additional Row, not in the top 1).
+    fast_mover.set_run_override("NMA", None, top_n=1)
+    with _fake_db(monkeypatch, dict(S, enabled=True, top_n=100), {}):
+        _, records, summary = fast_mover.apply_to_order("NMA", COLUMNS, _rows())
+    assert summary["active"] and summary["settings"]["top_n"] == 1
+    assert {r["product_code"] for r in records} == {1}
+    assert fast_mover.run_days(S, None, None, 99999)["top_n"] == fast_mover.TOP_N_LIMIT
+
+
+def test_ho_order_never_uses_the_fast_rule(monkeypatch):
+    # Owner 2026-12-10: regular orders (Min days up to 25) follow the fast rule,
+    # manual or automatic; an HO order (Min days over 25) never does.
+    for trigger in ("manual", "morning", "evening", "auto"):
+        fast_mover.set_run_override("NMA", True, 5, 7)
+        with _fake_db(monkeypatch, dict(S, enabled=True, auto_enabled=True), {4: "FAST"}):
+            rows, _, summary = fast_mover.apply_to_order("NMA", COLUMNS, _rows(), trigger=trigger, min_days=32)
+        assert summary["ho_order"] and not summary["active"], trigger
+        assert rows[0][8] == decimal.Decimal(10)  # untouched
+    with _fake_db(monkeypatch, dict(S, enabled=True, auto_enabled=True), {}):
+        _, _, regular = fast_mover.apply_to_order("NMA", COLUMNS, _rows(), trigger="morning", min_days=25)
+    assert regular["active"] and not regular["ho_order"]
 
 
 def test_run_override_is_used_once(monkeypatch):

@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import threading
+import time
 
 import pyodbc
 
@@ -72,6 +73,12 @@ def _tenant_database_map():
         if tenant_id and dbname:
             mapping[tenant_id] = dbname
     return mapping
+
+
+def mapped_tenants():
+    """Tenant ids (upper) that have their own database on this HO; [] on a
+    single-database HO."""
+    return list(_tenant_database_map())
 
 
 def set_active_tenant(tenant_id):
@@ -203,6 +210,10 @@ def platform_store_id(store_code):
     return rows[0][0] if len(rows) == 1 else None
 
 
+_STORE_TENANT_CACHE: dict = {}
+_STORE_TENANT_TTL_S = 300
+
+
 def platform_tenant_id_by_store_name(store_name):
     """tenant_id (upper, or None) for an OrderNMC/OrderSMS/OrderSuccess
     StoreName, resolved from NEXORA_PLATFORM.dbo.stores.store_code -- the same
@@ -211,13 +222,24 @@ def platform_tenant_id_by_store_name(store_name):
     database in the first place (see set_active_tenant)."""
     if not store_name:
         return None
+    # Runs on the event loop for every legacy-order request (see _scope_tenant),
+    # and opens a fresh connection each time: a slow platform DB stalled the
+    # whole API for seconds. A store's tenant almost never changes, so reuse a
+    # recent answer (found tenants only -- a miss is looked up again).
+    now = time.monotonic()
+    hit = _STORE_TENANT_CACHE.get(store_name)
+    if hit and now - hit[1] < _STORE_TENANT_TTL_S:
+        return hit[0]
     with pyodbc.connect(platform_connection_string(), timeout=15) as conn:
         rows = conn.cursor().execute(
             "SELECT DISTINCT CONVERT(varchar(40), tenant_id) FROM dbo.stores "
             "WHERE store_code = ? AND tenant_id IS NOT NULL",
             store_name,
         ).fetchall()
-    return (rows[0][0] or "").upper() if len(rows) == 1 and rows[0][0] else None
+    tenant = (rows[0][0] or "").upper() if len(rows) == 1 and rows[0][0] else None
+    if tenant:
+        _STORE_TENANT_CACHE[store_name] = (tenant, now)
+    return tenant
 
 
 def central_store_tenant(store_name):

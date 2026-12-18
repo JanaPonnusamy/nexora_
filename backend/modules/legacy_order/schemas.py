@@ -50,6 +50,11 @@ class OrderProcessRequest(BaseModel):
     # Fast-mover cover rule (8/10 days for top products) for this run only;
     # None = the store's saved setting (fast_mover.py).
     fast_rule: Optional[bool] = None
+    # This run's fast min / max days (the grid's editable 8/10); None = saved.
+    fast_min_days: Optional[int] = None
+    fast_max_days: Optional[int] = None
+    # This run's fast top-N products (the grid's editable 100); None = saved.
+    fast_top_n: Optional[int] = None
     # The store's last sale bill (C01042645, or just 42645) and last GRN as
     # read off its POS. After the pre-order sync both must be in OrderNMC or
     # no order is generated; None = no check (service.start_order_process).
@@ -83,6 +88,12 @@ class MorningScheduleRequest(BaseModel):
     stores: Optional[List[str]] = None  # None = every active store of the tenant
     retry_minutes: int = 10   # offline / no bill from today yet -> try again
     days: Optional[List[int]] = None  # weekday() numbers; None = Monday-Saturday
+    # Past `until`, keep retrying stores without an order until each has one
+    # (same day); None = keep the saved value.
+    extend: Optional[bool] = None
+    # WhatsApp chat (group/contact name) told when a store has no order by
+    # `until` or gives up; "" clears it, None = keep the saved value.
+    alert_chat: Optional[str] = None
 
 
 class CompleteGapReviewRequest(BaseModel):
@@ -179,6 +190,7 @@ class EveningScheduleRequest(BaseModel):
     run_at: str = "18:25"  # HH:MM, HO server local time
     # OrderNMC StoreNames to run; None = every active store.
     stores: Optional[List[str]] = None
+    days: Optional[List[int]] = None  # weekday() numbers; None = Monday-Saturday (no Sunday)
 
 
 class SaturdayScheduleRequest(BaseModel):

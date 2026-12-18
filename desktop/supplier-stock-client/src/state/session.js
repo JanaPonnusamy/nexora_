@@ -1,5 +1,6 @@
 const SETTINGS_KEY = 'nexora.desktop.settings';
 const SESSION_KEY = 'nexora.desktop.session';
+const PEER_SESSIONS_KEY = 'nexora.desktop.peerSessions';
 
 const defaultSettings = {
   serverMode: 'LAN',
@@ -20,7 +21,11 @@ const defaultSettings = {
   // Settings so a store whose link to the HO is slow/flaky can raise it
   // without waiting on an app rebuild - see client.js's FAST_RETRY_TIMEOUT_MS
   // for why a dead connection still fails fast regardless of this value.
-  requestTimeoutSec: 120
+  requestTimeoutSec: 120,
+  // Super admin: other HOs whose order images + morning alerts this app's
+  // WhatsApp also sends: an HO URL (e.g. http://192.168.10.32:8000, signed in
+  // to with the same credentials) or, on the platform HO, an HO code (HO32).
+  whatsappPeerHos: ''
 };
 
 function todayKey() {
@@ -74,4 +79,26 @@ export function saveSession(payload) {
 
 export function clearSession() {
   localStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(PEER_SESSIONS_KEY);
+  window.nexoraDesktop?.peerCredentials?.clear?.().catch(() => {});
+}
+
+// Sessions on the peer HOs in Settings (keyed by URL). Not tied to the day:
+// the sender keeps sending overnight while this app stays signed in, and signs
+// in to a peer again when its session is old (orderNoticeSender.js). Dropped
+// at sign-out.
+export function loadPeerSessions() {
+  try {
+    const all = JSON.parse(localStorage.getItem(PEER_SESSIONS_KEY) || 'null');
+    return (all && all.sessions) || {};
+  } catch {
+    return {};
+  }
+}
+
+export function savePeerSession(baseUrl, session) {
+  const sessions = { ...loadPeerSessions() };
+  if (session) sessions[baseUrl] = { ...session, savedAt: Date.now() };
+  else delete sessions[baseUrl];
+  localStorage.setItem(PEER_SESSIONS_KEY, JSON.stringify({ sessions }));
 }

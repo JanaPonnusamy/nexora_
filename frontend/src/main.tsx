@@ -13,6 +13,19 @@ import App from './App.tsx'
 import './styles/data-tables.css'
 import './styles/page-chrome.css'
 
+// A phone (or any browser) that cached an older index.html asks for page chunks
+// a newer build deleted, so in-app links do nothing while a freshly typed
+// address works. Reload once to pick up the current build.
+window.addEventListener('vite:preloadError', () => {
+  try {
+    if (sessionStorage.getItem('uninex.preloadReload')) return
+    sessionStorage.setItem('uninex.preloadReload', '1')
+  } catch {
+    /* storage blocked: still reload once below */
+  }
+  window.location.reload()
+})
+
 // Paint the stored theme before the first render so the shell never flashes
 // the wrong one.
 initTheme()

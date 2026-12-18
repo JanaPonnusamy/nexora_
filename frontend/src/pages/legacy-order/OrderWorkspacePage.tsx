@@ -17,7 +17,38 @@ import './legacy-order.css'
 import { FilterBar, FilterSearch, FilterSelect, FilterTabs } from '../../design-system/components/FilterBar'
 import { ProductDetailPanel } from './ProductDetailPanel'
 import { SupplierSearchSelect } from './SupplierSearchSelect'
-import { fmtDate, fmtMoney, fmtQty } from './format'
+import { fmtDate, fmtMoney, fmtQty, PM_ORDER_STORE_KEY } from './format'
+
+// Small UI preferences remembered across reloads, mirroring the desktop
+// nextech-mediq workspace's pwLoad/pwSave pattern -- best-effort, a
+// private/cleared profile must not crash the page.
+const WS_KEY = 'nexora.web.lo.workspace'
+type WorkspacePrefs = {
+  view?: View
+  supplierMode?: SupplierOrderMode
+  detailMode?: OrderMode
+  productType?: string
+  wantedType?: string
+  showColumnFilters?: boolean
+  historyOpen?: boolean
+  supplierCode?: string
+}
+function loadWsPrefs(): WorkspacePrefs {
+  try {
+    const raw = window.localStorage.getItem(WS_KEY)
+    return raw ? JSON.parse(raw) as WorkspacePrefs : {}
+  } catch {
+    return {}
+  }
+}
+function saveWsPrefs(partial: WorkspacePrefs) {
+  try {
+    const next = { ...loadWsPrefs(), ...partial }
+    window.localStorage.setItem(WS_KEY, JSON.stringify(next))
+  } catch {
+    // best-effort only
+  }
+}
 
 // The single VB.NET-style ordering screen: quantity review AND supplier
 // assignment on one page. "Qty Review" walks pending lines one at a time
@@ -33,11 +64,12 @@ const num = (value: unknown): number => {
 const money = (value: number): string => value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 export default function OrderWorkspacePage() {
+  const wsPrefsRef = useRef(loadWsPrefs())
   const [stores, setStores] = useState<LegacyStore[]>([])
   const [store, setStore] = useState('')
-  const [detailMode, setDetailMode] = useState<OrderMode>('local')
-  const [view, setView] = useState<View>('qty')
-  const [supplierMode, setSupplierMode] = useState<SupplierOrderMode>('history')
+  const [detailMode, setDetailMode] = useState<OrderMode>(() => wsPrefsRef.current.detailMode ?? 'local')
+  const [view, setView] = useState<View>(() => wsPrefsRef.current.view ?? 'qty')
+  const [supplierMode, setSupplierMode] = useState<SupplierOrderMode>(() => wsPrefsRef.current.supplierMode ?? 'history')
 
   // Supplier picker (dgvSupplierList → VB-style combo dropdown).
   const [suppliers, setSuppliers] = useState<SupplierListItem[]>([])
@@ -68,13 +100,13 @@ export default function OrderWorkspacePage() {
 
   // Filters (from the old Qty-Check screen), applied to whichever grid is live.
   const [search, setSearch] = useState('')
-  const [productType, setProductType] = useState('All')
-  const [wantedType, setWantedType] = useState('All')
+  const [productType, setProductType] = useState(() => wsPrefsRef.current.productType ?? 'All')
+  const [wantedType, setWantedType] = useState(() => wsPrefsRef.current.wantedType ?? 'All')
 
   // Per-column filter row on the Qty Check grid (VB dgvMain column filters).
   // Text columns match substring, 'wanted' is an exact-match dropdown sharing
   // the wantedTypes list already computed for the toolbar filter.
-  const [showColumnFilters, setShowColumnFilters] = useState(false)
+  const [showColumnFilters, setShowColumnFilters] = useState(() => wsPrefsRef.current.showColumnFilters ?? false)
   const [qtyColFilters, setQtyColFilters] = useState({
     productname: '', orqty: '', stock: '', pack: '', desc: '', slsqty: '', mrp: '', lrd: '', lsd: '', maxqty: '', wanted: 'All',
   })
@@ -89,7 +121,7 @@ export default function OrderWorkspacePage() {
   const [orderHistory, setOrderHistory] = useState<OrderHistoryRow[]>([])
   // Previous-decisions strip is a compact, collapsible footer so the product
   // grid + intelligence keep the vertical priority.
-  const [historyOpen, setHistoryOpen] = useState(true)
+  const [historyOpen, setHistoryOpen] = useState(() => wsPrefsRef.current.historyOpen ?? true)
 
   const gridRef = useRef<HTMLDivElement | null>(null)
   const qtyInputRefs = useRef<Array<HTMLInputElement | null>>([])
@@ -101,10 +133,27 @@ export default function OrderWorkspacePage() {
     legacyOrderService.listStores()
       .then((list) => {
         setStores(list)
-        if (list.length) setStore(list[0].store_name)
+        if (!list.length) {
+          setError('No stores are available for Legacy Order right now.')
+          return
+        }
+        // Reopen on the store last used here or on Order Entry/Gap Review
+        // (shared key, owner ask: "load saved previous details like mediQ").
+        let remembered = ''
+        try { remembered = window.localStorage.getItem(PM_ORDER_STORE_KEY) || '' } catch { /* best-effort */ }
+        const match = remembered && list.some((s) => s.store_name === remembered)
+        const picked = match ? remembered : list[0].store_name
+        setStore(picked)
+        try { window.localStorage.setItem(PM_ORDER_STORE_KEY, picked) } catch { /* best-effort */ }
       })
       .catch((e: Error) => setError(e.message))
   }, [])
+
+  // Persist the small UI prefs this page remembers across reloads (mirrors
+  // the desktop nextech-mediq workspace's pwLoad/pwSave pattern).
+  useEffect(() => {
+    saveWsPrefs({ view, supplierMode, detailMode, productType, wantedType, showColumnFilters, historyOpen })
+  }, [view, supplierMode, detailMode, productType, wantedType, showColumnFilters, historyOpen])
 
   const loadWorkflow = useCallback(() => {
     if (!store) return
@@ -135,11 +184,22 @@ export default function OrderWorkspacePage() {
   }, [])
 
   // Load the full supplier list for the store combo (empty search = all).
+  // Restores the last-used supplier (by code) once, so reopening this view
+  // doesn't force a re-pick every time.
+  const supplierRestoredRef = useRef(false)
   useEffect(() => {
     if (view !== 'supplier' && view !== 'assigned') return
     if (!store) return
     legacyOrderService.suppliers(store, '')
-      .then(setSuppliers)
+      .then((list) => {
+        setSuppliers(list)
+        if (!supplierRestoredRef.current) {
+          supplierRestoredRef.current = true
+          const code = wsPrefsRef.current.supplierCode
+          const match = code ? list.find((s) => s.supplier_code === code) : null
+          if (match) setSupplier(match)
+        }
+      })
       .catch((e: Error) => setError(e.message))
   }, [store, view])
 
@@ -214,6 +274,7 @@ export default function OrderWorkspacePage() {
     setWantedType('All')
     setQtyColFilters({ productname: '', orqty: '', stock: '', pack: '', desc: '', slsqty: '', mrp: '', lrd: '', lsd: '', maxqty: '', wanted: 'All' })
     setStore(nextStore)
+    try { window.localStorage.setItem(PM_ORDER_STORE_KEY, nextStore) } catch { /* best-effort */ }
   }
 
   const finalized = workflow?.status === 'FINALIZED'
@@ -570,7 +631,11 @@ export default function OrderWorkspacePage() {
             {(view === 'supplier' || view === 'assigned') && (
               <label className="ds-filter-field lo-suppick-field">
                 <span>Supplier</span>
-                <SupplierSearchSelect suppliers={suppliers} value={supplier} onChange={setSupplier} />
+                <SupplierSearchSelect
+                  suppliers={suppliers}
+                  value={supplier}
+                  onChange={(s) => { setSupplier(s); saveWsPrefs({ supplierCode: s?.supplier_code ?? undefined }) }}
+                />
               </label>
             )}
             {view === 'supplier' && (
@@ -608,7 +673,9 @@ export default function OrderWorkspacePage() {
             <div><span className="lo-eyebrow">{view === 'qty' ? 'Review queue' : 'Order grid'}</span><h2>{gridTitle}</h2></div>
             {view === 'qty' ? (
               <div className="qc-keyboard-help">
-                <kbd>Enter</kbd> Accept <kbd>Esc</kbd> No need <kbd>↑↓</kbd> Navigate
+                <span className="qc-keyboard-hints">
+                  <kbd>Enter</kbd> Accept <kbd>Esc</kbd> No need <kbd>↑↓</kbd> Navigate
+                </span>
                 <button
                   type="button"
                   className={`lo-btn lo-btn-sm${showColumnFilters ? ' lo-btn-primary' : ''}`}
@@ -637,7 +704,7 @@ export default function OrderWorkspacePage() {
 
           {view === 'qty' ? (
             <div className="lo-scroll qc-grid-scroll">
-              <table className="lo-table lo-dense">
+              <table id="qty-review-table" className="lo-table lo-dense">
                 <colgroup>
                   <col style={{ width: '5%' }} /><col style={{ width: '25%' }} /><col style={{ width: '6%' }} /><col style={{ width: '6%' }} /><col style={{ width: '6%' }} /><col style={{ width: '7%' }} /><col style={{ width: '6%' }} /><col style={{ width: '6%' }} /><col style={{ width: '7%' }} /><col style={{ width: '7%' }} /><col style={{ width: '6%' }} /><col style={{ width: '5%' }} /><col style={{ width: '8%' }} />
                 </colgroup>
@@ -707,7 +774,7 @@ export default function OrderWorkspacePage() {
             </div>
           ) : view === 'pending' ? (
             <div className="lo-scroll qc-grid-scroll" tabIndex={0} onKeyDown={onGridKey}>
-              <table className="lo-table lo-dense">
+              <table id="pending-table" className="lo-table lo-dense">
                 <colgroup>
                   <col style={{ width: '5%' }} /><col style={{ width: '29%' }} /><col style={{ width: '7%' }} /><col style={{ width: '7%' }} /><col style={{ width: '7%' }} /><col style={{ width: '8%' }} /><col style={{ width: '7%' }} /><col style={{ width: '9%' }} /><col style={{ width: '9%' }} /><col style={{ width: '7%' }} /><col style={{ width: '5%' }} />
                 </colgroup>
@@ -736,7 +803,7 @@ export default function OrderWorkspacePage() {
             </div>
           ) : view === 'assigned' ? (
             <div className="lo-scroll qc-grid-scroll" tabIndex={0} onKeyDown={onGridKey}>
-              <table className="lo-table lo-dense">
+              <table id="assigned-table" className="lo-table lo-dense">
                 <colgroup>
                   <col style={{ width: '5%' }} /><col style={{ width: '33%' }} /><col style={{ width: '8%' }} /><col style={{ width: '8%' }} /><col style={{ width: '8%' }} /><col style={{ width: '20%' }} /><col style={{ width: '18%' }} />
                 </colgroup>
@@ -759,7 +826,7 @@ export default function OrderWorkspacePage() {
             </div>
           ) : (
             <div className="lo-scroll qc-grid-scroll" ref={gridRef} tabIndex={0} onKeyDown={onGridKey}>
-              <table className="lo-table lo-dense">
+              <table id="workspace-table" className={`lo-table lo-dense${isStock ? ' is-stock' : ''}`}>
                 <colgroup>
                   {isStock ? (
                     <>

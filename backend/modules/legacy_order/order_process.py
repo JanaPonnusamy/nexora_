@@ -233,6 +233,7 @@ def insert_data_into_destination(columns, rows, store_name):
     # Skip-rule columns/table must exist BEFORE the transaction below: their
     # DDL runs on its own connection and would block on this run's locks.
     repository._ensure_skip_schema()
+    repository._ensure_offer_schema()
 
     # Multiple stores' one-click runs can land in this transaction at the same
     # time; all writes are scoped to StoreName so a deadlocked attempt is safe
@@ -348,6 +349,11 @@ def insert_data_into_destination(columns, rows, store_name):
                             "  AND pt.InvoiceSeries <> 'TI' AND pt.FreeQty > 0)",
                             store_name,
                         )
+                        # The last offer (scheme) on each new line, so the
+                        # order screens read it off OrderManagement instead
+                        # of PurchaseTrans (owner 2026-12-10); the pages are
+                        # hot from the IsOffer pass just above.
+                        repository.fill_offer_columns(cur, store_name)
                     # Skip rules: 'Until Next Sales/Demand' skips carry into
                     # this new order until the product sells again.
                     if payload:
@@ -458,12 +464,19 @@ def update_order_header_details(source_cs, store_name, min_days, max_days,
         # else branch, so a new automated trigger name never silently reads
         # as Manual).
         run_type = "Manual" if trigger == "manual" else "Scheduled"
+        # OrderType (owner ruling 2026-12-03): MinDays > 25 is an HO order,
+        # everything else REGULAR. See sql/0018.
+        order_type = "HO" if (min_days or 0) > 25 else "REGULAR"
+        cur.execute(
+            "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('OrderHeaderDetails') "
+            "AND name = 'OrderType') ALTER TABLE OrderHeaderDetails ADD OrderType VARCHAR(10) NULL"
+        )
         cur.execute(
             "INSERT INTO OrderHeaderDetails (StoreName, OrderId, OrderNo, OrderDateTime, "
-            "LastSaleBillNo, LastBillDateTime, LastGRN, MinDays, MaxDays, RunType) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "LastSaleBillNo, LastBillDateTime, LastGRN, MinDays, MaxDays, RunType, OrderType) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             or_store_name, order_id, order_no, wanted_date,
-            last_sale_bill_no, last_bill_datetime, last_grn, min_days, max_days, run_type,
+            last_sale_bill_no, last_bill_datetime, last_grn, min_days, max_days, run_type, order_type,
         )
         conn.commit()
 
@@ -861,12 +874,15 @@ def run_order_process(store, min_days, max_days, mode, on_progress=None,
             else:
                 normal_days = f"{min_days}/{max_days}"
             rows, fast_records, fast_summary = fast_mover.apply_to_order(
-                store["store_name"], columns, rows, trigger=trigger, normal_days=normal_days,
+                store["store_name"], columns, rows, trigger=trigger, normal_days=normal_days, min_days=min_days,
             )
             st = fast_summary["settings"]
-            if fast_summary["active"]:
+            if fast_summary.get("ho_order"):
+                report(f"Fast-mover rule not used: HO order (Min days {min_days} > {fast_mover.HO_ORDER_MIN_DAYS}).")
+            elif fast_summary["active"]:
                 report(f"Fast-mover rule {st['min_days']}/{st['max_days']} days on {fast_summary['fast_lines']} lines "
-                       f"({fast_summary['packs_saved']} packs less; {fast_summary['zero_lines']} lines already covered).")
+                       f"({fast_summary['packs_saved']} packs less; {fast_summary['excluded_lines']} products left out - "
+                       f"stock already covers {st['min_days']} days).")
             elif fast_records:
                 report(f"Fast-mover rule off for this run ({len(fast_records)} lines can be switched to "
                        f"{st['min_days']}/{st['max_days']} days in review).")

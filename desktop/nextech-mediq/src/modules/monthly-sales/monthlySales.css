@@ -98,3 +98,43 @@
 .sss-section { margin-bottom: 10px; }
 .sss-section > summary { cursor: pointer; font-weight: 650; padding: 6px 2px; color: var(--ntm-text-primary); }
 .sss-head { font-weight: 650; }
+
+/* Control Report */
+.ms-kpi--warn { border-left: 3px solid var(--ntm-warning); }
+.cr-section { margin-top: 4px; font-size: 12px; font-weight: 650; color: var(--ntm-text-secondary); }
+.cr-flags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.cr-flag { padding: 1px 7px; border-radius: 9px; font-size: 10.5px; font-weight: 600; border: 1px solid currentColor; white-space: nowrap; }
+.cr-flag--warn { color: var(--ntm-warning); }
+.cr-flag--bad { color: var(--ntm-error); }
+.ms-table td.cr-warn { color: var(--ntm-warning); font-weight: 600; }
+.ms-table td.cr-bad { color: var(--ntm-error); font-weight: 600; }
+
+.ms-monthpick { display: inline-flex; gap: 4px; }
+.ms-monthpick select { min-width: 0 !important; }
+.ms-views { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.ms-views__lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--ntm-text-muted); margin-right: 2px; }
+.ms-table--cmp th, .ms-table--cmp td { padding: 6px 12px; }
+.ms-table--cmp th.ms-grp { text-align: center; cursor: default; border-bottom: 2px solid var(--ntm-teal); color: var(--ntm-text-primary); background: var(--ntm-elevated); top: 0; }
+.ms-table--cmp th.ms-sub { top: 31px; font-size: 11.5px; }
+.ms-table--cmp td.ms-diff, .ms-table--cmp th.ms-diff { background: color-mix(in srgb, var(--ntm-teal) 9%, var(--ntm-panel)); font-weight: 700; border-left: 1px solid var(--ntm-border); }
+.ms-table--cmp td.ms-gstart, .ms-table--cmp th.ms-gstart { border-left: 2px solid var(--ntm-border); }
+.ms-table--cmp td.ms-bval { font-weight: 600; }
+.ms-recon { padding: 12px 14px; background: var(--ntm-panel); border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-md); }
+.ms-recon h4 { margin: 0 0 6px; font-size: 13px; color: var(--ntm-text-primary); }
+.ms-recon table { border-collapse: collapse; font-size: 12.5px; width: 100%; max-width: 760px; color: var(--ntm-text-primary); }
+.ms-recon td { padding: 4px 8px; border-bottom: 1px solid var(--ntm-border); font-variant-numeric: tabular-nums; }
+.ms-recon td:last-child { text-align: right; white-space: nowrap; font-weight: 600; }
+.ms-recon tr.is-sub td:first-child { padding-left: 24px; color: var(--ntm-text-secondary); }
+.ms-recon tr.is-total td { border-top: 2px solid var(--ntm-border); font-weight: 700; }
+.ms-recon tr.is-internal td { color: var(--ntm-warning); }
+
+/* Frozen Store column: always opaque. In the glass themes --ntm-panel is
+   translucent and the global grid striping/hover (ui/modernGrid.css) paints
+   even rows with a 9% tint, so scrolled numbers showed through the store
+   name. Solid base from the theme's rgb triplet; stripe/hover layered on top. */
+.ms-table tbody td.ms-sticky,
+.ms-table tfoot td.ms-sticky { background-color: rgb(var(--ntm-panel-rgb, 255, 255, 255)); background-image: none; box-shadow: 1px 0 0 var(--ntm-border); }
+.ms-table tbody tr:nth-child(even) > td.ms-sticky { background-image: linear-gradient(rgba(127, 140, 160, 0.09), rgba(127, 140, 160, 0.09)); }
+.ms-table tbody tr:hover > td.ms-sticky { background-image: linear-gradient(rgba(59, 130, 246, 0.13), rgba(59, 130, 246, 0.13)); }
+.ms-table th.ms-sticky,
+.ms-table .ms-foot td.ms-sticky { background-color: rgb(var(--ntm-elevated-rgb, 238, 242, 246)); box-shadow: 1px 0 0 var(--ntm-border); }

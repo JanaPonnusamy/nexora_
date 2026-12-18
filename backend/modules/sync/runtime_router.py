@@ -62,6 +62,35 @@ class HeartbeatRequest(BaseModel):
     hostname: Optional[str] = None
 
 
+class PartialSyncRequest(BaseModel):
+    tenant_id: str
+    tables: Optional[list] = None
+    report: Optional[str] = None
+    store_ids: Optional[list] = None
+
+
+@router.post("/partial")
+def partial_sync_request(payload: PartialSyncRequest):
+    """Sync only the tables a report reads (e.g. report=stock_distribution -> Batches + Products) on the tenant's stores."""
+    from modules.sync import partial_sync
+    try:
+        return {"stores": partial_sync.request(payload.tenant_id, payload.tables, payload.report, payload.store_ids)}
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+
+
+@router.get("/partial/status")
+def partial_sync_status(ids: str):
+    from modules.sync import partial_sync
+    return {"executions": partial_sync.status([i.strip() for i in ids.split(",") if i.strip()])}
+
+
+@router.get("/partial/reports")
+def partial_sync_reports():
+    from modules.sync import partial_sync
+    return {"reports": partial_sync.REPORT_TABLES}
+
+
 @router.post("/tasks/create")
 def create_task(payload: TaskCreateRequest):
     try:

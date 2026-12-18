@@ -35,6 +35,8 @@ function waStatusLine(status: string | null | undefined) {
   // Store-sender stores: the store's own Stock Client app sends the file.
   if (s === 'store_pending') return { icon: <span className="sx-dim">…</span>, label: 'Waiting for store app' }
   if (s === 'store_sending') return { icon: <span className="sx-dim">…</span>, label: 'Store app sending' }
+  // HO's WhatsApp was logged out: the super admin's Stock Client sends it.
+  if (s === 'desktop_pending') return { icon: <span className="sx-dim">…</span>, label: 'Waiting for Stock Client WhatsApp' }
   return { icon: <span className="sx-dim">–</span>, label: 'Not sent' }
 }
 

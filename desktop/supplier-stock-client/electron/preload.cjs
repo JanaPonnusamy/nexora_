@@ -20,8 +20,15 @@ contextBridge.exposeInMainWorld('nexoraDesktop', {
   isDev: () => ipcRenderer.invoke('dev:isDev'),
   setViewport: (width, height) => ipcRenderer.invoke('dev:setViewport', { width, height }),
   maximizeViewport: () => ipcRenderer.invoke('dev:maximizeViewport'),
-  setTheme: (preference, resolvedTheme) => ipcRenderer.invoke('theme:setPreference', { preference, resolvedTheme }),
+  setTheme: (preference, resolvedTheme, background) => ipcRenderer.invoke('theme:setPreference', { preference, resolvedTheme, background }),
   requestAttention: () => ipcRenderer.invoke('window:attention'),
+  refocus: () => ipcRenderer.invoke('window:refocus'),
+  // Peer HO sign-in credentials, DPAPI-sealed in the main process.
+  peerCredentials: {
+    save: (credentials) => ipcRenderer.invoke('peer:saveCredentials', credentials),
+    load: () => ipcRenderer.invoke('peer:loadCredentials'),
+    clear: () => ipcRenderer.invoke('peer:clearCredentials')
+  },
   // UI session persistence (one JSON file per name, in userData). UI state only.
   readSession: (name) => ipcRenderer.invoke('session:read', name),
   writeSession: (name, data) => ipcRenderer.invoke('session:write', name, data),
@@ -47,6 +54,7 @@ contextBridge.exposeInMainWorld('nexoraDesktop', {
     log: () => ipcRenderer.invoke('wa:log'),
     // { query?, filter?: 'all'|'groups'|'contacts', refresh? } -> { chats: [{ name, kind }], error? }
     chats: (opts) => ipcRenderer.invoke('wa:chats', opts),
+    readIncoming: (payload) => ipcRenderer.invoke('wa:readIncoming', payload),
     readFiles: (paths) => ipcRenderer.invoke('wa:readFiles', paths)
   },
   // Procurement's Web panel (electron/webPanel.cjs): per-store portal

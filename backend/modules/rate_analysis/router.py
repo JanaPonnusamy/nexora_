@@ -85,6 +85,14 @@ class RateDifferenceBody(BaseModel):
     check_gap_pct: float = Field(20.0, ge=1, le=500)
 
 
+class GenericAnalysisBody(BaseModel):
+    tenant_id: str
+    period_mode: str = Field(..., description="'month' | 'last_90' | 'current_month'")
+    year: Optional[int] = None
+    month: Optional[int] = Field(None, ge=1, le=12)
+    benchmark_days: int = Field(45, ge=7, le=365)
+
+
 @router.get("/suppliers")
 def suppliers(tenant_id: str = Query(...), days: int = Query(90, ge=7, le=730),
               current_user: dict = Depends(get_current_user)):
@@ -119,3 +127,10 @@ def rate_difference(body: RateDifferenceBody, format: str = Query("json"), curre
     _assert_allowed(current_user, body.tenant_id)
     result = service.rate_difference(body.tenant_id, body.supplier_keys, body.date_from, body.date_to, body.check_gap_pct)
     return _out(result, format, "Supplier_Rate_Difference")
+
+
+@router.post("/generic-analysis")
+def generic_analysis(body: GenericAnalysisBody, format: str = Query("json"), current_user: dict = Depends(get_current_user)):
+    _assert_allowed(current_user, body.tenant_id)
+    result = service.generic_analysis(body.tenant_id, body.period_mode, body.year, body.month, body.benchmark_days)
+    return _out(result, format, "Generic_Analysis")

@@ -4,9 +4,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { listOrderSuppliers, previewSupplierExcel, importSupplierExcel } from '../../services/supplierStockService.js';
 
-export function SupplierStockImport({ tenantId, storeId, storeName, importedBy, initialSupplierCode, onImported }) {
+export function SupplierStockImport({ tenantId, storeId, storeName, storeCode, importedBy, initialSupplierCode, onImported }) {
   const [orderSuppliers, setOrderSuppliers] = useState([]);
   const [supplierCode, setSupplierCode] = useState(initialSupplierCode || '');
+  const [supplierFilter, setSupplierFilter] = useState('');
+  const [fileKey, setFileKey] = useState(0);
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null);
   const [mapping, setMapping] = useState({});
@@ -29,6 +31,25 @@ export function SupplierStockImport({ tenantId, storeId, storeName, importedBy, 
   );
 
   const code = String(supplierCode || '').trim();
+
+  const visibleSuppliers = useMemo(() => {
+    const q = supplierFilter.trim().toLowerCase();
+    if (!q) return sortedSuppliers;
+    return sortedSuppliers.filter((s) => (
+      `${s.supplier_name || ''} ${s.supplier_code || ''}`.toLowerCase().includes(q) || String(s.supplier_code).trim() === code
+    ));
+  }, [sortedSuppliers, supplierFilter, code]);
+
+  // A new supplier starts from a clean slate: drop the attached file, its
+  // preview and the column mapping (the mapping is saved per supplier).
+  function changeSupplier(next) {
+    setSupplierCode(next);
+    setFile(null);
+    setPreview(null);
+    setMapping({});
+    setFileKey((k) => k + 1);
+    setStatus({ state: 'idle', message: 'Choose a supplier and an Excel file to preview.' });
+  }
 
   useEffect(() => {
     if (!file) return undefined;
@@ -78,7 +99,7 @@ export function SupplierStockImport({ tenantId, storeId, storeName, importedBy, 
         return;
       }
       const dropped = Math.max((preview?.row_count || 0) - result.imported, 0);
-      const message = `Imported ${result.imported} product(s) to ${result.store_code || storeName} from ${preview?.row_count ?? '?'} line(s)`
+      const message = `Imported ${result.imported} product(s) to ${result.store_code || storeCode || storeName} from ${preview?.row_count ?? '?'} line(s)`
         + `${dropped ? ` (${dropped} duplicate/blank/total line(s) merged or skipped)` : ''}; ${result.product_codes_resolved} matched to products.`;
       setStatus({ state: 'ok', message });
       onImported?.(code, message);
@@ -94,9 +115,16 @@ export function SupplierStockImport({ tenantId, storeId, storeName, importedBy, 
       <div className="ntm-supplier-stock__toolbar">
         <label>
           Supplier
-          <select value={code} onChange={(e) => setSupplierCode(e.target.value)} disabled={busy}>
+          <input
+            type="text"
+            placeholder="Type to search supplier…"
+            value={supplierFilter}
+            onChange={(e) => setSupplierFilter(e.target.value)}
+            autoComplete="off"
+          />
+          <select value={code} onChange={(e) => changeSupplier(e.target.value)} disabled={busy}>
             <option value="">Choose supplier…</option>
-            {sortedSuppliers.map((s) => (
+            {visibleSuppliers.map((s) => (
               <option key={s.supplier_code} value={String(s.supplier_code).trim()}>
                 {s.supplier_name || s.supplier_code} ({String(s.supplier_code).trim()})
               </option>
@@ -105,11 +133,11 @@ export function SupplierStockImport({ tenantId, storeId, storeName, importedBy, 
         </label>
         <label>
           Warehouse
-          <input type="text" value={storeName || 'No warehouse'} readOnly />
+          <input type="text" value={storeName ? `${storeCode ? `${storeCode} · ` : ''}${storeName}` : 'No warehouse'} readOnly />
         </label>
         <label>
           Excel / text file
-          <input type="file" accept=".xlsx,.xls,.txt,.csv" disabled={busy} onChange={(e) => setFile(e.target.files?.[0] || null)} />
+          <input key={fileKey} type="file" accept=".xlsx,.xls,.txt,.csv" disabled={busy} onChange={(e) => setFile(e.target.files?.[0] || null)} />
         </label>
       </div>
 

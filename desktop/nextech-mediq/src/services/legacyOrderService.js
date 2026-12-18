@@ -77,8 +77,15 @@ export function legacyStores(activeOnly = true) {
 
 // ----- Order Workspace / Procurement Workspace (legacy VB-style ordering) -----
 
+// Grid loads read OrderNMC on the .73 SQL Express (1 GB buffer pool): warm
+// they answer in under a second, but cold (after another job pushed the pages
+// out) they take 40-60 s. The default 8 s + 8 s + 30 s retries fired three
+// copies of the same slow query and still gave up, so grid loads wait once,
+// up to 2 minutes.
+const GRID_LOAD = { timeoutMs: 120000, transientRetries: 0 };
+
 export function legacyQtyCheckRows(storeName) {
-  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}`);
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}`, GRID_LOAD);
 }
 
 export function legacyResetPendingQtyCheck(storeName) {
@@ -86,7 +93,7 @@ export function legacyResetPendingQtyCheck(storeName) {
 }
 
 export function legacyPendingOrderRows(storeName) {
-  return apiGet(`/api/legacy-order/pending-order/${encodeURIComponent(storeName)}`);
+  return apiGet(`/api/legacy-order/pending-order/${encodeURIComponent(storeName)}`, GRID_LOAD);
 }
 
 // Local order cache (Order_Sync_Redesign_Plan.md section 3.3). Not wired
@@ -160,8 +167,8 @@ export function legacyOrderHistory(storeName, productCode) {
   return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/order-history`);
 }
 
-export function legacyPurchaseDetails(storeName, productCode, mode) {
-  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/purchase-details${qs({ mode })}`);
+export function legacyPurchaseDetails(storeName, productCode, mode, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/purchase-details${qs({ mode })}`, options);
 }
 
 export function legacyPurchaseInvoice(storeName, params) {
@@ -172,12 +179,12 @@ export function legacySaleBill(storeName, params) {
   return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/sale-bill${qs(params)}`);
 }
 
-export function legacySalesDetails(storeName, productCode, mode) {
-  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/sales-details${qs({ mode })}`);
+export function legacySalesDetails(storeName, productCode, mode, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/sales-details${qs({ mode })}`, options);
 }
 
-export function legacyMonthlyStats(storeName, productCode, mode, months) {
-  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/monthly-stats${qs({ mode, months })}`);
+export function legacyMonthlyStats(storeName, productCode, mode, months, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${productCode}/monthly-stats${qs({ mode, months })}`, options);
 }
 
 export function legacySuppliers(storeName, search) {
@@ -185,8 +192,8 @@ export function legacySuppliers(storeName, search) {
 }
 
 // Why this product is in the order: engine steps + 90-day sales (order_reason.py).
-export function legacyProductWhy(storeName, productCode) {
-  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${encodeURIComponent(productCode)}/why`);
+export function legacyProductWhy(storeName, productCode, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/${encodeURIComponent(productCode)}/why`, options);
 }
 
 // Can this supplier's order be mailed? { ready, to: [...], reason }.
@@ -195,11 +202,11 @@ export function legacySupplierMailStatus(storeName, supplierCode) {
 }
 
 export function legacyOrdersBySupplier(storeName, supplierCode, mode) {
-  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/by-supplier${qs({ supplier_code: supplierCode, mode })}`);
+  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/by-supplier${qs({ supplier_code: supplierCode, mode })}`, GRID_LOAD);
 }
 
 export function legacyAllOpenOrders(storeName) {
-  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/all-open`);
+  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/all-open`, GRID_LOAD);
 }
 
 export function legacySupplierStockCompare(storeName) {
@@ -207,7 +214,7 @@ export function legacySupplierStockCompare(storeName) {
 }
 
 export function legacyAssignedOrders(storeName, supplierCode) {
-  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/assigned${qs({ supplier_code: supplierCode })}`);
+  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/assigned${qs({ supplier_code: supplierCode })}`, GRID_LOAD);
 }
 
 export function legacyRemoveUnavailable(storeName, supplierCode) {
@@ -393,8 +400,13 @@ export async function legacyExportPendingOrder(storeName, splitSize, options = {
 
 // ----- Procurement (the newer platform-native engine) -----
 
-export function procurementStoreTrends(tenantId, storeId, productCode) {
-  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/store-trends${qs({ tenant_id: tenantId })}`);
+// Several products' Procurement row details in one call (legacy_order/detail_bundle.py).
+export function legacyDetailsBundle(storeName, codes, { tenantId, storeId, months } = {}, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/details-bundle${qs({ codes: codes.join(','), tenant_id: tenantId, store_id: storeId, months })}`, options);
+}
+
+export function procurementStoreTrends(tenantId, storeId, productCode, options) {
+  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/store-trends${qs({ tenant_id: tenantId })}`, options);
 }
 
 // By Supplier price check: for every listed product, the picked supplier's
@@ -408,8 +420,8 @@ export function procurementPriceCheck(tenantId, storeId, supplierCodes, productC
   });
 }
 
-export function procurementProductSuggestions(tenantId, storeId, productCode) {
-  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/suggestions${qs({ tenant_id: tenantId })}`);
+export function procurementProductSuggestions(tenantId, storeId, productCode, options) {
+  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/suggestions${qs({ tenant_id: tenantId })}`, options);
 }
 
 export function procurementOrderItem(tenantId, orderItemId) {
@@ -499,6 +511,11 @@ export function hoWhatsAppState() {
 
 export function hoWhatsAppStatus(profileId) {
   return apiGet(`/api/whatsapp/profiles/${encodeURIComponent(profileId)}/status`, { timeoutMs: 90000 });
+}
+
+// The HO profile's login QR while it is logged out (scan it to link HO's WhatsApp).
+export function hoWhatsAppQr(profileId) {
+  return apiGet(`/api/whatsapp/profiles/${encodeURIComponent(profileId)}/qr`, { timeoutMs: 90000 });
 }
 
 export function hoWhatsAppChats(profileId) {
@@ -602,7 +619,7 @@ export function rateQuoteMatch(body) {
   return apiPost('/api/rate-analysis/quote/match', body, { timeoutMs: 120000 });
 }
 
-// kind: 'quote/compare' | 'fast-movers' | 'rate-difference'.
+// kind: 'quote/compare' | 'fast-movers' | 'rate-difference' | 'generic-analysis'.
 export function rateReport(kind, body) {
   return apiPost(`/api/rate-analysis/${kind}`, body, { timeoutMs: 300000 });
 }
@@ -645,6 +662,18 @@ export function rateEngineVarianceReportExcel(body) {
   return fetchBlobPost('/api/supplier-rate-engine/variance-report?format=xlsx', body);
 }
 
+// Generic-products report: NMW's lowest cost per product/month as the base
+// price vs every real SMS/Success purchase line, monthwise + product-wise
+// loss, MRP checked. tenant: 'SMS' | 'SUCCESS'. Excel export is a ZIP of one
+// workbook per store (see backend modules/supplier_rate_engine/router.py).
+export function rateEngineGenericProducts(tenant, year, month) {
+  return apiGet(`/api/supplier-rate-engine/generic-products/${tenant}${qs({ year, month })}`, { timeoutMs: 120000 });
+}
+
+export function rateEngineGenericProductsExportZip(tenant, year, month) {
+  return fetchBlob(`/api/supplier-rate-engine/generic-products/${tenant}/export${qs({ year, month })}`);
+}
+
 
 // ----- Monthly Sales Analysis (Pharmacy Reports) -----
 // Tenant-wide store x month matrix + two-month compare, over
@@ -663,6 +692,23 @@ export function monthlySalesMatrixExcel(tenantId, fromMonth, toMonth, metric, so
 
 export function monthlySalesCompareExcel(tenantId, monthA, monthB, source = 'NEXORA') {
   return fetchBlob(`/api/procurement/reports/compare/export.xlsx${qs({ tenant_id: tenantId, month_a: monthA, month_b: monthB, source })}`);
+}
+
+// Control Report: store-wise totals over a month range + one store's months.
+export function monthlySalesControl(tenantId, fromMonth, toMonth, source = 'NEXORA') {
+  return apiGet(`/api/procurement/reports/dashboard${qs({ tenant_id: tenantId, from_month: fromMonth, to_month: toMonth, source })}`, { timeoutMs: 180000 });
+}
+
+export function monthlySalesControlExcel(tenantId, fromMonth, toMonth, source = 'NEXORA') {
+  return fetchBlob(`/api/procurement/reports/dashboard/export.xlsx${qs({ tenant_id: tenantId, from_month: fromMonth, to_month: toMonth, source })}`);
+}
+
+export function monthlySalesStoreAnalysis(tenantId, storeId, fromMonth, toMonth, source = 'NEXORA') {
+  return apiGet(`/api/procurement/reports/store-analysis${qs({ tenant_id: tenantId, store_id: storeId, from_month: fromMonth, to_month: toMonth, source })}`, { timeoutMs: 120000 });
+}
+
+export function monthlySalesStoreAnalysisExcel(tenantId, storeId, fromMonth, toMonth, source = 'NEXORA') {
+  return fetchBlob(`/api/procurement/reports/store-analysis/export.xlsx${qs({ tenant_id: tenantId, store_id: storeId, from_month: fromMonth, to_month: toMonth, source })}`);
 }
 
 // ----- Daily Sales Summary (previous-day, series-wise, stock correction) -----
@@ -732,8 +778,8 @@ export function exportSettingsDelete(storeName, supplierCode) {
 // ---- Fast-mover cover rule + store transfers (2026-11-29) -------------------
 // Deep non-moving check of a product at every other store of the tenant
 // (procurement/nonmoving_network.py): class, expiry, value, free qty.
-export function procurementNetworkStock(tenantId, storeId, productCode, coverDays = 18) {
-  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/network-stock${qs({ tenant_id: tenantId, cover_days: coverDays })}`);
+export function procurementNetworkStock(tenantId, storeId, productCode, coverDays = 18, options) {
+  return apiGet(`/api/procurement/stores/${encodeURIComponent(storeId)}/products/${encodeURIComponent(productCode)}/network-stock${qs({ tenant_id: tenantId, cover_days: coverDays })}`, options);
 }
 
 // The current order's fast-mover lines (normal 13/18 vs fast 8/10 qty).
@@ -747,6 +793,16 @@ export function legacySetCoverRule(storeName, productCode, rule) {
 
 export function legacyFastRule(storeName) {
   return apiGet(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`);
+}
+
+// AI suggested qty per product of the store's current order (backend
+// modules/ai_order_qty). Super admin only, MediQ only (owner 2026-12-09):
+// { order_id, model_version, items: { [productCode]: { qty, demand, cover_days, stock, pending, sales_28 } } }.
+export function legacyAiQty(storeName, orderId = null) {
+  // A new order is scored on this request: minutes for the warehouse's
+  // 600 lines, so no 8 s fast-retry attempts.
+  return apiGet(`/api/legacy-order/ai-qty/${encodeURIComponent(storeName)}${qs({ order_id: orderId })}`,
+    { timeoutMs: 300000, transientRetries: 0 });
 }
 
 export function legacySetFastRule(storeName, settings) {
@@ -773,4 +829,10 @@ export function legacyTransfers(params = {}) {
 /** status: 'DONE' (sent) or 'CANCELLED' (packs go back to the order line). */
 export function legacySetTransferStatus(transferId, status) {
   return apiPost(`/api/legacy-order/transfers/${transferId}/status`, { status });
+}
+
+// Products whose row details moved since `since` (or reset = a new order):
+// GET /qty-check/{store}/details-changes (detail_bundle.changes).
+export function legacyDetailsChanges(storeName, since, options) {
+  return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/details-changes${qs({ since })}`, options);
 }

@@ -11,9 +11,12 @@
 // Shared verbatim by supplier-stock-client and nextech-mediq; each app
 // creates its instance with its own HO fetchers (orderCacheSync.js).
 import { useEffect, useState } from 'react';
+import { PulseMonitor } from '../../ui/pulse/PulseMonitor.jsx';
 
 const SOURCE_KEY = 'nexora.orderCache.source';
 const RESYNC_MS = 60 * 1000;
+// HO is rebuilding the store's cache for a new order (about 20 s): look again soon.
+const REBUILD_RECHECK_MS = 15 * 1000;
 const HISTORY_TYPES = new Set(['Pharma', 'Non Pharma']);
 
 const storeKey = (store) => String(store || '').trim().toUpperCase();
@@ -110,6 +113,7 @@ export function createOrderCache({ fetchView, fetchStates }) {
   const mem = new Map();
   const checkedAt = new Map();
   const inflight = new Map();
+  const rebuilding = new Set();
   const status = new Map();
   const listeners = new Set();
   const emit = () => listeners.forEach((fn) => { try { fn(); } catch { /* listener gone */ } });
@@ -140,7 +144,12 @@ export function createOrderCache({ fetchView, fetchStates }) {
       try {
         const remote = await fetchView(key, local?.stamp);
         checkedAt.set(key, Date.now());
-        if (!remote?.available) { mem.delete(key); return null; }
+        if (remote?.rebuilding) rebuilding.add(key); else rebuilding.delete(key);
+        if (!remote?.available) {
+          mem.delete(key);
+          if (remote?.rebuilding) checkedAt.set(key, Date.now() - RESYNC_MS + REBUILD_RECHECK_MS);
+          return null;
+        }
         if (remote.unchanged && local) return local;
         const data = { ...remote, received_at: new Date().toISOString() };
         mem.set(key, data);
@@ -156,9 +165,11 @@ export function createOrderCache({ fetchView, fetchStates }) {
         return local || null; // HO unreachable: keep the last copy
       } finally {
         inflight.delete(key);
+        emit(); // the chip's "syncing" pulse stops
       }
     })();
     inflight.set(key, run);
+    emit(); // ...and starts
     return run;
   }
 
@@ -170,7 +181,8 @@ export function createOrderCache({ fetchView, fetchStates }) {
     try {
       const cache = await sync(store);
       if (!cacheUsable(cache)) {
-        setStatus(store, { source: 'sql', reason: cache ? 'Cache is an older format; the next order rebuilds it' : 'No cache for this store yet' });
+        setStatus(store, { source: 'sql', reason: cache ? 'Cache is an older format; the next order rebuilds it'
+          : rebuilding.has(storeKey(store)) ? 'HO has a new order; its cache is being built (about 20 s)' : 'No cache for this store yet' });
         return live();
       }
       const states = await fetchStates(store);
@@ -194,6 +206,7 @@ export function createOrderCache({ fetchView, fetchStates }) {
     setSource,
     sync,
     statusFor: (store) => status.get(storeKey(store)) || null,
+    syncing: (store) => inflight.has(storeKey(store)),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     bySupplier: (store, supplierCode, mode, live) => serve(store, live, (cache, rows) => bySupplierRows(cache, rows, supplierCode, mode)),
     allOpen: (store, live) => serve(store, live, (_cache, rows) => allOpenRows(rows)),
@@ -214,23 +227,29 @@ export function OrderCacheChip({ cache, store, onChange }) {
   const on = cache.getSource() !== 'sql';
   const s = cache.statusFor(store);
   const serving = on && s?.source === 'cache';
-  const label = !on ? 'Live SQL' : serving ? `⚡ Cache ${hhmm(s.builtAt)}` : 'Cache → SQL';
+  const syncing = on && cache.syncing(store);
+  const label = !on ? 'Live SQL' : syncing ? 'Syncing cache…' : serving ? `⚡ Cache ${hhmm(s.builtAt)}` : 'Cache → SQL';
   const title = !on
     ? 'By Supplier / Live Stock / compare read live from HO SQL. Click to use this PC\'s order cache.'
-    : serving
+    : syncing
+      ? 'Downloading the latest order cache for this store from HO.'
+      : serving
       ? `Served from this PC's order cache. Order built ${hhmm(s.builtAt)}, supplier stock ${hhmm(s.stockAt)}; status and qty are live from HO. Click to switch to live SQL.`
       : `Cache on, but this load used live SQL: ${s?.reason || 'not loaded yet'}. Click to switch to live SQL only.`;
   const tone = !on ? 'var(--text-muted, #8a94a6)' : serving ? 'var(--success, #22c55e)' : 'var(--warning, #f59e0b)';
   return (
     <button
       type="button"
+      className="pw-order-cache-chip"
       title={title}
       onClick={() => { cache.setSource(on ? 'sql' : 'cache'); onChange?.(); }}
       style={{
         border: `1px solid ${tone}`, color: tone, background: 'transparent', borderRadius: 999,
         padding: '2px 10px', fontSize: 12, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap',
+        display: 'inline-flex', alignItems: 'center', gap: 6,
       }}
     >
+      {syncing && <PulseMonitor size="xs" label="Syncing order cache" />}
       {label}
     </button>
   );

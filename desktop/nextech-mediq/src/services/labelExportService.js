@@ -46,6 +46,14 @@ export function updateLabelReview(tenantId, storeId, productCode, body) {
   return apiPut(`/api/label-exporter/products/${encodeURIComponent(productCode)}/review${qs({ tenant_id: tenantId, store_id: storeId })}`, body);
 }
 
+// perBox: 1 = single product box (one label, one product), 7 = shared box.
+export function bulkSetLabelPerBox(tenantId, storeId, productCodes, perBox) {
+  return apiPut(`/api/label-exporter/products/bulk-per-box${qs({ tenant_id: tenantId, store_id: storeId })}`, {
+    product_codes: productCodes,
+    per_box: perBox,
+  });
+}
+
 export function bulkSetLabelInclude(tenantId, storeId, productCodes, includeLabel) {
   return apiPut(`/api/label-exporter/products/bulk-review${qs({ tenant_id: tenantId, store_id: storeId })}`, {
     product_codes: productCodes,
@@ -168,8 +176,8 @@ async function fetchBlob(path) {
   return response.blob();
 }
 
-export function exportLabelQueuePdf(tenantId, storeId, letter = '') {
-  return fetchBlob(`/api/label-exporter/label-queue/pdf${qs({ tenant_id: tenantId, store_id: storeId, letter })}`);
+export function exportLabelQueuePdf(tenantId, storeId, letter = '', boxType = 'all') {
+  return fetchBlob(`/api/label-exporter/label-queue/pdf${qs({ tenant_id: tenantId, store_id: storeId, letter, box_type: boxType })}`);
 }
 
 export function exportLabelProductsExcel(tenantId, storeId, letter) {

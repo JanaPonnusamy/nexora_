@@ -407,3 +407,10 @@
 .rpt-eyrus-panel__head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .rpt-eyrus-panel__head small { display: block; color: var(--nx-text-soft, #475569); }
 .rpt-eyrus-panel__actions { display: flex; gap: 6px; align-items: center; }
+
+/* RG Life Sales: send to MD + MD number editor */
+.rpt-md { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rpt-md__name { width: 90px; }
+.rpt-md__phone { width: 160px; }
+.rpt-md__status { font-size: 0.78rem; color: var(--nx-success, #15803d); }
+.rpt-md__status.is-error { color: var(--nx-danger, #b91c1c); }

@@ -6,8 +6,8 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 // scaled down proportionally, so a small window shows the same layout as a
 // large one (same columns, same panels) instead of reflowing or scrolling.
 // Wider windows stay at 100%. webFrame is allowed in the sandboxed preload.
-const DESIGN_WIDTH = 1536;
-const MIN_ZOOM = 0.75;
+const DESIGN_WIDTH = 1920;
+const MIN_ZOOM = 0.6;
 
 function fitToWidth() {
   try {
@@ -46,6 +46,7 @@ const IPC_CHANNELS = Object.freeze({
   ORDER_CACHE_READ: 'orderCache:read',
   ORDER_CACHE_WRITE: 'orderCache:write',
   WINDOW_ATTENTION: 'window:attention',
+  WINDOW_REFOCUS: 'window:refocus',
 });
 
 // Only these specific, named functions are exposed to the renderer.
@@ -83,6 +84,7 @@ contextBridge.exposeInMainWorld('nexoraDesktop', {
   openExportPath: (absolutePath) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_OPEN_PATH, { absolutePath }),
   chooseExportFolder: (defaultPath) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_CHOOSE_FOLDER, { defaultPath }),
   requestAttention: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_ATTENTION),
+  refocus: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_REFOCUS),
   // The signed-in user's own WhatsApp (electron/main/whatsapp.cjs), same bridge as the Stock Client.
   whatsapp: {
     setUser: (username) => ipcRenderer.invoke('wa:setUser', username),

@@ -76,10 +76,20 @@ function blobToBase64(blob) {
 }
 
 export async function owSaveExport(blob, backendFilename, filename, folder, written = []) {
-  const isZip = /\.zip$/i.test(backendFilename || '');
+  // A split export is a .zip of "Part n of m" files. Check the bytes too: when
+  // the server filename doesn't reach us, the zip was saved whole as one .xls.
+  // (An .xlsx is a zip too -- it carries [Content_Types].xml, a split doesn't.)
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let parts = null;
+  if (/\.zip$/i.test(backendFilename || '')) parts = unzipSync(bytes);
+  else if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
+    try {
+      const entries = unzipSync(bytes);
+      if (!('[Content_Types].xml' in entries)) parts = entries;
+    } catch { /* not a zip after all */ }
+  }
   const desktop = window.nexoraDesktop?.writeExportFile;
-  if (isZip) {
-    const parts = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+  if (parts) {
     for (const [name, bytes] of Object.entries(parts)) {
       const partBlob = new Blob([bytes]);
       if (desktop) written.push(await window.nexoraDesktop.writeExportFile(`${folder}\\${name}`, await blobToBase64(partBlob)));

@@ -22,11 +22,10 @@ logger = logging.getLogger(__name__)
 RETENTION_DAYS_DEFAULT = 180
 
 # (table, date_column) for every append-only trans log this job is allowed to
-# touch. OrderManagementBackup is intentionally NOT here yet -- repository.
-# qty_check_order_history reads TOP 25 per product from it and the SQLite
-# cache plan (section 3.3) reads the last 5; a retention cutoff for it needs
-# its own row-count check first (see plan doc's open question), not reused
-# from this generic job.
+# touch. OrderManagementBackup is NEVER purged (owner 2026-12-15: "keep the
+# order history, don't clear it after 180 days") -- Qty Check history, the
+# AI order qty model and the order studies all read it.
+NEVER_PURGE = {"ordermanagementbackup", "orderheaderdetails"}
 PURGEABLE_TABLES = [
     ("SaleInformation", "BillDate"),
     ("PurchaseTrans", "grndate"),
@@ -79,6 +78,8 @@ def _purge_one(retention_days, batch_size):
     with database.get_central_connection() as conn:
         cur = conn.cursor()
         for table, date_col in PURGEABLE_TABLES:
+            if table.lower() in NEVER_PURGE:
+                continue
             deleted = 0
             try:
                 while True:

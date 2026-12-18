@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { legacyPurchaseDetails, legacySalesDetails, legacyMonthlyStats } from '../../services/legacyOrderService.js';
 import { TrendBars, TrendTip, fmtMonthLabel as fmtOwMonthLabel, trendMax } from './trendChart.jsx';
 import { asArray, fmtOwDate, fmtOwMoney, fmtOwPct, fmtOwQty, fmtOwSigned, owLandingPct } from './OwFormatters.js';
+import { DETAIL_GET, detailFetch, dropPrefetch, isSkipped, promote } from './detailQueue.js';
 
 // Ported verbatim from desktop/supplier-stock-client/src/OwIntelligencePanel.jsx
 // (owner instruction: copy logic/components unchanged, only adapt the API
@@ -9,7 +10,9 @@ import { asArray, fmtOwDate, fmtOwMoney, fmtOwPct, fmtOwQty, fmtOwSigned, owLand
 // session)` calls became direct service imports with `session` dropped.
 
 const owIntelCache = new Map();
-const OW_INTEL_TTL_MS = 5 * 60 * 1000;
+// Kept for the whole order: useDetailChanges (detailPreload.js) drops a product
+// as soon as its figures move. The time is only a safety net.
+const OW_INTEL_TTL_MS = 4 * 60 * 60 * 1000;
 function owIntelCacheGet(key) {
   const hit = owIntelCache.get(key);
   if (!hit) return null;
@@ -18,7 +21,33 @@ function owIntelCacheGet(key) {
 }
 function owIntelCacheSet(key, promise) {
   owIntelCache.set(key, { promise, at: Date.now() });
-  if (owIntelCache.size > 400) owIntelCache.delete(owIntelCache.keys().next().value);
+  if (owIntelCache.size > 5000) owIntelCache.delete(owIntelCache.keys().next().value);
+  promise.then((data) => {
+    if (data && !data.failed && owIntelCache.get(key)?.promise === promise) owIntelReady.set(key, data);
+  }, () => {});
+}
+// Answers already in hand, read synchronously: a preloaded row renders its
+// figures on the first frame instead of flashing "Loading…" (detailPreload.js).
+const owIntelReady = new Map();
+function owIntelReadyGet(key) {
+  return owIntelCacheGet(key) ? owIntelReady.get(key) || null : (owIntelReady.delete(key), null);
+}
+
+// Drop cached details for some products (codes = Set of canonical product
+// codes) or, codes = null, every product of the store (useDetailChanges).
+export function forgetOrderIntelligence(store, codes) {
+  const prefix = `${store}|`;
+  for (const key of [...owIntelCache.keys()]) {
+    if (!key.startsWith(prefix)) continue;
+    const code = String(key.split('|')[2] ?? '').replace(/\.0$/, '');
+    if (!codes || codes.has(code)) { owIntelCache.delete(key); owIntelReady.delete(key); }
+  }
+}
+
+/** Preloaded Purchase / Sales / Trend for a row (detailPreload.js). Same key as OrderIntelligence. */
+export function seedOrderIntelligence(store, mode, months, code, { purchase, sales, monthly }) {
+  owIntelCacheSet(`${store}|${mode}|${code}${months ? `|m${months}` : ''}`,
+    Promise.resolve({ purchase: asArray(purchase), sales: asArray(sales), monthly: asArray(monthly), failed: false }));
 }
 
 function owLatestByDate(rows, field) {
@@ -37,7 +66,7 @@ function owMoneyOrNull(value) {
   return Number.isFinite(n) ? n : null;
 }
 
-export function OrderIntelligence({ store, productCode, visibleCodes, product, mode, onError, sections = ['trend', 'purchase', 'sales'], onPurchaseSelect, onSalesSelect, onLatest, trendFit, exactRow = false }) {
+export function OrderIntelligence({ store, productCode, visibleCodes, product, mode, onError, sections = ['trend', 'purchase', 'sales'], onPurchaseSelect, onSalesSelect, onLatest, trendFit, exactRow = false, liveStock = null }) {
   const [purchase, setPurchase] = useState([]);
   const [sales, setSales] = useState([]);
   const [monthly, setMonthly] = useState([]);
@@ -53,22 +82,33 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
     return () => clearTimeout(t);
   }, [productCode, settledCode]);
 
-  const fetchDetails = useCallback((code) => {
+  // priority 'now' = the selected row; 'later' = neighbour prefetch, which
+  // waits behind it and is dropped when the cursor moves on (detailQueue.js).
+  const fetchDetails = useCallback((code, priority = 'now', rank = 1) => {
     if (!store || code == null) return Promise.resolve({ purchase: [], sales: [], monthly: [] });
     const key = intelKey(code);
     const hit = owIntelCacheGet(key);
-    if (hit) return hit;
+    if (hit) {
+      if (priority === 'now') ['p', 's', 'm'].forEach((part) => promote(`${key}|${part}`));
+      return hit;
+    }
+    const one = (part, call) => detailFetch(`${key}|${part}`, () => call(DETAIL_GET), priority, rank)
+      .catch((e) => { if (isSkipped(e)) throw e; return exactRow ? null : []; });
     const p = Promise.all([
-      legacyPurchaseDetails(store, code, mode).catch(() => (exactRow ? null : [])),
-      legacySalesDetails(store, code, mode).catch(() => (exactRow ? null : [])),
-      legacyMonthlyStats(store, code, mode, trendMonths).catch(() => (exactRow ? null : []))
+      one('p', (o) => legacyPurchaseDetails(store, code, mode, o)),
+      one('s', (o) => legacySalesDetails(store, code, mode, o)),
+      one('m', (o) => legacyMonthlyStats(store, code, mode, trendMonths, o)),
     ]).then(([pp, ss, mm]) => {
       // Procurement (exactRow): a call that failed (HO unreachable) is not
       // cached as "no history" -- the next visit to the row asks again.
       if (pp === null || ss === null || mm === null) owIntelCache.delete(key);
       return { purchase: asArray(pp), sales: asArray(ss), monthly: asArray(mm), failed: pp === null && ss === null && mm === null };
     })
-      .catch(() => { owIntelCache.delete(key); return { purchase: [], sales: [], monthly: [] }; });
+      .catch((e) => {
+        owIntelCache.delete(key);
+        if (isSkipped(e)) throw e;
+        return { purchase: [], sales: [], monthly: [] };
+      });
     owIntelCacheSet(key, p);
     return p;
   }, [store, mode, exactRow]);
@@ -84,7 +124,10 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
     setPricedCode(null);
     const cached = Boolean(owIntelCacheGet(intelKey(settledCode)));
     if (!cached) setLoading(true);
+    dropPrefetch();
     fetchDetails(settledCode)
+      // A prefetch of this row dropped a moment ago: ask for it now instead.
+      .catch((e) => (isSkipped(e) ? fetchDetails(settledCode) : Promise.reject(e)))
       .then((data) => {
         if (cancelled) return;
         setPurchase(data.purchase);
@@ -98,14 +141,16 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
     return () => { cancelled = true; };
   }, [store, settledCode, mode, fetchDetails]);
 
+  // Neighbours are prefetched only once this row is on screen, one call at a
+  // time, so they never hold up the row the operator is looking at.
   useEffect(() => {
     if (!store || settledCode == null || !visibleCodes?.length) return;
+    if (pricedCode == null || String(pricedCode) !== String(settledCode)) return;
     const idx = visibleCodes.indexOf(settledCode);
     if (idx < 0) return;
-    const ahead = visibleCodes.slice(idx + 1, idx + 1 + 4);
-    const behind = idx > 0 ? [visibleCodes[idx - 1]] : [];
-    [...ahead, ...behind].forEach((code) => { if (code != null) fetchDetails(code); });
-  }, [store, settledCode, mode, visibleCodes, fetchDetails]);
+    const near = [[visibleCodes[idx + 1], 1], [visibleCodes[idx + 2], 2], [idx > 0 ? visibleCodes[idx - 1] : null, 3]];
+    near.forEach(([code, rank]) => { if (code != null) fetchDetails(code, 'later', rank).catch(() => {}); });
+  }, [store, settledCode, pricedCode, mode, visibleCodes, fetchDetails]);
 
   useEffect(() => {
     const publish = onLatestRef.current;
@@ -130,12 +175,24 @@ export function OrderIntelligence({ store, productCode, visibleCodes, product, m
   // Procurement (exactRow): show Purchase / Sales / Trend only once they
   // belong to the highlighted row. Until then the panels say Loading, never
   // the previous row's figures (a slow HO link used to hold them for rows).
-  const stale = exactRow && !empty && (pricedCode == null || String(pricedCode) !== String(productCode));
-  const loadFailed = exactRow && !stale && failed;
-  const purchaseRows = stale ? [] : purchase;
-  const salesRows = stale ? [] : sales;
-  const monthlyRows = stale ? [] : monthly;
-  const busy = loading || stale;
+  const ready = exactRow && !empty && String(pricedCode) !== String(productCode) ? owIntelReadyGet(intelKey(productCode)) : null;
+  const stale = exactRow && !empty && !ready && (pricedCode == null || String(pricedCode) !== String(productCode));
+  const loadFailed = exactRow && !stale && !ready && failed;
+  const purchaseRows = ready ? ready.purchase : stale ? [] : purchase;
+  const salesRows = ready ? ready.sales : stale ? [] : sales;
+  const monthlySrc = ready ? ready.monthly : monthly;
+  // The current month's ProductTrans.StockInHand is a rollup that lags the live
+  // stock the grid shows, so the newest bar uses the grid's own stock.
+  const monthlyRows = useMemo(() => {
+    if (stale) return [];
+    const live = liveStock == null || liveStock === '' ? NaN : Number(liveStock);
+    if (!Number.isFinite(live) || !monthlySrc.length) return monthlySrc;
+    const now = new Date();
+    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const last = monthlySrc[monthlySrc.length - 1];
+    return last.month === ym ? [...monthlySrc.slice(0, -1), { ...last, stock: live }] : monthlySrc;
+  }, [stale, monthlySrc, liveStock]);
+  const busy = (loading && !ready) || stale;
   const emptyText = (none) => (empty ? 'Select a product.' : busy ? 'Loading…' : loadFailed ? 'Could not load — HO not reachable. Move away and back to retry.' : none);
 
   const sectionMap = {

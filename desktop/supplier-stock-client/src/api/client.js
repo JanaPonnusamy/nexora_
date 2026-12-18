@@ -1,4 +1,4 @@
-﻿import { loadSettings } from '../state/session.js';
+﻿import { loadPeerSessions, loadSettings } from '../state/session.js';
 
 function joinUrl(baseUrl, path) {
   const base = String(baseUrl || '').replace(/\/+$/, '');
@@ -9,6 +9,21 @@ function joinUrl(baseUrl, path) {
 function authHeaders(session) {
   const token = session?.token || session?.accessToken || session?.access_token;
   return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+// Another HO for one call: an http(s) URL is called directly with this app's
+// session on it (signed in at sign-in, see signInPeerHos); an HO code goes
+// through the platform HO (backend platform_hub/gateway.py, X-Nexora-HO).
+export function isPeerUrl(peer) {
+  return /^https?:\/\//i.test(String(peer || ''));
+}
+
+function peerOptions(peer, session) {
+  if (!peer) return { session };
+  if (!isPeerUrl(peer)) return { session, headers: { 'X-Nexora-HO': String(peer) } };
+  const peerSession = loadPeerSessions()[peer];
+  if (!peerSession) throw new Error(`Not signed in to ${peer}.`);
+  return { session: peerSession, baseUrl: peer };
 }
 
 const TRANSIENT_STATUS = new Set([408, 425, 429, 502, 503, 504]);
@@ -57,7 +72,7 @@ async function request(path, options = {}) {
   const timeoutMs = options.timeoutMs ?? (Number(settings.requestTimeoutSec) || 120) * 1000;
   const method = String(options.method || 'GET').toUpperCase();
   const retries = options.transientRetries ?? (method === 'GET' ? RETRY_DELAYS_MS.length : 0);
-  const { session: _session, timeoutMs: _timeoutMs, transientRetries: _transientRetries, ...fetchOptions } = options;
+  const { session: _session, timeoutMs: _timeoutMs, transientRetries: _transientRetries, baseUrl: _baseUrl, ...fetchOptions } = options;
   let response;
   const loadStart = Date.now();
   logRequest('start', { method, path });
@@ -77,7 +92,7 @@ async function request(path, options = {}) {
       else options.signal.addEventListener('abort', onCallerAbort, { once: true });
     }
     try {
-      response = await fetch(joinUrl(settings.apiBaseUrl, path), {
+      response = await fetch(joinUrl(options.baseUrl || settings.apiBaseUrl, path), {
         ...fetchOptions,
         signal: controller.signal,
         headers: {
@@ -170,9 +185,10 @@ function toQuery(params = {}) {
 }
 
 export const api = {
-  login(credentials) {
+  login(credentials, baseUrl) {
     return request('/api/auth/login', {
       method: 'POST',
+      baseUrl,
       body: JSON.stringify(credentials)
     });
   },
@@ -548,6 +564,24 @@ export const api = {
     })}`, { session });
   },
 
+  // Suppliers the warehouse BUYS from (NMW purchase/GRN data), e.g. RG
+  // LIFESCIENCES — they have no imported supplier stock, so they are listed
+  // beside the imported ones and their products come from the receipts.
+  getWarehousePurchaseSuppliers(tenantId, session, filters = {}) {
+    return request(`/api/supplier-purchase-analysis/suppliers${toQuery({
+      tenant_id: tenantId,
+      search: filters.search || '',
+      months: 24
+    })}`, { session, timeoutMs: 120000 });
+  },
+  getWarehousePurchaseProducts(tenantId, supplierCode, session, filters = {}) {
+    return request(`/api/supplier-purchase-analysis/analysis${toQuery({
+      tenant_id: tenantId,
+      supplier_code: supplierCode,
+      months: filters.months || 12
+    })}`, { session, timeoutMs: 240000 });
+  },
+
   getSuppliers(session, filters = {}) {
     const settings = loadSettings();
     return request(`/api/supplier-stock-analysis/suppliers${toQuery({
@@ -828,6 +862,44 @@ export const api = {
     });
   },
 
+  // Godown check -> dispatch -> store reply (backend nmw_sales_report/bill_check.py).
+  // bills: [{ bill_date, bill_no, mistake, note, lines }]
+  nmwCheckBills(tenantId, bills, session) {
+    return request('/api/nmw-sales-report/bills/check', { method: 'POST', session, body: JSON.stringify({ tenant_id: tenantId, bills }) });
+  },
+  nmwMarkCorrected(tenantId, billNo, billDate, session, note = '') {
+    return request(`/api/nmw-sales-report/bills/${encodeURIComponent(billNo)}/corrected${toQuery({ tenant_id: tenantId, bill_date: String(billDate).slice(0, 10), note })}`, { method: 'POST', session });
+  },
+  // Godown: tell the stores about recently dispatched bills that never got a notice.
+  nmwNotifyMissing(tenantId, session) {
+    return request(`/api/nmw-sales-report/bills/notify-missing${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session });
+  },
+  // Store PM: bills: [{ bill_date, bill_no, kind: 'ok'|'shortage', note }]
+  nmwStoreReply(tenantId, noticeId, bills, session) {
+    return request('/api/nmw-sales-report/bills/reply', { method: 'POST', session, body: JSON.stringify({ tenant_id: tenantId, notice_id: noticeId, bills }) });
+  },
+  nmwRemind(tenantId, noticeIds, session) {
+    return request('/api/nmw-sales-report/bills/remind', { method: 'POST', session, body: JSON.stringify({ tenant_id: tenantId, notice_ids: noticeIds }) });
+  },
+  nmwNoticesPending(tenantId, session) {
+    return request(`/api/nmw-sales-report/notices/pending${toQuery({ tenant_id: tenantId })}`, { session });
+  },
+  nmwNoticeClaim(tenantId, noticeId, session) {
+    return request(`/api/nmw-sales-report/notices/${noticeId}/claim${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session });
+  },
+  nmwNoticeResult(tenantId, noticeId, payload, session) {
+    return request(`/api/nmw-sales-report/notices/${noticeId}/result${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session, body: JSON.stringify(payload) });
+  },
+  nmwNoticesWatch(tenantId, session) {
+    return request(`/api/nmw-sales-report/notices/watch${toQuery({ tenant_id: tenantId })}`, { session });
+  },
+  nmwNoticeWatchReply(tenantId, noticeId, payload, session) {
+    return request(`/api/nmw-sales-report/notices/${noticeId}/watch-reply${toQuery({ tenant_id: tenantId })}`, { method: 'POST', session, body: JSON.stringify(payload) });
+  },
+  nmwNoticeResend(noticeId, session) {
+    return request(`/api/nmw-sales-report/notices/${noticeId}/resend`, { method: 'POST', session });
+  },
+
   // ----- Procurement Workspace (Nexora decision engine) -----
   // Same /api/procurement endpoints as the web Purchase Manager: GUID
   // tenant/store/refresh context, suggestions from decision_rules.evaluate.
@@ -999,6 +1071,20 @@ export const api = {
 
   legacyStoreEngine(storeName, session) {
     return request(`/api/legacy-order/engine/${encodeURIComponent(storeName)}`, { session });
+  },
+
+  // AI suggested qty per product of the store's current order (modules/ai_order_qty):
+  // { order_id, model_version, items: { [productCode]: { qty, demand, cover_days, stock, pending, sales_28 } } }.
+  legacyAiQty(storeName, session, orderId = null) {
+    return request(`/api/legacy-order/ai-qty/${encodeURIComponent(storeName)}${toQuery({ order_id: orderId })}`, { session });
+  },
+
+  // Fast-mover cover rule (F-min / F-max, default 8/10) per store (fast_mover.py).
+  legacyFastRule(storeName, session) {
+    return request(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`, { session });
+  },
+  legacySetFastRule(storeName, payload, session) {
+    return request(`/api/legacy-order/engine/${encodeURIComponent(storeName)}/fast-rule`, { method: 'PUT', session, body: JSON.stringify(payload) });
   },
 
   // POST /order-process -> {job_id}. A 409 carries either "already running"
@@ -1443,6 +1529,49 @@ export const api = {
   },
   legacyDailySummarySent(storeName, productType, session) {
     return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/daily-summary/sent`, { method: 'POST', session, body: JSON.stringify({ product_type: productType || 'all' }) });
+  },
+
+  // Order image HO could not send itself (orderNoticeSender.js). `peer` = ''
+  // (this HO), another HO's URL or HO code (peerOptions): that HO's outbox is
+  // read and updated on that HO itself.
+  legacyOrderNoticePendingAny(session, peer) {
+    return request('/api/legacy-order/order-notice/pending-any', peerOptions(peer, session));
+  },
+  legacyOrderNoticePending(storeName, session) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/pending`, { session });
+  },
+  legacyOrderNoticeClaim(storeName, orderId, session, peer) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/claim`, { ...peerOptions(peer, session), method: 'POST', body: '{}' });
+  },
+  async legacyOrderNoticeImage(storeName, orderId, session, peer) {
+    const settings = loadSettings();
+    const opts = peerOptions(peer, session);
+    const response = await fetch(joinUrl(opts.baseUrl || settings.apiBaseUrl, `/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/image.png`), {
+      headers: { ...authHeaders(opts.session), ...(opts.headers || {}) }
+    });
+    if (!response.ok) throw new Error(`Could not load the order image (${response.status}).`);
+    return response.blob();
+  },
+  legacyOrderNoticeResult(storeName, orderId, result, session, peer) {
+    return request(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/order-notice/${encodeURIComponent(orderId)}/result`, { ...peerOptions(peer, session), method: 'POST', body: JSON.stringify(result || {}) });
+  },
+  // Morning auto order alerts (no order by the cut-off / gave up / late order).
+  morningAlertPendingAny(session, peer) {
+    return request('/api/legacy-order/schedule/morning/alerts/pending-any', peerOptions(peer, session));
+  },
+  morningAlertClaim(tenantKey, alertId, session, peer) {
+    return request(`/api/legacy-order/schedule/morning/${encodeURIComponent(tenantKey)}/alerts/${encodeURIComponent(alertId)}/claim`, { ...peerOptions(peer, session), method: 'POST', body: '{}' });
+  },
+  morningAlertResult(tenantKey, alertId, result, session, peer) {
+    return request(`/api/legacy-order/schedule/morning/${encodeURIComponent(tenantKey)}/alerts/${encodeURIComponent(alertId)}/result`, { ...peerOptions(peer, session), method: 'POST', body: JSON.stringify(result || {}) });
+  },
+
+  // This app's WhatsApp profile + send log, reported to HO (waReporter.js).
+  waClientHeartbeat(body, session) {
+    return request('/api/wa-clients/heartbeat', { method: 'POST', session, body: JSON.stringify(body || {}) });
+  },
+  waClientUploadMessages(body, session) {
+    return request('/api/wa-clients/messages', { method: 'POST', session, body: JSON.stringify(body || {}) });
   },
 
   legacyOrderHeader(storeName, session) {

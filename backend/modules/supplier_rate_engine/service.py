@@ -356,6 +356,135 @@ def store_tenant_variance_report(tenant_key, selected_variants, period_start, pe
     }
 
 
+# --------------------------------------------------------------------------
+# Generic-products report: NMW's LOWEST cost per (product, month) as the
+# fixed floor price, vs every real SMS/Success purchase line in that same
+# month -- monthwise + product-wise loss, MRP flagged (never assumed equal),
+# split one workbook PER STORE (not combined) per the owner's 2026-12-07
+# request. Deliberately the lowest, not the median used by
+# nathan_vs_sms_loss/_nathan_benchmarks above: that report is a steady-state
+# "typical overpay" signal; this one is "the best price NMW itself achieved
+# that month was achievable, so paying more than that anywhere else is a
+# traceable loss."
+# --------------------------------------------------------------------------
+
+def _nathan_lowest_benchmarks(nathan_rows):
+    """{(norm_name, ym): {cost, mrp}} -- NMW's lowest real unit cost per
+    product/month, with the MRP recorded on that specific lowest-cost line
+    (so a comparison line's own MRP can be checked against it, not assumed).
+    Same outlier floor as nmw_benchmarks: a raw cost under 20% of the
+    product/month's own median is dropped first (promo/data-entry row), so
+    the "lowest" is still a believable real price, not a stray ₹0.01 line."""
+    buckets = defaultdict(list)
+    for r in nathan_rows:
+        cost, qty = _unit_cost(r)
+        if cost <= 0 or qty <= 0:
+            continue
+        key = (repo.normalize_name(r.get("product_name")), _ym(r.get("grn_date")))
+        buckets[key].append(r)
+
+    out = {}
+    for key, rows in buckets.items():
+        costs = [_unit_cost(r)[0] for r in rows]
+        med = statistics.median(costs)
+        floor = med * OUTLIER_RATIO_LOW
+        believable = [r for r in rows if _unit_cost(r)[0] >= floor] or rows
+        best = min(believable, key=lambda r: _unit_cost(r)[0])
+        out[key] = {
+            "cost": round(_unit_cost(best)[0], 2),
+            "mrp": best.get("mrp"),
+            "store": best.get("store"),
+            "bill_no": best.get("grn_number"),
+            "date": best.get("grn_date"),
+        }
+    return out
+
+
+def nmw_lowest_vs_store_tenant_loss(tenant_key, period_start, period_end):
+    """SMS or Success (never both): every real purchase line vs NMW's lowest
+    cost for that product in that same month. MRP is checked, not matched on
+    -- a line is still compared (name-matched only, same as the existing
+    nathan_vs_sms_loss baseline) but `mrp_mismatch` flags when its own MRP
+    differs from the NMW benchmark line's MRP, for review rather than silent
+    assumption. Returns bill_rows ready for aggregate_loss AND per-store
+    splitting (see split_bill_rows_by_store)."""
+    tenant_key = tenant_key.upper()
+    if tenant_key not in repo.STORE_TENANTS:
+        raise ValueError(f"Unknown tenant '{tenant_key}' (expected SMS or SUCCESS)")
+
+    nathan_rows = repo.nathan_purchase_lines(period_start, period_end, store=repo.NMW_STORE)
+    benchmarks = _nathan_lowest_benchmarks(nathan_rows)
+    lines = repo.store_tenant_purchase_lines(tenant_key, period_start, period_end)
+
+    bill_rows = []
+    matched = 0
+    for r in lines:
+        cost, qty = _unit_cost(r)
+        if cost <= 0 or qty <= 0:
+            continue
+        key = (repo.normalize_name(r.get("product_name")), _ym(r.get("grn_date")))
+        bench = benchmarks.get(key)
+        if bench is None:
+            continue
+        matched += 1
+        ratio = cost / bench["cost"] if bench["cost"] else None
+        if ratio is not None and (ratio > OUTLIER_RATIO_HIGH or ratio < OUTLIER_RATIO_LOW):
+            continue
+
+        line_mrp = r.get("mrp")
+        bench_mrp = bench.get("mrp")
+        mrp_known = line_mrp is not None and bench_mrp is not None
+        mrp_mismatch = bool(mrp_known and round(float(line_mrp), 2) != round(float(bench_mrp), 2))
+
+        loss = round((cost - bench["cost"]) * qty, 2)
+        bill_rows.append({
+            "bill_no": f"{r.get('invoice_series') or ''}{r.get('grn_number') or ''}".strip() or None,
+            "batch_code": r.get("batch_code"),
+            "grn_date": r.get("grn_date"),
+            "store": r.get("store"),
+            "product_code": r.get("product_code"),
+            "product_name": r.get("product_name"),
+            "mrp": line_mrp,
+            "nmw_mrp": bench_mrp,
+            "mrp_known": mrp_known,
+            "mrp_mismatch": mrp_mismatch,
+            "qty": qty,
+            "actual_cost": round(cost, 2),
+            "nmw_lowest_cost": bench["cost"],
+            "nmw_rate_source": f"{bench.get('store')} / bill {bench.get('bill_no')} ({bench.get('date')})",
+            "loss": loss,
+        })
+
+    conf = repo.STORE_TENANTS[tenant_key]
+    group_field = "batch_code" if conf["batch_wise"] else "bill_no"
+    agg = aggregate_loss(bill_rows)
+    return {
+        "tenant": tenant_key,
+        "batch_wise": conf["batch_wise"],
+        "group_field": group_field,
+        "period_start": period_start.isoformat(),
+        "period_end": period_end.isoformat(),
+        "bill_rows": bill_rows,
+        "match_rate": round(matched / len(lines), 4) if lines else 0.0,
+        "line_count": len(lines),
+        "matched_line_count": matched,
+        "mrp_mismatch_count": sum(1 for r in bill_rows if r["mrp_mismatch"]),
+        "mrp_unknown_count": sum(1 for r in bill_rows if not r["mrp_known"]),
+        **agg,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def split_bill_rows_by_store(bill_rows):
+    """One bucket of bill_rows per store -- the caller builds one Excel
+    workbook per bucket (owner's 2026-12-07 request: 'each store in separate
+    files'), rather than one combined workbook with a store column."""
+    by_store = defaultdict(list)
+    for r in bill_rows:
+        by_store[r.get("store") or "UNKNOWN"].append(r)
+    return dict(sorted(by_store.items()))
+
+
 def tenant_loss_report(tenant, baseline, year):
     """Full report for one tenant/baseline/year -- the shape the router
     serialises to JSON or Excel."""

@@ -43,3 +43,23 @@ def post_kill_session(payload: KillSessionRequest, current_user: dict = Depends(
         return service.kill_session(payload.session_id, actor=current_user.get("username"))
     except (service.InvalidSessionId, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/index-maintenance")
+def get_index_maintenance(current_user: dict = Depends(require_admin)):
+    """The weekly index check's log (newest first) and its window."""
+    from modules.db_monitor import index_maintenance
+    inside, end = index_maintenance.window()
+    return {"window": __import__("os").getenv("INDEX_MAINTENANCE_WINDOW", "MON 10:00-12:00"), "in_window": inside,
+            "rows": index_maintenance.recent()}
+
+
+@router.post("/index-maintenance/run")
+def post_index_maintenance(current_user: dict = Depends(require_admin)):
+    """Run the index check now, in the background (it stops after 2 hours)."""
+    import datetime as _dt
+    import threading as _th
+    from modules.db_monitor import index_maintenance
+    _th.Thread(target=index_maintenance.run, kwargs={"until": _dt.datetime.now() + _dt.timedelta(hours=2)},
+               name="index-maintenance-now", daemon=True).start()
+    return {"started": True}

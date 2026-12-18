@@ -33,6 +33,8 @@ const IPC_CHANNELS = Object.freeze({
   ORDER_CACHE_WRITE: 'orderCache:write',
   // A new order is ready: bring the window to the front (orderReadyWatch.js).
   WINDOW_ATTENTION: 'window:attention',
+  // Give the page keyboard focus back (after a native dialog / raising the window).
+  WINDOW_REFOCUS: 'window:refocus',
 });
 
 module.exports = { IPC_CHANNELS };

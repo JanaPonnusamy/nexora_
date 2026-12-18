@@ -1,19 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { Icon } from '../../ui/icons.jsx';
-import { Icon3D } from '../../ui/icons3d.jsx';
-import { isNavItemEnabled } from '../../navigation/navConfig.js';
-import { visibleNavGroups } from '../../navigation/access.js';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { formatDate } from '../../utilities/format.js';
 import {
   fetchMonthlyKpis, fetchDailySummary, fetchStockStores, fetchStockHealth,
-  fetchSupplierSnapshot, fetchRecentActivity,
+  fetchRecentActivity,
 } from '../../services/dashboardService.js';
 import { usePanel } from './usePanel.js';
 import {
-  formatCompactInr, formatPercent, monthKey, percentOf, summarizeStockStores, topSuppliers, withShares, barWidths,
+  formatCompactInr, formatPercent, monthKey, percentOf, summarizeStockStores, withShares,
 } from './dashboardModel.js';
 import {
   Panel, KpiTile, StoreColumns, ShareBars, StockMix, TrendChart, ChangeChip, Timeline,
@@ -29,7 +25,6 @@ const monthLabel = (ym) => {
 export function DashboardPage() {
   const { user, tenantId, storeId } = useAuth();
   const greeting = user?.first_name || user?.username || 'Operator';
-  const groups = visibleNavGroups(user);
   const month = useMemo(() => monthKey(), []);
   const hasTenant = Boolean(tenantId);
 
@@ -64,19 +59,6 @@ export function DashboardPage() {
     },
   );
 
-  // The supplier report is the heaviest query, so it starts only after the KPI
-  // report has settled (no contention with the first paint) and runs at most
-  // every 30 minutes; in between, the saved result is shown at once.
-  const [supplierGo, setSupplierGo] = useState(false);
-  useEffect(() => { setSupplierGo(false); }, [tenantId]);
-  useEffect(() => {
-    if (kpis.status === 'ready' || kpis.status === 'error' || kpis.status === 'forbidden') setSupplierGo(true);
-  }, [kpis.status]);
-  const suppliers = usePanel(
-    ({ signal }) => fetchSupplierSnapshot(tenantId, { signal }),
-    [tenantId],
-    { enabled: hasTenant && supplierGo, cacheKey: ck('suppliers'), freshMs: 30 * MIN },
-  );
   const activity = usePanel(({ signal }) => fetchRecentActivity({ signal }), [],
     { enabled: true, cacheKey: `activity.${who}`, freshMs: 0 });
   const [storeView, setStoreView] = useState('chart');
@@ -89,20 +71,12 @@ export function DashboardPage() {
     key: c.key, label: c.label, value: c.cost_value, products: c.products,
   })));
   const monthly = (health.data?.monthly || []).map((m) => ({ label: monthLabel(m.ym), value: m.stock_value }));
-  const supplierRows = topSuppliers(suppliers.data?.rows, 8);
-  const supplierBars = barWidths(supplierRows.map((r) => r.StockValue));
   const healthStatus = health.status === 'idle' ? 'loading' : health.status;
   const dayOfMonth = new Date().getDate();
-  const supplierPeriod = suppliers.data?.from
-    ? `${formatDate(suppliers.data.from)} – ${formatDate(suppliers.data.to)}`
-    : `month to date ${monthLabel(month)}`;
-  const expiryPeriod = suppliers.data?.expiry_from
-    ? `${formatDate(suppliers.data.expiry_from)} – ${formatDate(suppliers.data.expiry_to)}`
-    : 'this financial year';
-  const supplierTotals = suppliers.data?.totals || null;
 
   return (
     <PageLayout title="Dashboard" dense>
+      <div className="ntm-dash__scroll">
       <section className="ntm-dashboard__banner ntm-dashboard__banner--slim">
         <div>
           <p className="ntm-dashboard__ai"><Icon name="spark" size={12} /> AI-Powered Workspace</p>
@@ -197,107 +171,9 @@ export function DashboardPage() {
               {monthly.length ? <TrendChart points={monthly} /> : null}
             </Panel>
           </div>
-
-          <div className="ntm-dash__row">
-            <Panel title="Supplier snapshot" icon="supplier" live={suppliers} className="ntm-dash__panel--suppliers"
-              hint={`Top suppliers by stock held now (all stores) · margin on sales ${supplierPeriod} · expiry returns ${expiryPeriod}`}
-              status={suppliers.status === 'idle' ? 'ready' : suppliers.status}
-              error={suppliers.error} onRetry={suppliers.reload}
-              actions={suppliers.status === 'ready' && !suppliers.refreshing ? <button type="button" className="ntm-dash__btn" onClick={suppliers.reload}>Refresh</button> : null}>
-              {(suppliers.status === 'loading' || suppliers.status === 'idle') && !supplierRows.length ? (
-                <div className="ntm-dash__loadingnote">
-                  <div className="ntm-dash__spinner" aria-hidden="true" />
-                  <p>Building the supplier report. This takes about a minute; you can keep working.</p>
-                </div>
-              ) : null}
-              {supplierRows.length ? (
-                <div className="ntm-dash__scroll-x">
-                <table className="ntm-dash__table ntm-dash__table--rank ntm-dash__table--suppliers">
-                  <thead>
-                    <tr className="grp">
-                      <th colSpan={2} />
-                      <th colSpan={3}>Stock held now</th>
-                      <th colSpan={3}>At risk (at cost)</th>
-                      <th colSpan={3}>Expiry returns (at cost)</th>
-                      <th />
-                    </tr>
-                    <tr>
-                      <th>#</th><th>Supplier</th>
-                      <th className="bar">At cost</th><th>At MRP</th><th>Margin</th>
-                      <th>Non-moving</th><th>Expiring {suppliers.data?.expiry_days || 90} d</th><th>Expired</th>
-                      <th>Given</th><th>Received</th><th>Loss</th>
-                      <th>Outstanding</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {supplierRows.map((r, i) => (
-                      <tr key={r.Supplier}>
-                        <td className="rank">{i + 1}</td>
-                        <td className="name" title={r.Supplier}>{r.Supplier}</td>
-                        <td className="bar">
-                          <span className="ntm-dash__inline-bar"><i style={{ width: `${supplierBars[i]}%` }} /></span>
-                          <b>{formatCompactInr(r.StockValue)}</b>
-                        </td>
-                        <td className="muted">{formatCompactInr(r.StockMrpValue)}</td>
-                        <td>{formatPercent(r.MarginPercent)}</td>
-                        <td data-tip={`Non-moving ${formatPercent(r.NonMovingPercent)} of this supplier's stock (no sale in ${suppliers.data?.nm_days || 90} days)`}>
-                          {formatCompactInr(r.NonMovingValue)}{' '}
-                          <span className={`ntm-dash__risk ${r.NonMovingPercent >= 30 ? 'is-high' : r.NonMovingPercent >= 15 ? 'is-mid' : 'is-low'}`}>{formatPercent(r.NonMovingPercent, 0)}</span>
-                        </td>
-                        <td>{formatCompactInr(r.ExpiringValue)}</td>
-                        <td className={r.ExpiredValue > 0 ? 'bad' : ''}>{formatCompactInr(r.ExpiredValue)}</td>
-                        <td data-tip={`Given to supplier since ${formatDate(suppliers.data?.expiry_from)}\nAt cost ${formatCompactInr(r.ExpiryGivenCost)}\nAt MRP ${formatCompactInr(r.ExpiryGivenMrp)}`}>
-                          {formatCompactInr(r.ExpiryGivenCost)}<small>MRP {formatCompactInr(r.ExpiryGivenMrp)}</small>
-                        </td>
-                        <td data-tip={`Credit received from supplier\nAt cost ${formatCompactInr(r.ExpiryReceivedCost)}\nAt MRP ${formatCompactInr(r.ExpiryReceivedMrp)}`}>
-                          {formatCompactInr(r.ExpiryReceivedCost)}<small>MRP {formatCompactInr(r.ExpiryReceivedMrp)}</small>
-                        </td>
-                        <td className={r.ExpiryLossCost > 0 ? 'bad' : ''}><b>{formatCompactInr(r.ExpiryLossCost)}</b></td>
-                        <td>{formatCompactInr(r.Outstanding)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  {supplierTotals ? (
-                    <tfoot>
-                      <tr>
-                        <td />
-                        <td className="name">All suppliers</td>
-                        <td className="bar"><b>{formatCompactInr(supplierTotals.StockValue)}</b></td>
-                        <td className="muted">{formatCompactInr(supplierTotals.StockMrpValue)}</td>
-                        <td>{formatPercent(supplierTotals.MarginPercent)}</td>
-                        <td>{formatCompactInr(supplierTotals.NonMovingValue)} <span className="muted">{formatPercent(supplierTotals.NonMovingPercent, 0)}</span></td>
-                        <td>{formatCompactInr(supplierTotals.ExpiringValue)}</td>
-                        <td>{formatCompactInr(supplierTotals.ExpiredValue)}</td>
-                        <td>{formatCompactInr(supplierTotals.ExpiryGivenCost)}<small>MRP {formatCompactInr(supplierTotals.ExpiryGivenMrp)}</small></td>
-                        <td>{formatCompactInr(supplierTotals.ExpiryReceivedCost)}<small>MRP {formatCompactInr(supplierTotals.ExpiryReceivedMrp)}</small></td>
-                        <td className="bad"><b>{formatCompactInr(supplierTotals.ExpiryLossCost)}</b></td>
-                        <td>{formatCompactInr(supplierTotals.Outstanding)}</td>
-                      </tr>
-                    </tfoot>
-                  ) : null}
-                </table>
-                </div>
-              ) : null}
-            </Panel>
-          </div>
         </>
       )}
 
-      <h2 className="ntm-section-title">Quick access</h2>
-      <div className="ntm-dash__quick">
-        {groups.map((group) => {
-          const ready = group.items.filter(isNavItemEnabled);
-          if (!ready.length || group.id === 'dashboard') return null;
-          return (
-            <section key={group.id} className="ntm-dash__quick-group">
-              <header><Icon3D name={group.icon} size={22} /><h3>{group.label}</h3></header>
-              <div>
-                {ready.slice(0, 6).map((item) => <Link key={item.id} to={item.path} title={item.label}><span>{item.label}</span></Link>)}
-                {ready.length > 6 ? <span className="ntm-dash__more">+{ready.length - 6} more in the sidebar</span> : null}
-              </div>
-            </section>
-          );
-        })}
       </div>
     </PageLayout>
   );

@@ -29,6 +29,7 @@ class LabelSearchRow(BaseModel):
     assigned_sublocation: Optional[str] = None
     old_sublocation: Optional[str] = None
     assignment_type: Optional[str] = None
+    per_box: int = 7
     label_required: bool = False
 
 
@@ -102,6 +103,11 @@ class LabelReviewUpdateRequest(BaseModel):
 class LabelBulkReviewRequest(BaseModel):
     product_codes: List[str] = []
     include_label: str
+
+
+class LabelBulkPerBoxRequest(BaseModel):
+    product_codes: List[str] = []
+    per_box: int  # 1 = single product box, 7 = shared box
 
 
 # ---------- Sublocation assignment (super admin) ----------

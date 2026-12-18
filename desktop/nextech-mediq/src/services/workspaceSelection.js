@@ -21,6 +21,7 @@ export function workspaceFromLogin(settings, user) {
     storeId: settings?.storeId || primary.store_id || '',
     storeName: settings?.storeName || primary.store_name || '',
     hoId: settings?.hoId || '',
+    ...(settings?.onSelf ? { onSelf: true } : {}),
   };
 }
 
@@ -31,7 +32,9 @@ export function storesForTenant(stores, tenantId) {
   );
 }
 
-export function selectTenant(current, tenantId, stores, tenants) {
+// onSelf: serve the tenant from the platform HO's own copy (no routing header)
+// instead of the HO the directory links it to.
+export function selectTenant(current, tenantId, stores, tenants, onSelf = false) {
   const scoped = storesForTenant(stores, tenantId);
   const keep = scoped.find((store) => String(store.store_id) === String(current?.storeId || ''));
   const next = keep || scoped[0] || null;
@@ -39,7 +42,8 @@ export function selectTenant(current, tenantId, stores, tenants) {
     tenantId: tenantId || '',
     storeId: next?.store_id || '',
     storeName: next?.store_name || '',
-    hoId: tenants ? hoForTenant(tenants, tenantId) : current?.hoId || '',
+    hoId: onSelf ? '' : tenants ? hoForTenant(tenants, tenantId) : current?.hoId || '',
+    ...(onSelf ? { onSelf: true } : {}),
   };
 }
 
@@ -50,6 +54,7 @@ export function selectStore(current, store, tenants) {
       storeId: '',
       storeName: '',
       hoId: current?.hoId || '',
+      ...(current?.onSelf ? { onSelf: true } : {}),
     };
   }
   const tenantId = store.tenant_id || current?.tenantId || '';
@@ -57,7 +62,8 @@ export function selectStore(current, store, tenants) {
     tenantId,
     storeId: store.store_id || '',
     storeName: store.store_name || '',
-    hoId: store.ho_id ? String(store.ho_id) : tenants ? hoForTenant(tenants, tenantId) : current?.hoId || '',
+    hoId: current?.onSelf ? '' : store.ho_id ? String(store.ho_id) : tenants ? hoForTenant(tenants, tenantId) : current?.hoId || '',
+    ...(current?.onSelf ? { onSelf: true } : {}),
   };
 }
 
@@ -72,5 +78,7 @@ export function reconcileWorkspace(current, user, tenants, stores) {
     const own = user?.tenant_id && allowed.has(String(user.tenant_id)) ? user.tenant_id : '';
     tenantId = own || tenantRows[0].tenant_id;
   }
-  return selectTenant({ ...current, tenantId }, tenantId, stores, tenantRows);
+  const row = tenantRows.find((t) => String(t.tenant_id) === String(tenantId));
+  const onSelf = Boolean(current?.onSelf && row?.local_copy);
+  return selectTenant({ ...current, tenantId }, tenantId, stores, tenantRows, onSelf);
 }

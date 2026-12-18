@@ -234,10 +234,6 @@
   align-items: center;
   gap: 6px;
 }
-.lgo-status.lgo-run progress {
-  width: 60px;
-  height: 6px;
-}
 .lgo-status .lgo-msg {
   max-width: 230px;
   overflow: hidden;
@@ -500,3 +496,76 @@
 .lgo-fast-days span { margin: 0 3px; color: var(--nx-text-muted); }
 .lgo-fast-days .lgo-set-num { width: 46px; }
 .lgo-fast { gap: 4px; white-space: nowrap; font-size: 12px; }
+.lgo-fast .lgo-num-fast { width: 34px; height: 24px; }
+.lgo-fast .lgo-num-fast:disabled { opacity: 0.45; }
+.lgo-order-meta { font-size: 11px; margin-top: 2px; white-space: nowrap; }
+
+/* ---- Order schedules dialog (orderSchedules.jsx) ---- */
+.lgo-count-btn { font: inherit; font-size: 11.5px; cursor: pointer; }
+.lgo-count-btn:hover { border-color: var(--ntm-teal); }
+.osd-modal { width: min(1080px, 96vw); }
+.osd-tabs { display: flex; gap: 4px; padding: 8px 16px 0; border-bottom: 1px solid var(--ntm-border); flex-wrap: wrap; }
+.osd-tab {
+  position: relative; padding: 7px 14px; border: 1px solid transparent; border-bottom: 0;
+  border-radius: 8px 8px 0 0; background: none; color: var(--ntm-text-secondary);
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; margin-bottom: -1px;
+}
+.osd-tab:hover { color: var(--ntm-text-primary); }
+.osd-tab.is-active { background: var(--ntm-panel); border-color: var(--ntm-border); color: var(--ntm-teal); }
+.osd-dot { position: absolute; top: 6px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ntm-warning); }
+.osd-body { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; overflow-y: auto; min-height: 0; }
+.osd-hint { margin: 0; font-size: 12px; color: var(--ntm-text-secondary); }
+.osd-weekwrap { overflow-x: auto; }
+.osd-week { width: 100%; }
+.osd-week td, .osd-week th { text-align: center; vertical-align: middle; }
+.osd-week .lgo-left { text-align: left; }
+.osd-week th.osd-today, .osd-week td.osd-today { background: color-mix(in srgb, var(--ntm-teal) 8%, transparent); }
+.osd-week tr.osd-off td { opacity: 0.55; }
+.osd-week tr.osd-off td:nth-child(2) { opacity: 1; }
+.osd-modelink { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.osd-modelink:hover strong { color: var(--ntm-teal); text-decoration: underline; }
+.osd-trigger { font-size: 11px; color: var(--ntm-text-secondary); max-width: 300px; white-space: normal; }
+.osd-time { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+.osd-cell {
+  width: 34px; height: 28px; border-radius: 8px; border: 1px solid var(--ntm-border);
+  background: var(--ntm-elevated); color: var(--ntm-text-secondary); font: inherit; font-weight: 700; cursor: pointer;
+}
+.osd-cell.is-on { background: var(--ntm-teal); border-color: var(--ntm-teal); color: #fff; }
+.osd-cell:hover { border-color: var(--ntm-teal); }
+.osd-days { display: flex; flex-wrap: wrap; gap: 6px; }
+.osd-next { font-size: 12.5px; color: var(--ntm-text-secondary); }
+.osd-status { font-size: 12px; }
+.osd-lastrun { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* ----- Compact grid: no horizontal scroll, short rows ----- */
+.lgo-tablewrap { overflow-x: hidden; }
+.lgo-table { min-width: 0; table-layout: auto; font-size: 12px; }
+.lgo-table th,
+.lgo-table td { padding: 3px 5px; line-height: 1.25; }
+.lgo-table select { font-size: 11.5px; padding: 1px 2px; max-width: 108px; height: 24px; }
+.lgo-num { width: 44px; height: 22px; font-size: 11.5px; }
+.lgo-status-col { width: 150px; min-width: 150px; max-width: 150px; }
+.lgo-status .lgo-msg { max-width: 120px; }
+.lgo-action-col { width: auto; }
+.lgo-action-group { flex-direction: row; align-items: center; flex-wrap: nowrap; gap: 5px; padding: 0; }
+.lgo-action-group .lgo-inline { white-space: nowrap; font-size: 11px; }
+.lgo-btn { padding: 3px 8px; }
+.lgo-reset-row { flex: 0 0 auto; }
+.lgo-reset-btn { padding: 1px 6px; flex: 0 0 auto; }
+
+/* ----- Warehouse order run alert (warehouseOrderWatch.jsx) ----- */
+.who-backdrop { z-index: 70; }
+.lgo-modal.who-modal { width: min(620px, 94vw); }
+.who-status { margin-left: 8px; font-size: 12px; font-weight: 600; }
+.who-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 14px 18px;
+  overflow: auto;
+}
+.who-grid dt { color: var(--ntm-text-muted); font-size: 12px; }
+.who-grid dd { margin: 0; color: var(--ntm-text-primary); font-size: 13px; word-break: break-word; }
+.who-modal .lgo-modal-foot { justify-content: flex-end; }
+.who-modal .lgo-modal-foot .lgo-muted { margin-right: auto; }

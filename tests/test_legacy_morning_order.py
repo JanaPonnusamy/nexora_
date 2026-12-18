@@ -30,6 +30,23 @@ def test_no_bill_today_retries_inside_the_window(monkeypatch):
     assert status == morning_order.WAITING and "08:10" in msg and extra["retry_at"].hour == 8
 
 
+def test_retry_counts_from_the_end_of_a_long_attempt(monkeypatch):
+    """A 15-min sync wait must not leave the retry already due on return
+    (2026-12-08: SMA re-ran back-to-back and SMF never got a turn)."""
+    marks = []
+    clock = iter([1000.0, 1000.0 + 15 * 60])
+    monkeypatch.setattr(morning_order.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(service, "start_order_process", lambda *a, **k: "job1")
+    monkeypatch.setattr(morning_order, "_wait_for_job", lambda job_id: {"status": "failed", "error": "device sync timed out"})
+    monkeypatch.setattr(morning_order, "_mark", lambda store, day, status, msg, **k: marks.append((status, msg, k)))
+    monkeypatch.setattr(morning_order, "_day_rows", lambda day: {"SMA": {"attempts": 1}})
+    from modules.legacy_order import rulebook_order
+    monkeypatch.setattr(rulebook_order, "get_order_mode", lambda store: None)
+    morning_order.run_store("SMA", _settings(), datetime.datetime(2026, 12, 8, 7, 47))
+    status, msg, extra = marks[-1]
+    assert status == morning_order.WAITING and extra["retry_at"] == datetime.datetime(2026, 12, 8, 8, 12)
+
+
 def test_gives_up_after_the_last_start(monkeypatch):
     marks = []
     monkeypatch.setattr(service, "start_order_process", lambda *a, **k: "job1")

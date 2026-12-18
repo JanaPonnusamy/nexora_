@@ -11,6 +11,7 @@ import { useAuth } from '../../contexts/AuthContext.jsx';
 import { supplierStockSales, supplierStockSalesExcel } from '../../services/legacyOrderService.js';
 import { fmtMoney, fmtPct } from './monthlySalesView.js';
 import './monthlySales.css';
+import { useBusyCard } from '../../ui/pulse/busyCard.jsx';
 
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const monthStart = () => { const d = new Date(); d.setDate(1); return iso(d); };
@@ -135,6 +136,7 @@ export function SupplierStockSalesPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
+  useBusyCard(exporting, 'Exporting supplier stock & sales…');
 
   const storeOptions = (stores || []).filter((s) => String(s.tenant_id) === String(tenantId));
   useEffect(() => { setStoreId(storeOptions[0]?.store_id || ''); }, [tenantId]); // eslint-disable-line react-hooks/exhaustive-deps

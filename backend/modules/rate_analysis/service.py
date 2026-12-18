@@ -35,6 +35,7 @@ from datetime import date, datetime, timedelta
 from fastapi import HTTPException
 
 from modules.rate_analysis import repository as repo
+from modules.supplier_rate_engine.repository import NATHAN_TENANT_ID, NMW_STORE
 
 ENTRY_ERROR_RATIO = 0.8
 _FORM_WORDS = re.compile(r"\b(TABLETS?|TABS?|CAPSULES?|CAPS?|SYRUP|SYP|SYR)\b")
@@ -225,6 +226,29 @@ def quote_match(tenant_id, lines):
     return {"lines": results}
 
 
+def _nmw_stock_by_key(keys):
+    """{norm_key: strips} of NMW's current stock, for products matching
+    `keys` by normalised name -- NMW is a separate tenant, so this is looked
+    up and merged in by name, same matching rule as the rest of this module.
+    NMW lives in Nathan's own HO/DB: when this process is pointed at a
+    different HO node (e.g. running against .32 for SMS/Success), NATHAN_TENANT_ID
+    simply isn't there, so this degrades to "no NMW column" instead of erroring."""
+    try:
+        nmw_ctx = _Ctx(NATHAN_TENANT_ID)
+    except HTTPException:
+        return {}
+    prows = [p for p in nmw_ctx.products() if p["store"] == NMW_STORE and p["key"] in keys]
+    if not prows:
+        return {}
+    stock = repo.current_stock([(p["store_id"], p["product_code"]) for p in prows])
+    out = defaultdict(float)
+    for p in prows:
+        q = stock.get((p["store_id"].upper(), int(p["product_code"])))
+        if q:
+            out[p["key"]] += q / p["sale_unit"]
+    return out
+
+
 # ---------------------------------------------------------------- quote compare
 def quote_compare(tenant_id, lines, compare_days=90, sales_days=90, order_days=30):
     ctx = _Ctx(tenant_id)
@@ -239,6 +263,13 @@ def quote_compare(tenant_id, lines, compare_days=90, sales_days=90, order_days=3
     for p in prows:
         by_key[p["key"]].append(p)
     sales = _sales_strips(ctx, prows, s_from, end)
+    stock = repo.current_stock([(p["store_id"], p["product_code"]) for p in prows])
+    stock_strips = defaultdict(lambda: defaultdict(float))
+    for p in prows:
+        q = stock.get((p["store_id"].upper(), int(p["product_code"])))
+        if q:
+            stock_strips[p["key"]][p["store"]] += q / p["sale_unit"]
+    nmw_stock = _nmw_stock_by_key(keys) if tenant_id != NATHAN_TENANT_ID else {}
     bills = defaultdict(list)
     for r in ctx.lines(c_from, end, [(p["store_id"], p["product_code"]) for p in prows]):
         if not r["internal"]:
@@ -254,6 +285,10 @@ def quote_compare(tenant_id, lines, compare_days=90, sales_days=90, order_days=3
              _col("d_low", "Quote - lowest", "money", "Quote vs chain"), _col("d_avg", "Quote - avg", "money", "Quote vs chain"),
              _col("saving", f"Saving at quote ({compare_days}D)", "int", "Quote vs chain"),
              _col("verdict", "Verdict", group="Quote vs chain", width=18)]
+    cols += [_col(f"sales_{s}", s, "num1", f"Sales, last {sales_days}D (strips)") for s in S]
+    cols += [_col(f"stock_{s}", s, "num1", "Current stock (strips)") for s in S]
+    if nmw_stock:
+        cols += [_col("nmw_stock", "NMW Stock (strips)", "num1"), _col("nmw_available", "NMW Available?")]
     cols += [_col(f"ord_{s}", s, "int", f"Order (strips) = {sales_days}D sales / {sales_days} x {order_days}") for s in S]
     cols += [_col("ord_total", "Total strips", "int", "Order"), _col("ord_value", "Value at quote", "int", "Order")]
 
@@ -280,6 +315,11 @@ def quote_compare(tenant_id, lines, compare_days=90, sales_days=90, order_days=3
         packs = sorted({int(p["sale_unit"]) for p in P})
         row = {"no": i, "product": ln.get("label") or ln.get("text"), "matched": min((p["product_name"] for p in P), key=len, default=""),
                "pack": "/".join(map(str, packs)), "q_mrp": _r2(ln.get("mrp")), "q_ptr": _r2(q), "_flags": {}}
+        if nmw_stock:
+            nstk = nmw_stock.get(ln["key"], 0.0)
+            row["nmw_stock"] = round(nstk, 1)
+            row["nmw_available"] = "Yes" if nstk > 0 else "No"
+            row["_flags"]["nmw_available"] = "good" if nstk > 0 else "bad"
         for s in S:
             sb = sorted([b for b in B if b["store"] == s], key=lambda b: (b["date"], b["grn_no"]))
             row[f"last_{s}"] = _r2(sb[-1]["ptr"]) if sb else None
@@ -302,6 +342,11 @@ def quote_compare(tenant_id, lines, compare_days=90, sales_days=90, order_days=3
             strips = sales.get(ln["key"], {}).get(s, 0.0)
             has = any(p["store"] == s for p in P)
             o = math.ceil(round(strips / sales_days * order_days, 4)) if strips > 0 else 0
+            stk = stock_strips.get(ln["key"], {}).get(s, 0.0)
+            row[f"sales_{s}"] = round(strips, 1) if has else None
+            row[f"stock_{s}"] = round(stk, 1) if has else None
+            if has and not stk:
+                row["_flags"][f"stock_{s}"] = "bad"
             row[f"ord_{s}"] = o if has else None
             if o:
                 row["_flags"][f"ord_{s}"] = "good"
@@ -604,4 +649,142 @@ def rate_difference(tenant_id, supplier_keys, date_from, date_to, check_gap_pct=
                    {"name": "Product Monthly Least", "columns": pm_cols, "rows": pm_rows},
                    {"name": "Bill-wise Detail", "columns": bd_cols, "rows": bd_rows},
                    {"name": "Bill Summary", "columns": bs_cols, "rows": bs_rows}],
+    }
+
+
+# ---------------------------------------------------------------- generic analysis (Admin Reports)
+PERIOD_MODES = ("month", "last_90", "current_month")
+
+
+def _period_range(period_mode, year=None, month=None):
+    today = date.today()
+    end = today + timedelta(days=1)
+    if period_mode == "last_90":
+        return end - timedelta(days=90), end
+    if period_mode == "current_month":
+        return date(today.year, today.month, 1), end
+    if period_mode == "month":
+        if not year or not month:
+            raise HTTPException(status_code=400, detail="year and month are required for period_mode=month")
+        start = date(year, month, 1)
+        stop = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+        return start, min(stop, end)
+    raise HTTPException(status_code=400, detail=f"Unknown period_mode '{period_mode}' (expected one of {PERIOD_MODES})")
+
+
+def generic_analysis(tenant_id, period_mode, year=None, month=None, benchmark_days=45):
+    """Admin Reports > Generic Analysis. The benchmark ("best rate") for each
+    product/pack is always the lowest real supplier net rate billed in the
+    trailing `benchmark_days` days up to today, regardless of which period the
+    user is viewing -- a fixed, rolling floor price. Every bill line in the
+    SELECTED period (single month / last 90 days / current month) is then
+    checked against that same floor and the loss (extra paid) is computed
+    bill-wise, same convention as rate_difference above."""
+    ctx = _Ctx(tenant_id)
+    p_from, p_to = _period_range(period_mode, year, month)
+    today = date.today()
+    b_from, b_to = today - timedelta(days=benchmark_days), today + timedelta(days=1)
+    bench_from = min(b_from, p_from)
+    bench_to = max(b_to, p_to)
+
+    L = [r for r in ctx.lines(bench_from, bench_to) if not r["internal"]]
+    if not L:
+        raise HTTPException(status_code=404, detail="No supplier bills for that period")
+    for r in L:
+        r["paid"] = float(r["ptr"]) * (1 - float(r["disc_pct"]) / 100) * float(r["qty"])
+        r["units"] = float(r["qty"]) + float(r["free_qty"])
+        r["pkey"] = (r["key"], r["sale_unit"])
+
+    bench_rows = [r for r in L if b_from <= r["date"] < b_to]
+    grp = defaultdict(list)
+    for r in bench_rows:
+        grp[r["pkey"]].append(r)
+    best = {}
+    for pk, rs in grp.items():
+        guard = _median_guard([r["net"] for r in rs])
+        ok = [r for r in rs if r["net"] >= guard]
+        best[pk] = min(ok, key=lambda r: (r["net"], r["date"])) if ok else None
+
+    period_rows = [r for r in L if p_from <= r["date"] < p_to]
+    for r in period_rows:
+        b = best.get(r["pkey"])
+        if b is None:
+            r["best"] = r["best_at"] = r["extra"] = r["loss"] = None
+            continue
+        r["best"] = b["net"]
+        r["best_at"] = f"{b['store']} / {ctx.sup_name(b['skey'])} / bill {b['grn_no']} ({b['date']:%d-%m-%Y})"
+        r["extra"] = max(0.0, r["net"] - b["net"])
+        r["loss"] = round(r["extra"] * r["units"], 2)
+
+    def tot(rs, k):
+        return sum((r.get(k) or 0) for r in rs)
+
+    priced = [r for r in period_rows if r.get("best") is not None]
+    unpriced = [r for r in period_rows if r.get("best") is None]
+
+    sum_cols = [_col("sup", "Supplier", width=32), _col("bills", "Bills", "int"), _col("lines", "Bill lines", "int"),
+                _col("products", "Products", "int"), _col("value", "Purchase value", "money"),
+                _col("loss", "Loss vs 45D best rate", "money"), _col("pct", "Loss %", "pct")]
+    bys = defaultdict(list)
+    for r in priced:
+        bys[r["skey"]].append(r)
+    sum_rows = []
+    for sk, rs in sorted(bys.items(), key=lambda kv: -tot(kv[1], "loss")):
+        v = tot(rs, "paid")
+        sum_rows.append({"sup": ctx.sup_name(sk), "bills": len({(r["store"], r["grn_no"]) for r in rs}), "lines": len(rs),
+                         "products": len({r["key"] for r in rs}), "value": round(v, 2), "loss": round(tot(rs, "loss"), 2),
+                         "pct": round(tot(rs, "loss") / v * 100, 2) if v else 0, "_flags": {"loss": "bad"}})
+    v = tot(priced, "paid")
+    sum_rows.append({"sup": "TOTAL", "_total": True, "bills": len({(r["store"], r["grn_no"]) for r in priced}),
+                     "lines": len(priced), "products": len({r["key"] for r in priced}), "value": round(v, 2),
+                     "loss": round(tot(priced, "loss"), 2), "pct": round(tot(priced, "loss") / v * 100, 2) if v else 0})
+
+    pr_cols = [_col("product", "Product", width=30), _col("pack", "Pack", "int"),
+               _col("best", f"Best rate ({benchmark_days}D)", "money"), _col("best_at", "Best at (store / supplier / bill)", width=46),
+               _col("bills", "Bills (period)", "int"), _col("units", "Units (period)", "int"),
+               _col("value", "Purchase value", "money"), _col("loss", "Loss", "money")]
+    pr_rows = []
+    pg = defaultdict(list)
+    for r in priced:
+        pg[r["pkey"]].append(r)
+    for pk, rs in sorted(pg.items(), key=lambda kv: -tot(kv[1], "loss")):
+        pr_rows.append({"product": min((r["product_name"] for r in rs), key=len), "pack": pk[1], "best": _r2(rs[0]["best"]),
+                        "best_at": rs[0]["best_at"], "bills": len({(r["store"], r["grn_no"]) for r in rs}),
+                        "units": round(tot(rs, "units")), "value": round(tot(rs, "paid"), 2), "loss": round(tot(rs, "loss"), 2)})
+
+    bd_cols = [_col("store", "Store"), _col("sup", "Supplier", width=30), _col("grn", "Bill (GRN) no"), _col("date", "Bill date", "date"),
+               _col("code", "Product code"), _col("product", "Product", width=30), _col("mrp", "MRP", "money"),
+               _col("qty", "Qty", "int"), _col("free", "Free", "int"), _col("ptr", "PTR", "money"), _col("disc", "Disc %", "money"),
+               _col("net", "Net rate", "money"), _col("best", f"Best rate ({benchmark_days}D)", "money"),
+               _col("best_at", "Best at (store / supplier / bill)", width=46), _col("extra", "Extra / unit", "money"),
+               _col("paid", "Amount paid", "money"), _col("loss", "Loss", "money")]
+    bd_rows = []
+    for r in sorted(priced, key=lambda r: (r["product_name"], r["date"], r["store"])):
+        bd_rows.append({"store": r["store"], "sup": ctx.sup_name(r["skey"]), "grn": r["grn_no"], "date": r["date"],
+                        "code": r["product_code"], "product": r["product_name"], "mrp": _r2(r["mrp"]), "qty": r["qty"],
+                        "free": r["free_qty"], "ptr": _r2(r["ptr"]), "disc": _r2(r["disc_pct"]), "net": _r2(r["net"]),
+                        "best": _r2(r["best"]), "best_at": r["best_at"], "extra": _r2(r["extra"]), "paid": _r2(r["paid"]),
+                        "loss": r["loss"], "_flags": {"loss": "bad"} if r["loss"] > 0.005 else {}})
+
+    np_cols = [_col("store", "Store"), _col("sup", "Supplier", width=30), _col("grn", "Bill (GRN) no"), _col("date", "Bill date", "date"),
+               _col("product", "Product", width=30), _col("qty", "Qty", "int"), _col("net", "Net rate", "money")]
+    np_rows = [{"store": r["store"], "sup": ctx.sup_name(r["skey"]), "grn": r["grn_no"], "date": r["date"],
+                "product": r["product_name"], "qty": r["qty"], "net": _r2(r["net"])} for r in unpriced]
+
+    period_label = {"month": f"{year}-{month:02d}" if year and month else "selected month",
+                    "last_90": "last 90 days", "current_month": "current month"}[period_mode]
+    return {
+        "title": f"Generic Analysis - {period_label} vs {benchmark_days}-day best rate",
+        "notes": [f"Period: {p_from:%d-%b-%Y} to {(p_to - timedelta(days=1)):%d-%b-%Y}. "
+                  f"Benchmark ('best rate') = the lowest real supplier net rate billed in the trailing {benchmark_days} days "
+                  f"up to today ({(today - timedelta(days=benchmark_days)):%d-%b-%Y} to {today:%d-%b-%Y}), fixed regardless of the "
+                  "period chosen above. Net rate = PTR x (1 - disc%) x qty/(qty+free), before GST.",
+                  f"Loss = (net rate - best rate) x units, for every bill line in the selected period, bill-wise. "
+                  f"A best rate >20% below the usual rate in that window is ignored as an entry error. "
+                  f"{len(unpriced)} line(s) in the period have no benchmark (no comparable bill in the last {benchmark_days} days) "
+                  "and are listed separately, not counted in loss."],
+        "sheets": [{"name": "Summary", "columns": sum_cols, "rows": sum_rows},
+                   {"name": "Product-wise", "columns": pr_cols, "rows": pr_rows},
+                   {"name": "Bill-wise Detail", "columns": bd_cols, "rows": bd_rows},
+                   {"name": "No Benchmark", "columns": np_cols, "rows": np_rows}],
     }

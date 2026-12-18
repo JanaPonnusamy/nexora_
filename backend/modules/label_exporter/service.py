@@ -124,6 +124,14 @@ def bulk_set_include_label(
     repository.bulk_set_include_label(tenant_id, store_id, product_codes, include_label, user_id)
 
 
+def bulk_set_per_box(tenant_id: str, store_id: str, product_codes: list[str], per_box: int, user_id: str | None):
+    if per_box not in (1, 7):
+        raise HTTPException(status_code=400, detail="per_box must be 1 (single) or 7")
+    repository.ensure_schema()
+    codes = [c for c in (product_codes or []) if str(c or "").strip()]
+    repository.bulk_set_per_box(tenant_id, store_id, codes, per_box, user_id)
+
+
 def assign_sublocation(tenant_id: str, store_id: str, product_code: str, sublocation: str, user_id: str | None):
     repository.assign_sublocation(tenant_id, store_id, product_code, sublocation.strip(), user_id)
 
@@ -195,12 +203,7 @@ def _occupancy_for_letters(tenant_id, store_id, letters, exclude_codes):
     """Merge per-letter occupancy maps into one {box: count} dict covering every
     letter in a multi-letter selection (Continue/Single need live occupancy;
     New-from-1 ignores it). A handful of letters, one query each."""
-    occ: dict[str, int] = {}
-    for one in letters:
-        if not one or not str(one).isalpha():
-            continue
-        occ.update(repository.get_box_occupancy(tenant_id, store_id, one, exclude_codes=exclude_codes))
-    return occ
+    return repository.get_box_occupancy_multi(tenant_id, store_id, letters, exclude_codes=exclude_codes)
 
 
 def _letter_specs_from(letter_plans):
@@ -265,18 +268,45 @@ def _build_assignment_plan(
         elif unit_u in engine.STANDARD_BOX_UNITS:
             letters = engine.letters_in(products, fallback=letter)
             # Occupancy only for letters that will Continue/Single (New-from-1 skips it).
+            # Per-product box size (review grid "Per box"): 1 = its own single-product
+            # box, otherwise shared 7-per-box boxes following the per-letter modes.
+            singles = [p for p in products if int(meta_by_code[p.product_code].get("per_box") or 7) == 1]
+            shared = [p for p in products if int(meta_by_code[p.product_code].get("per_box") or 7) != 1]
+            single_letters = {one for one, _ in engine._iter_letter_groups(engine._sorted_by_name(singles), fallback=letter)} if singles else set()
             need_occ = [
                 one for one in letters
-                if (specs.get(one, {}).get("mode", default_mode)) in (engine.LETTER_MODE_CONTINUE, engine.LETTER_MODE_SINGLE)
+                if one in single_letters
+                or (specs.get(one, {}).get("mode", default_mode)) in (engine.LETTER_MODE_CONTINUE, engine.LETTER_MODE_SINGLE)
             ]
             occ = _occupancy_for_letters(tenant_id, store_id, need_occ, codes) if need_occ else {}
-            plan = engine.plan_by_letter(
-                products, specs, occ,
-                default_mode=default_mode,
-                default_start=int(start_number or 1),
-                unit=unit_u,
-                fallback_letter=letter,
-            )
+            plan = None
+            if shared:
+                plan = engine.plan_by_letter(
+                    shared, specs, occ,
+                    default_mode=default_mode,
+                    default_start=int(start_number or 1),
+                    unit=unit_u,
+                    fallback_letter=letter,
+                )
+                for box in plan.boxes:  # later single boxes must continue after these
+                    occ[box.box] = box.existing + box.added
+            if singles:
+                single_plan = engine.AssignmentPlan(unit=unit_u, mode=engine.LETTER_MODE_SINGLE, assignment_type="single_product_box")
+                for grp_letter, group in engine._iter_letter_groups(engine._sorted_by_name(singles), fallback=letter):
+                    sub = engine.plan_single_boxes(grp_letter, group, occ)
+                    for a in sub.assignments:
+                        a.mode = engine.LETTER_MODE_SINGLE
+                    single_plan.assignments.extend(sub.assignments)
+                    single_plan.boxes.extend(sub.boxes)
+                    for box in sub.boxes:
+                        occ[box.box] = box.existing + box.added
+                if plan is None:
+                    plan = single_plan
+                else:
+                    plan.assignments.extend(single_plan.assignments)
+                    plan.boxes.extend(single_plan.boxes)
+                    plan.mode = "mixed"
+                    plan.assignment_type = "standard_box"
         else:
             raise HTTPException(
                 status_code=400,
@@ -354,9 +384,17 @@ def clear_printed_state(tenant_id: str, store_id: str, product_codes: list[str])
     return {"ok": True, "count": len(codes), "affected": affected}
 
 
-def build_label_queue_pdf(tenant_id: str, store_id: str, letter: str | None = None) -> bytes:
+def build_label_queue_pdf(
+    tenant_id: str, store_id: str, letter: str | None = None, box_type: str = "all"
+) -> bytes:
     repository.ensure_schema()
     rows = repository.get_label_queue(tenant_id, store_id)
+    # Same label size for both: "single" = one-product boxes, "box" = shared boxes, "all" = both.
+    kind = (box_type or "all").strip().lower()
+    if kind == "single":
+        rows = [r for r in rows if r.get("assignment_type") == "single_product_box"]
+    elif kind == "box":
+        rows = [r for r in rows if r.get("assignment_type") != "single_product_box"]
     return pdf_export.build_label_queue_pdf(rows, letter)
 
 

@@ -109,6 +109,7 @@ Public Class Form1
     End Sub
 
     Private Sub Form1_Load(sender As Object, e As EventArgs) Handles MyBase.Load
+        LogHousekeeping.RunIfDue()
         '  InitializeConnectionString()
         ' CheckDatabaseStatusAndConnect()
         ' HideAllComponents()
@@ -4877,6 +4878,7 @@ Public Class Form1
     End Sub
 
     Private Sub footerTimer_Tick(sender As Object, e As EventArgs) Handles footerTimer.Tick
+        LogHousekeeping.RunIfDue()
         If DgvMainFooter.Rows.Count = 0 Then Exit Sub
         DgvMainFooter.Rows(0).Cells("ValueTime").Value = DateTime.Now.ToString("hh:mm:ss tt")
     End Sub

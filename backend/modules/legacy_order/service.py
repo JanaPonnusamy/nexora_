@@ -10,6 +10,7 @@ desktop app gave. Nothing here is a source of truth; OrderNMC is.
 import datetime
 import logging
 import os
+import socket
 import threading
 import uuid
 
@@ -99,13 +100,35 @@ def _new_job(kind, store_name, total_steps):
             "tenant_id": database.active_tenant(),
             "started_by": None,
             "source": None,
+            # Which PC asked for it (owner 2026-12-18: the super admin must see
+            # where an NMW order was run from) and the HO that runs it.
+            "client_ip": None,
+            "client_host": None,
+            "ho_host": socket.gethostname(),
+            "warehouse": is_warehouse_store(store_name),
         }
+    if kind == "order":
+        # Owner 2026-12-16: the store PM follows the order from the trigger --
+        # open the Stock Client on the store's PCs now (it shows the progress
+        # card), not only when the order is ready.
+        threading.Thread(target=_open_store_clients_quietly, args=(store_name,), daemon=True).start()
     return job_id
 
 
+def _open_store_clients_quietly(store_name):
+    from modules.legacy_order import order_notice
+    try:
+        asked = order_notice.open_store_clients(store_name)
+        if asked:
+            logger.info("[ORDER] %s order started: opened the Stock Client on %s", store_name, ", ".join(asked))
+    except Exception:
+        logger.warning("[ORDER] could not open the Stock Client for %s", store_name, exc_info=True)
+
+
 def tag_job(job_id, **fields):
-    """Attach origin details (started_by / source) after a route started a job."""
-    allowed = {k: v for k, v in fields.items() if k in ("started_by", "source") and v}
+    """Attach origin details (started_by / source / client PC) after a route started a job."""
+    allowed = {k: v for k, v in fields.items()
+               if k in ("started_by", "source", "client_ip", "client_host") and v}
     if not allowed:
         return
     with _lock:
@@ -221,9 +244,19 @@ def start_pm_order(store_name, last_bill, last_grn, order_type="REGULAR", confir
     )
 
 
+def _job_is_store(job, store_name):
+    """Same store name, and -- when both sides know it -- the same tenant: .32
+    has an SMA in both Success and SMS. A job without a tenant still matches,
+    so an untagged run keeps blocking a second run of that name."""
+    if job["store_name"] != store_name:
+        return False
+    tenant = database.active_tenant()
+    return not tenant or not job.get("tenant_id") or job["tenant_id"] == tenant
+
+
 def latest_job(store_name, kind="order"):
     with _lock:
-        jobs = [j for j in _jobs.values() if j["store_name"] == store_name and j["kind"] == kind]
+        jobs = [j for j in _jobs.values() if _job_is_store(j, store_name) and j["kind"] == kind]
         return dict(max(jobs, key=lambda j: j["started_at"])) if jobs else None
 
 
@@ -242,7 +275,7 @@ def _running_job_kind(store_name):
     """Kind of job already running for this store, if any."""
     with _lock:
         for job in _jobs.values():
-            if job["store_name"] == store_name and job["status"] == "running":
+            if _job_is_store(job, store_name) and job["status"] == "running":
                 return job["kind"]
     return None
 
@@ -260,6 +293,10 @@ def _resolve_store(store_name):
     store = repository.get_store(store_name)
     if not store:
         raise ValueError(f"Store '{store_name}' is not configured in OrderNMC.Stores.")
+    # An ambiguous name (.32 SMA) leaves no tenant in scope; the row itself
+    # knows it, so jobs started for it are tagged with the right tenant.
+    if not database.active_tenant() and store.get("tenant_id"):
+        database.set_active_tenant(store["tenant_id"])
     # Agent-synced stores (NMV) legitimately have no branch server/database -- HO
     # never connects to them directly; their data arrives via the NMV Integration
     # agent. LAN stores still require a configured source DB (unchanged).
@@ -411,11 +448,14 @@ class StaleCurrentOrder(ValueError):
         super().__init__(f"{reason} Confirm Order & Process to continue anyway.")
 
 
-def _set_fast_override(store_name, fast_rule):
-    """A manual run's one-off Fast-mover on/off (None = the store setting)."""
+def _set_fast_override(store_name, fast_rule, min_days=None, max_days=None, top_n=None):
+    """A manual run's one-off Fast-mover on/off (None = the store setting)
+    and its own fast min / max days and top-N (None = the saved values)."""
+    if fast_rule is None and (min_days is not None or max_days is not None):
+        fast_rule = True  # days are only typed with the box ticked
     try:
         from modules.legacy_order import fast_mover
-        fast_mover.set_run_override(store_name, fast_rule)
+        fast_mover.set_run_override(store_name, fast_rule, min_days, max_days, top_n)
     except Exception:  # noqa: BLE001 - the order runs on the store setting
         logger.exception("fast-mover override not set for %s", store_name)
 
@@ -426,7 +466,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
                          confirmed_stale_order=False, engine=None, recency_days=None,
                          compare_today_previous=None, last_bill=None, last_grn=None,
                          compare_mode=None, trigger="manual", require_today_bill=False, notify_group=True,
-                         fast_rule=None):
+                         fast_rule=None, fast_min_days=None, fast_max_days=None, fast_top_n=None):
     """recency_days: only products sold in the last N days are ordered (the
     store's Order settings); None = default_recency_days(store_name).
     last_bill/last_grn: the store's last sale bill and last GRN as the
@@ -467,13 +507,17 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
             _rb.mark_manual_order(store["store_name"])
         except Exception:
             logger.exception("could not record the manual Order Process marker for %s", store_name)
-    # Engine: this run's choice, else the store's setting (default LEGACY).
+    # Engine: this run's choice, else the store's setting (default RULEBOOK).
     # Both engines stay available; neither replaces the other.
     from modules.legacy_order import rulebook_order
     engine = str(engine).upper() if engine else rulebook_order.get_store_engine(store["store_name"])
     if engine not in rulebook_order.ENGINES:
         raise ValueError(f"Engine must be one of {', '.join(rulebook_order.ENGINES)}.")
     store["engine"] = engine
+    if fast_min_days is not None or fast_max_days is not None or fast_top_n is not None:
+        from modules.legacy_order import fast_mover
+        # Refuse a bad pair now (max below min) instead of skipping the rule mid-order.
+        fast_mover.run_days(fast_mover.get_settings(store["store_name"]), fast_min_days, fast_max_days, fast_top_n)
     # Compare mode (rulebook_order.COMPARE_MODES): this run's choice, else the
     # legacy on/off flag (on = TODAY), else the store's saved mode.
     if compare_mode:
@@ -551,7 +595,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
         plan = list(sync_engine.TABLE_PLAN)
         job_id = _new_job("order", store_name, len(plan) + 4)
         _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
-        _set_fast_override(store_name, fast_rule)
+        _set_fast_override(store_name, fast_rule, fast_min_days, fast_max_days, fast_top_n)
         threading.Thread(
             target=database.tenant_scoped(store, _run_agent_sync_then_order),
             args=(job_id, store, store_id, plan, min_days, max_days, mode,
@@ -629,7 +673,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
         plan = list(sync_engine.TABLE_PLAN)
         job_id = _new_job("order", store_name, len(plan) + 4)
         _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
-        _set_fast_override(store_name, fast_rule)
+        _set_fast_override(store_name, fast_rule, fast_min_days, fast_max_days, fast_top_n)
         threading.Thread(
             target=database.tenant_scoped(store, _run_agent_sync_then_order),
             args=(job_id, store, store_id, plan, min_days, max_days, mode,
@@ -647,7 +691,7 @@ def start_order_process(store_name, min_days=None, max_days=None, mode="local",
     plan = list(sync_engine.TABLE_PLAN)
     job_id = _new_job("order", store_name, len(plan) + 3)
     _update(job_id, trigger=trigger, min_days=min_days, notify_group=notify_group)
-    _set_fast_override(store_name, fast_rule)
+    _set_fast_override(store_name, fast_rule, fast_min_days, fast_max_days, fast_top_n)
     threading.Thread(
         target=database.tenant_scoped(store, _run_sync_then_order),
         args=(job_id, store, plan, min_days, max_days, mode, warehouse, recency_days,
@@ -1148,8 +1192,13 @@ def _push_to_mirrors(store_name, job_id=None):
         _prewarm_qty_check(store_name)
     except Exception:
         logger.exception("could not queue the qty-check warm-up for %s", store_name)
-    # Every completed order: the summary image to the store's linked
-    # WhatsApp group (order_notice.py; best effort, own thread).
+    # A completed order (always called with its job_id): the summary image to the
+    # store's linked WhatsApp group (order_notice.py; best effort, own thread).
+    # The router also calls this without a job_id whenever a supplier assignment
+    # changes; that is not a new order and must never re-send the image (it sent
+    # 18 copies to one group in a few minutes on 2026-11-29).
+    if not job_id:
+        return
     try:
         from modules.legacy_order import order_notice
 

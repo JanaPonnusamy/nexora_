@@ -25,13 +25,14 @@ longer doubles the report. Note the source's ``MProductSaleInformation`` re-keys
 moved rows onto its own IDENTITY sequence, so it cannot be used as a tombstone
 by ID — the disappearance from live PSI is the reliable signal.
 
-A guard never moves below the current set: a bill is only reconciled when the
-mirror already contains every current source ``ID`` (so a bill whose new rows
-have not been synced yet is skipped, never emptied).
+A bill missing from the source entirely is never touched. A modified bill
+whose new rows have not been synced yet still loses its superseded rows at
+once (owner 2026-12-02: no doubled bill, no Reconcile click); it is reported as
+still syncing until the next sync brings the new rows.
 
 ``maybe_auto_reconcile`` runs this as a throttled, best-effort self-heal on
-report load so a freshly-modified bill never shows doubled lines even if nobody
-clicks the Reconcile button.
+report load, and ``reconcile_bill`` cleans one bill right before its lines are
+shown, so a freshly-modified bill never shows doubled lines.
 
 Source credentials are read per store from OrderNMC's ``dbo.Stores`` (exactly
 where the legacy tooling keeps them); see modules.legacy_order.database.
@@ -47,7 +48,7 @@ from modules.legacy_order import database as legacy_db
 logger = logging.getLogger(__name__)
 
 # How often the throttled self-heal is allowed to run per store.
-AUTO_INTERVAL_MINUTES = 10
+AUTO_INTERVAL_MINUTES = 3
 
 
 def _norm(value):
@@ -165,6 +166,139 @@ def _shared_columns(cur):
     return [r[0] for r in cur.fetchall()]
 
 
+def _move_orphans(tenant_id, store_id, orphans):
+    """Archive then delete the given {bnumber: [ids]} mirror lines. Returns
+    (archived, moved)."""
+    archived = 0
+    moved = 0
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        _ensure_archive(cur)
+        conn.commit()
+        cols = _shared_columns(cur)
+        col_list = ", ".join(f"[{c}]" for c in cols)
+        for bn, ids in orphans.items():
+            placeholders = ",".join("?" for _ in ids)
+            # Archive first (skip anything already archived), then remove the
+            # superseded rows from the live mirror.
+            cur.execute(
+                f"INSERT INTO sync.MProductSaleInformation ({col_list}) "
+                f"SELECT {col_list} FROM sync.ProductSaleInformation psi "
+                f"WHERE psi.tenant_id = ? AND psi.store_id = ? AND psi.Bnumber = ? "
+                f"AND psi.ID IN ({placeholders}) "
+                f"AND NOT EXISTS (SELECT 1 FROM sync.MProductSaleInformation m "
+                f"    WHERE m.tenant_id = psi.tenant_id AND m.store_id = psi.store_id "
+                f"      AND m.Bnumber = psi.Bnumber AND m.ID = psi.ID)",
+                (tenant_id, store_id, bn, *ids),
+            )
+            archived += cur.rowcount
+            cur.execute(
+                "DELETE FROM sync.ProductSaleInformation "
+                f"WHERE tenant_id = ? AND store_id = ? AND Bnumber = ? AND ID IN ({placeholders})",
+                (tenant_id, store_id, bn, *ids),
+            )
+            moved += cur.rowcount
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    return archived, moved
+
+
+def _upload_missing(tenant_id, store_id, source_cur, missing):
+    """Copy the NEW lines of modified bills straight from the store's live
+    ProductSaleInformation into the mirror, instead of waiting for the next
+    sync (whose TransactionDate watermark can skip a modified bill's fresh
+    rows, leaving the bill empty). missing = {bnumber: [ids]}. Returns rows
+    inserted. The sync engine's MERGE on ID later sets row_hash as normal."""
+    if not missing:
+        return 0
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_SCHEMA = 'sync' AND TABLE_NAME = 'ProductSaleInformation'"
+        )
+        mirror_cols = {r[0].lower(): r[0] for r in cur.fetchall()}
+        source_cur.execute(
+            "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'ProductSaleInformation'"
+        )
+        cols = [r[0] for r in source_cur.fetchall()
+                if r[0].lower() in mirror_cols and r[0].lower() not in ("store_id", "tenant_id", "row_hash")]
+        if "id" not in {c.lower() for c in cols}:
+            return 0
+        src_list = ", ".join(f"[{c}]" for c in cols)
+        dst_list = ", ".join(["store_id", "tenant_id"] + [f"[{mirror_cols[c.lower()]}]" for c in cols])
+        marks = ", ".join(["?"] * (len(cols) + 2))
+        inserted = 0
+        for bn, ids in missing.items():
+            ids = sorted(ids)
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                ph = ",".join("?" for _ in chunk)
+                source_cur.execute(
+                    f"SELECT {src_list} FROM dbo.ProductSaleInformation WHERE BNumber = ? AND ID IN ({ph})",
+                    (bn, *chunk),
+                )
+                for row in source_cur.fetchall():
+                    cur.execute(
+                        f"INSERT INTO sync.ProductSaleInformation ({dst_list}) VALUES ({marks})",
+                        (store_id, tenant_id, *row),
+                    )
+                    inserted += 1
+        conn.commit()
+        return inserted
+    finally:
+        cur.close()
+        conn.close()
+
+
+def reconcile_bill(tenant_id, store_id, bill_no):
+    """The same clean-up for ONE bill, run before its lines are shown, so an
+    opened bill never shows a modification doubled -- no Reconcile click and
+    no wait for the throttled store-wide pass. Returns {"moved", "syncing"}
+    (syncing = the bill's new lines have not reached the mirror yet)."""
+    server, database, username, password, _code = resolve_source(tenant_id, store_id)
+    sconn = legacy_db.get_branch_connection(server, database, username, password, timeout=8)
+    scur = sconn.cursor()
+    try:
+        scur.execute("SELECT ID FROM dbo.ProductSaleInformation WHERE BNumber = ?", (bill_no,))
+        live = {r[0] for r in scur.fetchall()}
+        if not live:
+            return {"moved": 0, "syncing": False}
+        conn = get_connection()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT ID FROM sync.ProductSaleInformation WHERE tenant_id = ? AND store_id = ? AND Bnumber = ?",
+                (tenant_id, store_id, bill_no),
+            )
+            mirror = {r[0] for r in cur.fetchall()}
+        finally:
+            cur.close()
+            conn.close()
+        extra = mirror - live
+        moved = 0
+        if extra:
+            _archived, moved = _move_orphans(tenant_id, store_id, {bill_no: sorted(extra)})
+            logger.info("NMW reconcile bill %s: moved %d superseded line(s)", bill_no, moved)
+        missing = live - mirror
+        uploaded = 0
+        if missing:
+            try:
+                uploaded = _upload_missing(tenant_id, store_id, scur, {bill_no: missing})
+                logger.info("NMW reconcile bill %s: uploaded %d new line(s)", bill_no, uploaded)
+            except Exception:
+                logger.warning("NMW upload of new lines for %s failed", bill_no, exc_info=True)
+        return {"moved": moved, "uploaded": uploaded, "syncing": uploaded < len(missing)}
+    finally:
+        scur.close()
+        sconn.close()
+
+
 def reconcile_store(tenant_id, store_id, apply_changes=False):
     """Move mirror ProductSaleInformation rows the source no longer has into the
     ``sync.MProductSaleInformation`` history table (they were superseded by a bill
@@ -177,64 +311,49 @@ def reconcile_store(tenant_id, store_id, apply_changes=False):
     mirror = _mirror_ids(tenant_id, store_id)
 
     orphans = {}          # bnumber -> [ids to move]
-    skipped_lag = []      # current rows not fully synced yet -> left untouched
+    missing_new = {}      # bnumber -> [ids the source has but the mirror lacks] (modified bills only)
+    skipped_lag = []      # modified bills whose new lines are still syncing
     for bn, mids in mirror.items():
         live = source.get(bn)
         if not live:
             # Bill absent from source live entirely -> don't guess, leave it.
             continue
-        if not live.issubset(mids):
-            # Some current rows aren't mirrored yet: only note it if there are
-            # ALSO stale extras (a genuine lag on a modified bill).
-            if mids - live:
-                skipped_lag.append(bn)
-            continue
+        # Lines the source no longer has are superseded for good (the POS
+        # re-keys them into its history table) -- move them even while the
+        # bill's new lines are still syncing, so it never shows doubled.
         extra = mids - live
         if extra:
             orphans[bn] = sorted(extra)
+            if not live.issubset(mids):
+                skipped_lag.append(bn)
+                missing_new[bn] = sorted(live - mids)
 
     orphan_rows = sum(len(v) for v in orphans.values())
     archived = 0
     moved = 0
     if apply_changes and orphans:
-        conn = get_connection()
-        cur = conn.cursor()
-        try:
-            _ensure_archive(cur)
-            conn.commit()
-            cols = _shared_columns(cur)
-            col_list = ", ".join(f"[{c}]" for c in cols)
-            for bn, ids in orphans.items():
-                placeholders = ",".join("?" for _ in ids)
-                # Archive first (skip anything already archived), then remove the
-                # superseded rows from the live mirror. One transaction per bill.
-                cur.execute(
-                    f"INSERT INTO sync.MProductSaleInformation ({col_list}) "
-                    f"SELECT {col_list} FROM sync.ProductSaleInformation psi "
-                    f"WHERE psi.tenant_id = ? AND psi.store_id = ? AND psi.Bnumber = ? "
-                    f"AND psi.ID IN ({placeholders}) "
-                    f"AND NOT EXISTS (SELECT 1 FROM sync.MProductSaleInformation m "
-                    f"    WHERE m.tenant_id = psi.tenant_id AND m.store_id = psi.store_id "
-                    f"      AND m.Bnumber = psi.Bnumber AND m.ID = psi.ID)",
-                    (tenant_id, store_id, bn, *ids),
-                )
-                archived += cur.rowcount
-                cur.execute(
-                    "DELETE FROM sync.ProductSaleInformation "
-                    f"WHERE tenant_id = ? AND store_id = ? AND Bnumber = ? AND ID IN ({placeholders})",
-                    (tenant_id, store_id, bn, *ids),
-                )
-                moved += cur.rowcount
-            conn.commit()
-        finally:
-            cur.close()
-            conn.close()
+        archived, moved = _move_orphans(tenant_id, store_id, orphans)
         logger.info(
             "NMW reconcile store=%s: moved %d orphan PSI rows (%d archived) across %d bills",
             store_code, moved, archived, len(orphans),
         )
 
+    uploaded = 0
+    if apply_changes and missing_new:
+        try:
+            sconn = legacy_db.get_branch_connection(server, database, username, password, timeout=60)
+            scur = sconn.cursor()
+            try:
+                uploaded = _upload_missing(tenant_id, store_id, scur, missing_new)
+            finally:
+                scur.close()
+                sconn.close()
+            logger.info("NMW reconcile store=%s: uploaded %d new line(s)", store_code, uploaded)
+        except Exception:
+            logger.warning("NMW upload of new lines failed for %s", store_code, exc_info=True)
+
     return {
+        "uploaded": uploaded,
         "store_code": store_code,
         "source_bills": len(source),
         "mirror_bills": len(mirror),

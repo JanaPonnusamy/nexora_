@@ -110,6 +110,7 @@ class SyncAdminRepository:
         cur.execute("""
             UPDATE e
             SET e.execution_status = 'FAILED', e.completed_at = GETDATE()
+            OUTPUT INSERTED.execution_id, INSERTED.store_id
             FROM dbo.sync_execution e
             LEFT JOIN dbo.store_agent_registry reg
                 ON reg.store_id = e.store_id AND reg.is_active = 1
@@ -118,7 +119,22 @@ class SyncAdminRepository:
                    OR reg.last_heartbeat < DATEADD(SECOND, -90, GETDATE())
                    OR e.started_at < DATEADD(MINUTE, -60, GETDATE()))
         """)
-        running_reaped = cur.rowcount
+        stuck = cur.fetchall()
+        # No-data-transfer watchdog (owner rule 2026-12-04): any execution whose
+        # last chunk activity (or start, if none) is older than 600s is failed.
+        cur.execute("""
+            UPDATE e
+            SET e.execution_status = 'FAILED', e.completed_at = GETDATE()
+            OUTPUT INSERTED.execution_id, INSERTED.store_id
+            FROM dbo.sync_execution e
+            WHERE e.execution_status IN ('PENDING', 'RUNNING')
+              AND COALESCE((SELECT MAX(COALESCE(c.completed_at, c.started_at))
+                            FROM dbo.sync_chunk_execution c
+                            WHERE c.execution_id = e.execution_id),
+                           e.started_at) < DATEADD(SECOND, -600, GETDATE())
+        """)
+        stuck += cur.fetchall()
+        running_reaped = len(stuck)
         cur.execute("""
             UPDATE e
             SET e.execution_status = 'FAILED', e.completed_at = GETDATE()
@@ -134,7 +150,50 @@ class SyncAdminRepository:
                 FROM dbo.sync_execution e
                 WHERE e.execution_status = 'FAILED' AND e.completed_at >= DATEADD(SECOND, -5, GETDATE())
             """)
+        for execution_id, store_id in stuck:
+            self._queue_fresh_retry(cur, execution_id, store_id)
         cur.connection.commit()
+
+    # Fresh-session rule (owner 2026-12-08): a stuck execution that was just
+    # failed is re-queued right away as a NEW execution -- a clean session the
+    # agent picks up on its next poll -- instead of the store waiting for the
+    # next 30-min slot (2026-12-08: SMA's PENDING sat 2h and every morning-order
+    # attempt re-joined it). Only for an agent that is beating (a dead one
+    # gets its next scheduled slot), never when the store already has a live
+    # execution, and at most MAX_FRESH_RETRIES per store per 2 hours so a
+    # wedged agent is not re-queued every 10 minutes forever.
+    MAX_FRESH_RETRIES = 3
+
+    def _queue_fresh_retry(self, cur, failed_execution_id, store_id):
+        cur.execute(
+            """
+            INSERT INTO dbo.sync_execution
+                (tenant_id, store_id, execution_type, sync_mode, execution_status,
+                 trigger_type, total_tables, completed_tables, failed_tables, claimed_by, started_at)
+            OUTPUT INSERTED.execution_id
+            SELECT f.tenant_id, f.store_id, f.execution_type, f.sync_mode, 'PENDING',
+                   'RETRY', 0, 0, 0, ?, GETDATE()
+            FROM dbo.sync_execution f
+            WHERE f.execution_id = ?
+              AND EXISTS (SELECT 1 FROM dbo.store_agent_registry reg
+                          WHERE reg.store_id = f.store_id AND reg.is_active = 1
+                            AND reg.last_heartbeat >= DATEADD(SECOND, -90, GETDATE()))
+              AND NOT EXISTS (SELECT 1 FROM dbo.sync_execution a
+                              WHERE a.store_id = f.store_id
+                                AND a.execution_status IN ('PENDING', 'RUNNING'))
+              AND (SELECT COUNT(*) FROM dbo.sync_execution r
+                   WHERE r.store_id = f.store_id AND r.trigger_type = 'RETRY'
+                     AND r.started_at >= DATEADD(HOUR, -2, GETDATE())) < ?
+            """,
+            (_scheduler_repo.WORKER_ID, failed_execution_id, self.MAX_FRESH_RETRIES),
+        )
+        row = cur.fetchone()
+        if row:
+            cur.execute(
+                "INSERT INTO dbo.sync_execution_audit (execution_id, action_name, message) VALUES (?, 'CREATED', ?)",
+                (row[0], "Fresh retry: execution %s was stuck and marked failed" % failed_execution_id),
+            )
+        return row[0] if row else None
 
     def _reap_for_read(self, cur):
         """Throttled reaper for dashboard read endpoints (see module note)."""
@@ -182,7 +241,7 @@ class SyncAdminRepository:
         SELECT s.store_id, s.store_code, s.store_name,
             reg.connection_type,
             CASE WHEN reg.last_heartbeat >= DATEADD(SECOND, -90, GETDATE()) THEN 'Online' ELSE 'Offline' END AS agent_status,
-            (SELECT MAX(h.completed_at) FROM dbo.sync_execution h WHERE h.store_id = s.store_id AND h.execution_status = 'COMPLETED') AS last_sync,
+            (SELECT MAX(h.completed_at) FROM dbo.sync_execution h WHERE h.store_id = s.store_id AND h.execution_status = 'COMPLETED' AND ISNULL(h.execution_type, '') <> 'PARTIAL') AS last_sync,
             (SELECT COUNT(*) FROM dbo.sync_execution e WHERE e.store_id = s.store_id AND e.execution_status = 'RUNNING') AS running,
             lb.BillAt AS last_sale_bill,
             lb.BNumber AS last_bill_no,
@@ -782,7 +841,7 @@ class SyncAdminRepository:
             reg.connection_type,
             reg.last_heartbeat,
             CASE WHEN reg.last_heartbeat >= DATEADD(SECOND, -90, GETDATE()) THEN 'Online' ELSE 'Offline' END AS agent_status,
-            (SELECT MAX(h.completed_at) FROM dbo.sync_execution h WHERE h.store_id = s.store_id AND h.execution_status = 'COMPLETED') AS last_sync,
+            (SELECT MAX(h.completed_at) FROM dbo.sync_execution h WHERE h.store_id = s.store_id AND h.execution_status = 'COMPLETED' AND ISNULL(h.execution_type, '') <> 'PARTIAL') AS last_sync,
             (SELECT COUNT(*) FROM dbo.sync_execution e WHERE e.store_id = s.store_id AND e.execution_status IN ('QUEUED','PENDING','RUNNING')) AS pending_queue,
             (SELECT MAX(si.Billtime) FROM sync.SaleInformation si WHERE si.store_id = s.store_id) AS last_sale_bill
         FROM dbo.stores s
