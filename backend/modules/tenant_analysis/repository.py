@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import uuid
 
 _SCHEMA = """
@@ -36,6 +37,8 @@ IF COL_LENGTH('dbo.tenant_analysis_runs', 'options') IS NULL
     ALTER TABLE dbo.tenant_analysis_runs ADD options nvarchar(max) NULL;
 IF COL_LENGTH('dbo.tenant_analysis_runs', 'options') <> -1
     ALTER TABLE dbo.tenant_analysis_runs ALTER COLUMN options nvarchar(max) NULL;
+IF COL_LENGTH('dbo.tenant_analysis_runs', 'runner') IS NULL
+    ALTER TABLE dbo.tenant_analysis_runs ADD runner varchar(120) NULL;   -- HO machine that executes the run
 IF OBJECT_ID('dbo.tenant_analysis_profiles') IS NULL
 CREATE TABLE dbo.tenant_analysis_profiles (
     profile_id varchar(40) NOT NULL PRIMARY KEY,
@@ -90,6 +93,10 @@ SEED_PROFILES = [
                                                                  "ageing": {"min_days": 91, "expiry_months": 3, "top_n": 40}}}, False),
     ("Nil stock focus", {"sections": ["nil", "ordercycle"], "section_opts": {"nil": {"period": _P("last_31_days"), "top_n": 50, "top_n2": 50}}}, False),
 ]
+
+
+# Several HO backends can share one NEXORA_PLATFORM database (.80 uses .73's), so a run belongs to the machine that runs it.
+HOST = socket.gethostname().upper()[:120]
 
 
 def ensure(cur):
@@ -187,9 +194,9 @@ def delete_profile(cur, profile_id, tenant_id, user):
 def create_run(cur, tenant_id, user, wait_for_sync, trigger="MANUAL", sections=None, options=None):
     ensure(cur)
     run_id = str(uuid.uuid4()).upper()
-    cur.execute("""INSERT INTO dbo.tenant_analysis_runs (run_id, tenant_id, status, trigger_type, wait_for_sync, requested_by, sections, options)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", run_id, tenant_id, "WAITING" if wait_for_sync else "QUEUED", trigger,
-                1 if wait_for_sync else 0, user, json.dumps(list(sections or [])), json.dumps(options or {}))
+    cur.execute("""INSERT INTO dbo.tenant_analysis_runs (run_id, tenant_id, status, trigger_type, wait_for_sync, requested_by, sections, options,
+                   runner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", run_id, tenant_id, "WAITING" if wait_for_sync else "QUEUED", trigger,
+                1 if wait_for_sync else 0, user, json.dumps(list(sections or [])), json.dumps(options or {}), HOST)
     return run_id
 
 
@@ -260,10 +267,16 @@ def auto_run_today(cur, tenant_id):
 
 
 def recover(cur):
-    """After a restart: a RUNNING run died with the process; WAITING / QUEUED ones are resumed."""
+    """After a restart: this machine's RUNNING runs died with the process; its WAITING / QUEUED ones are resumed.
+    Runs of another HO sharing the database are left alone unless they have been RUNNING for 6 hours."""
     if not _has_runs(cur):
         return []
+    ensure(cur)
     cur.execute("""UPDATE dbo.tenant_analysis_runs SET status = 'FAILED', finished_at = GETDATE(),
-                   error = 'Interrupted: the HO backend restarted during the run' WHERE status = 'RUNNING'""")
-    cur.execute("SELECT run_id FROM dbo.tenant_analysis_runs WHERE status IN ('WAITING', 'QUEUED')")
+                   error = 'Interrupted: the HO backend restarted during the run'
+                   WHERE status = 'RUNNING' AND (runner = ? OR (runner IS NULL AND started_at < DATEADD(hour, -1, GETDATE())))""", HOST)
+    cur.execute("""UPDATE dbo.tenant_analysis_runs SET status = 'FAILED', finished_at = GETDATE(),
+                   error = 'Stopped: the HO running it did not finish in 6 hours'
+                   WHERE status = 'RUNNING' AND started_at < DATEADD(hour, -6, GETDATE())""")
+    cur.execute("SELECT run_id FROM dbo.tenant_analysis_runs WHERE status IN ('WAITING', 'QUEUED') AND (runner = ? OR runner IS NULL)", HOST)
     return [r[0] for r in cur.fetchall()]
