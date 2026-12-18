@@ -627,6 +627,18 @@ def _start_legacy_stock_push_on_startup():
         print("[STOCK_PUSH] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_portal_harvest_on_startup():
+    # Nightly supplier-portal stock harvest into each tenant's SupplierStock, one
+    # portal after another while the HO is free (off unless SUPPLIER_HARVEST_ENABLED=1).
+    # See legacy_order/portal_stock_engine.py.
+    try:
+        from modules.legacy_order import portal_stock_engine
+        portal_stock_engine.start_background_loop()
+    except Exception:
+        import traceback
+        print("[PORTAL_HARVEST] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_order_notice_drain_on_startup():
     # Sends order images other HOs queued (.73 cannot send) from this HO's
     # WhatsApp; only where ORDER_NOTICE_DRAIN_TENANTS is set. See

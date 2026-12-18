@@ -61,6 +61,14 @@ _pub = os.path.join(BACKEND, "config", "stock_release_signing_key.pub.pem")
 if os.path.isfile(_pub):
     datas.append((_pub, "."))
 
+# Platform Fernet key (the same file the store agent bundles): supplier portal
+# passwords are saved encrypted with it, and the nightly portal harvest
+# (legacy_order/portal_stock_engine.py) must read them back on an exe HO.
+# supplier_portal._key_bytes() looks for it under sys._MEIPASS.
+_fernet = os.path.join(REPO, "store_agent", "config", "fernet.key")
+if os.path.isfile(_fernet):
+    datas.append((_fernet, os.path.join("store_agent", "config")))
+
 a = Analysis(
     [os.path.join(REPO, "ho_setup", "launch_ho_service.py")],
     pathex=[REPO, BACKEND],

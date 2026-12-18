@@ -1591,6 +1591,35 @@ def supplier_harvest_status(
     return _portal_call(supplier_stock_harvest.last_harvest, store_name, supplier_code)
 
 
+# NIGHT PORTAL HARVEST (portal_stock_engine.py): the HO itself reads every saved
+# supplier portal of the store's tenant, one after another, once a day in the
+# night window. Store-scoped paths so _scope_tenant picks the tenant database.
+
+@router.get("/orders/{store_name}/portal-harvest")
+def portal_harvest_status(store_name: str, days: int = Query(7, ge=1, le=60),
+                          _user: dict = Depends(require_super_admin)):
+    """Saved portals of the store's tenant, the night window and recent runs."""
+    from modules.legacy_order import portal_stock_engine
+    return portal_stock_engine.status(days)
+
+
+@router.post("/orders/{store_name}/portal-harvest/run")
+def portal_harvest_run(store_name: str, portal: Optional[str] = Query(None),
+                       current_user: dict = Depends(require_super_admin)):
+    """Read the tenant's portals now (all, or one host), outside the window too."""
+    from modules.legacy_order import portal_stock_engine
+    return portal_stock_engine.run_now(store_name, portal, current_user.get("username") or current_user.get("sub"))
+
+
+@router.get("/orders/{store_name}/portal-harvest/availability")
+def portal_harvest_availability(store_name: str, min_days: int = Query(7, ge=1, le=365),
+                                supplier: Optional[str] = Query(None),
+                                _user: dict = Depends(require_admin_or_store_pm)):
+    """Supplier products out for min_days+ days, and ones back in stock after that long."""
+    from modules.legacy_order import portal_stock_engine
+    return portal_stock_engine.availability(min_days, supplier)
+
+
 @router.get("/orders/{store_name}/suppliers/{supplier_code}/match-review")
 def supplier_match_review_get(
     store_name: str, supplier_code: str, _user: dict = Depends(require_admin_or_store_pm),

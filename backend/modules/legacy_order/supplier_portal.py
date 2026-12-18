@@ -17,6 +17,7 @@ carried to the remote OrderNMC DBs by the mirror. When a store order selects a
 supplier and clicks Website, the client reads this row and signs in.
 """
 import re
+import sys
 from pathlib import Path
 
 import pyodbc
@@ -30,14 +31,29 @@ _KEY_FILE = Path(__file__).resolve().parents[3] / "store_agent" / "config" / "fe
 URL_MAX, USERNAME_MAX, PASSWORD_MAX = 1000, 200, 200
 
 
+def _key_bytes():
+    """The key file: the repo's store_agent/config, or -- in the frozen HO exe,
+    where the source tree is gone -- the copy HO_Backend.spec bundles into
+    _internal/store_agent/config (a portal save/login 500'd with
+    FileNotFoundError on .32 until 2026-12-18)."""
+    candidates = [_KEY_FILE]
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(getattr(sys, "_MEIPASS", "")) / "store_agent" / "config" / "fernet.key")
+        candidates.append(Path(sys.executable).resolve().parent / "store_agent" / "config" / "fernet.key")
+    for path in candidates:
+        if path.is_file():
+            return path.read_bytes()
+    raise FileNotFoundError(f"fernet.key not found (looked in {', '.join(str(p) for p in candidates)})")
+
+
 def _encrypt(password):
-    return pyodbc.Binary(StoreCryptoService.encrypt_password(password, _KEY_FILE.read_bytes()))
+    return pyodbc.Binary(StoreCryptoService.encrypt_password(password, _key_bytes()))
 
 
 def _decrypt(blob):
     """None when the value can't be read (another key): treated as no password."""
     try:
-        return StoreCryptoService.decrypt_password(bytes(blob), _KEY_FILE.read_bytes())
+        return StoreCryptoService.decrypt_password(bytes(blob), _key_bytes())
     except (InvalidToken, TypeError, ValueError):
         return None
 
