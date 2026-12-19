@@ -39,6 +39,19 @@ def _own(pattern):
     return lambda s: s.fillna("").map(lambda v: bool(rx.search(str(v))))
 
 
+def _merge_batches(pu):
+    """One line per item per GRN: a supplier that bills one offer over two batches (8+0 and 2+1 = a 10+1 offer) is
+    one purchase, not a missed offer and a 2+1 offer. Net = total cost / packs received."""
+    keys = ["store_code", "is_warehouse", "grn_no", "grn_date", "supplier_code", "product_code", "product_key", "mrp_r"]
+    pu = pu.assign(cost=pu.net_rate * (pu.qty + pu.free))
+    g = pu.groupby(keys, as_index=False, dropna=False, sort=False).agg(
+        line_id=("line_id", "first"), product_name=("product_name", "first"), supplier_name=("supplier_name", "first"),
+        qty=("qty", "sum"), free=("free", "sum"), cost=("cost", "sum"), ptr=("ptr", "max"), mrp=("mrp", "first"),
+        batches=("line_id", "size"))
+    g["net_rate"] = g.cost / (g.qty + g.free)
+    return g.drop(columns="cost")
+
+
 def _purchases(tenant_id, days):
     pu = _df(repo.purchase_lines(tenant_id, days))
     if pu.empty:
@@ -46,6 +59,7 @@ def _purchases(tenant_id, days):
     pu = _num(pu, ["qty", "free", "net_rate", "ptr", "mrp"])
     pu["product_key"] = pu.product_name.map(repo.product_key)
     pu["mrp_r"] = pu.mrp.round(1)
+    pu = _merge_batches(pu)
     pu["ratio"] = pu.free / pu.qty
     pu["grn_date"] = pd.to_datetime(pu.grn_date)
     return pu[pu.product_key != ""]

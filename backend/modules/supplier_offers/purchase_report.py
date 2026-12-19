@@ -15,6 +15,7 @@ Offers known = every supplier, not only one: free goods any store got from an ou
 ("Our purchase") plus the schemes on the supplier stock lists ("Supplier list": web portals / mail) and the
 supplier offer files ("Offer file") of the Supplier Offer List.
 
+Batches of one item on one GRN are one line (8+0 and 2+1 on one bill = a 10+1 offer).
 Same item = same product key and MRP (rounded to 0.1). A supplier-list offer without an MRP needs our PTR within
 0.85-1.18x of its PTR. A gap where our net is over 1.5x the offer net is a different pack, not a saving.
 Read only; works for any tenant (own-group suppliers = the tenant's own_supplier_pattern setting).
@@ -181,7 +182,7 @@ def build(tenant_id, days=90):
                         "w_date": o.w_date, "last_received": o.grn_date})
     central.sort(key=lambda r: -r["value"])
 
-    cols = ["status", "store_code", "product_name", "grn_date", "grn_no", "supplier_name", "qty", "free", "ptr", "net_rate", "mrp",
+    cols = ["status", "store_code", "product_name", "grn_date", "grn_no", "supplier_name", "batches", "qty", "free", "ptr", "net_rate", "mrp",
             "o_source", "o_store", "o_supplier", "o_base", "o_free", "o_net", "o_date", "loss", "other_store"]
     items = [{k: (None if (not isinstance(v, (list, dict)) and pd.isna(v)) else v) for k, v in r.items()}
              for r in lossy.reindex(columns=cols).head(MAX_LINES).to_dict("records")]
@@ -228,7 +229,7 @@ def to_excel(rep, tenant_label=""):
         ("Summary", summary),
         ("Missed offers", _sheet(rep["lines"], [
             ("status", "Status"), ("store_code", "Store"), ("product_name", "Product"), ("grn_date", "GRN date"), ("grn_no", "GRN"),
-            ("supplier_name", "Bought from"), ("qty", "Qty"), ("free", "Free"), ("ptr", "PTR"), ("net_rate", "Our net"), ("mrp", "MRP"),
+            ("supplier_name", "Bought from"), ("batches", "Batches"), ("qty", "Qty"), ("free", "Free"), ("ptr", "PTR"), ("net_rate", "Our net"), ("mrp", "MRP"),
             ("o_source", "Offer seen on"), ("o_store", "Offer store"), ("o_supplier", "Offer supplier"), ("o_base", "Offer buy"),
             ("o_free", "Offer free"), ("o_net", "Offer net"), ("o_date", "Offer date"), ("loss", "Loss")])),
         ("Store vs store", _sheet(rep["store_vs_store"], [

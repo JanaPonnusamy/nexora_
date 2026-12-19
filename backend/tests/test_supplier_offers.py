@@ -83,3 +83,15 @@ def test_purchase_report_missed_smaller_and_via_central(monkeypatch):
     assert rep["summary"]["central_offer"] == 1 and rep["central"][0]["store_code"] == "SMG"
     assert rep["store_vs_store"][0]["stores_without"] == "SMA, SMF"
     assert purchase_report.to_excel(rep, "T")[:2] == b"PK"
+
+
+def test_two_batches_on_one_grn_are_one_offer(monkeypatch):
+    from modules.supplier_offers import purchase_report
+    lines = [_line("SHP", "KETAFUNG Z PLUS 90ML", "MUTHU MEENA", 8, 0, 180.082, 248.79, 12, wh=1),
+             _line("SHP", "KETAFUNG Z PLUS 90ML", "MUTHU MEENA", 2, 1, 120.0547, 248.79, 12, wh=1),
+             _line("SHP", "KETAFUNG Z PLUS 90ML", "MUTHU MEENA", 10, 1, 163.7109, 248.79, 40, wh=1)]
+    lines[1]["line_id"] += "b"
+    _patch(monkeypatch, lines, [])
+    monkeypatch.setattr(purchase_report, "_list_offers", lambda t: pd.DataFrame())
+    rep = purchase_report.build("T", 90)
+    assert rep["lines"] == [] and rep["summary"]["with_offer"] == 2 and rep["summary"]["outside_lines"] == 2
