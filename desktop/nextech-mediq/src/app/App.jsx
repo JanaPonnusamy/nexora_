@@ -30,6 +30,7 @@ import { AiIntelligencePage } from '../modules/ai-intelligence/AiIntelligencePag
 import { SupplierStockPage } from '../modules/supplier-stock/SupplierStockPage.jsx';
 import { SupplierStockList } from '../modules/supplier-stock/SupplierStockList.jsx';
 import { SupplierOffersPage } from '../modules/supplier-offers/SupplierOffersPage.jsx';
+import { OfferPurchaseReportPage } from '../modules/supplier-offers/OfferPurchaseReportPage.jsx';
 import { ProcurementWorkspacePage } from '../modules/procurement-workspace/ProcurementWorkspacePage.jsx';
 import { WorkspaceModulePage } from '../modules/workspace/WorkspaceModulePage.jsx';
 import { WebModuleHost } from '../bridge/WebModuleHost.jsx';
@@ -97,6 +98,7 @@ export function App() {
                 <Route path="admin-reports/monthly-sales" element={<MonthlySalesPage />} />
                 <Route path="admin-reports/daily-summary" element={<DailySalesSummaryPage />} />
                 <Route path="admin-reports/tenant-analysis" element={<TenantAnalysisPage />} />
+                <Route path="admin-reports/offer-purchase" element={<OfferPurchaseReportPage />} />
                 <Route path="supplier-intelligence/rate-analysis" element={<RateAnalysisPage />} />
                 <Route path="procurement" element={<ProcurementWorkspacePage />} />
                 <Route path="procurement/purchase" element={web('purchase-workspace')} />
