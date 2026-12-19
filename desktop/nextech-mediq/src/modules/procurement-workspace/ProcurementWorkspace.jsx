@@ -38,6 +38,7 @@ import {
   CoverCell, FastMoversCard, TransferCell, TransfersCard, setCoverRule, useOpenTransfers, useOrderCover,
 } from './coverTransfers.jsx';
 import { legacyCreateTransfer } from '../../services/legacyOrderService.js';
+import { enquiryOrderLines } from '../../services/customerEnquiryService.js';
 import { StoreTrendsPanel } from './storeTrends.jsx';
 import { DETAIL_GET, detailFetch, dropPrefetch } from './detailQueue.js';
 import { forgetPreloaded, useDetailChanges, useDetailPreload } from './detailPreload.js';
@@ -448,6 +449,10 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const [productType, setProductType] = useState(productScope || 'All');
   useEffect(() => { setProductType(productScope || 'All'); }, [productScope]);
   const [wantedFilter, setWantedFilter] = useState('All');
+  // Customer Enquiry lines on this store's order (owner 2026-12-19): filter
+  // + a 👤 mark on the product, keyed by product code.
+  const [enqOnly, setEnqOnly] = useState(false);
+  const [enqLines, setEnqLines] = useState(() => new Map());
 
   // ---- layout / settings ----
   const [layout, setLayout] = useState(pwReadLayout);
@@ -822,9 +827,18 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     if (term && !pwCleanName(r.name).toLowerCase().includes(term) && !r.key.includes(term)) return false;
     if (productType !== 'All' && r.type !== productType) return false;
     if (wantedFilter !== 'All' && (r.wanted ?? '—') !== wantedFilter) return false;
+    if (enqOnly && !enqLines.has(r.key) && !sticky) return false;
     return true;
-  }), [rows, removedKeys, stickyKeys, process.scope, abnormalView, abnormalKeys, abnTouched, siteMode, term, productType, wantedFilter]);
+  }), [rows, removedKeys, stickyKeys, process.scope, abnormalView, abnormalKeys, abnTouched, siteMode, term, productType, wantedFilter, enqOnly, enqLines]);
   const wantedOptions = useMemo(() => [...new Set(rows.map((r) => r.wanted ?? '—'))].sort(), [rows]);
+  useEffect(() => {
+    if (!store) { setEnqLines(new Map()); return undefined; }
+    let live = true;
+    enquiryOrderLines(store, tenantId)
+      .then((items) => { if (live) setEnqLines(new Map(items.map((i) => [pwKey(i.product_code), i]))); })
+      .catch(() => { if (live) setEnqLines(new Map()); });
+    return () => { live = false; };
+  }, [store, tenantId, reloadTick]);
   useEffect(() => { if (wantedFilter !== 'All' && !wantedOptions.includes(wantedFilter)) setWantedFilter('All'); }, [wantedOptions, wantedFilter]);
 
   // ---- supplier live stock: S.Stock / S.Offer columns, compare card ----
@@ -1838,6 +1852,11 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         <span className="pw-name-wrap">
           <span className="ow-cellname pw-prod-name" title={`${pwCleanName(row.name)} (#${row.key})`}>{pwCleanName(row.name) || `#${row.key}`}</span>
           <AbnormalMark info={abnInfo(row.key)} />
+          {enqLines.has(row.key) && (() => {
+            const e = enqLines.get(row.key);
+            const who = e.customers.map((c) => `#${c.enquiry_no} ${c.customer_name} (${c.mobile}) · ${c.loose_qty} loose${c.carried ? ` · carried ${c.carried}×` : ''}`).join('\n');
+            return <span className="pw-enq-mark" title={`Customer enquiry · ${e.packs} pack${e.packs === 1 ? '' : 's'} for customers\n${who}`}>👤</span>;
+          })()}
           {supplierView && <PriceMark info={priceCheck.byCode[row.key]} onWhy={() => setPriceWhyKey(row.key)} />}
           {supplierView && compareOn && row.status === 0 && (
             <SupplierCompareBadge lines={compare.byCode[row.key]} currentCodes={currentCodes} orderQty={valueOf(row)} />
@@ -2336,6 +2355,12 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
           <option value="All">Wanted: all</option>
           {wantedOptions.map((w) => <option key={w} value={w}>Wanted: {w}</option>)}
         </select>
+        <button type="button" className={`pw-enq-filter${enqOnly ? ' active' : ''}`} aria-pressed={enqOnly}
+          disabled={!enqOnly && !enqLines.size}
+          title={enqLines.size ? 'Show only products customers are waiting for (Customer Enquiry)' : 'No customer enquiry on this store’s order'}
+          onClick={() => setEnqOnly((v) => !v)}>
+          👤 Customer enquiry{enqLines.size ? ` · ${enqLines.size}` : ''}
+        </button>
         {/* Right-hand group wraps as one unit, so Export / skip mode never run
             off the window edge on narrow screens; only the key hints hide. */}
         <span className="pw-filter-end">

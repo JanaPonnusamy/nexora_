@@ -359,6 +359,11 @@ def insert_data_into_destination(columns, rows, store_name):
                     if payload:
                         repository.apply_carried_skips(cur, store_name)
                     conn.commit()
+                    # Customer Enquiry lines not ordered on the previous order
+                    # are carried into this one until received (own
+                    # connections, after the commit; never fails the run).
+                    from modules.customer_enquiry import order_link as enquiry_order_link
+                    enquiry_order_link.after_order_generated(store_name)
                     return len(payload)
                 except pyodbc.Error as exc:
                     conn.rollback()

@@ -60,3 +60,29 @@ export function enquiryMessageHistory(tenantId, mobile) {
 export function sendEnquiryMessage(id, text) {
   return apiPost(`/api/customer-enquiry/${encodeURIComponent(id)}/message`, { text }, { timeoutMs: 120000 });
 }
+
+// Customer lookup by mobile (4+ digits) or name: our customer list + the
+// store POS Customers master (Phone / CPPhone / WhatsApp), own tenant only.
+export function searchEnquiryCustomers(tenantId, q, storeId) {
+  return apiGet(`/api/customer-enquiry/customers${qs({ tenant_id: tenantId, q, store_id: storeId })}`).then((r) => r?.items || []);
+}
+
+// Put enquiry lines on the store's current order (Order Management). The
+// result per line: added | inserted | linked | needs_confirm | already | no_code.
+export function orderEnquiryItem(itemId, confirm = false) {
+  return apiPost(`/api/customer-enquiry/items/${encodeURIComponent(itemId)}/order`, { confirm }, { timeoutMs: 60000 });
+}
+
+export function orderEnquiry(id, { confirm = false, itemIds } = {}) {
+  return apiPost(`/api/customer-enquiry/${encodeURIComponent(id)}/order`, { confirm, item_ids: itemIds }, { timeoutMs: 60000 });
+}
+
+// Procurement filter: the store's enquiry lines on / ordered from its current order.
+export function enquiryOrderLines(storeCode, tenantId) {
+  return apiGet(`/api/customer-enquiry/order-lines${qs({ store_code: storeCode, tenant_id: tenantId })}`).then((r) => r?.items || []);
+}
+
+// Customer order tracking: stage, waiting time and step times per line.
+export function enquiryTracking(params) {
+  return apiGet(`/api/customer-enquiry/tracking${qs(params)}`, { timeoutMs: 90000 });
+}

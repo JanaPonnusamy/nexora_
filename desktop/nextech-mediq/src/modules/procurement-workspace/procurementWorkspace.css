@@ -2356,3 +2356,10 @@ html[data-density="compact"] .pw-stat--value > b { font-size: 14px; }
 /* the × clear button sits inside the picker: long supplier names stop short of it */
 .pw-screen .pw-supplier-pick input { padding-right: 28px; text-overflow: ellipsis; }
 .pw-screen .pw-esc-skip .pw-skip-mode { box-sizing: border-box; height: 30px; padding: 0 6px; border-radius: 8px; font-size: 12px; }
+
+/* Customer Enquiry filter + mark */
+.pw-screen .pw-enq-filter { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); background: var(--ntm-elevated); color: var(--ntm-text-secondary); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.pw-screen .pw-enq-filter:hover:not(:disabled) { border-color: var(--ntm-accent); color: var(--ntm-accent); }
+.pw-screen .pw-enq-filter.active { background: var(--ntm-accent); border-color: var(--ntm-accent); color: #fff; }
+.pw-screen .pw-enq-filter:disabled { opacity: 0.5; cursor: default; }
+.pw-screen .pw-enq-mark { margin-left: 4px; font-size: 12px; cursor: help; flex: none; }

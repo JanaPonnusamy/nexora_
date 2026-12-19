@@ -10,6 +10,7 @@ import { searchProducts } from '../../services/stockEnquiryService.js';
 import {
   assignEnquiryItem, checkEnquiryProduct, createEnquiry, enquiryPricing, enquiryReport, listEnquiries,
   enquiryMessageHistory, notifyEnquiryCustomer, sendEnquiryMessage, setEnquiryItemStatus, updateEnquiry,
+  enquiryTracking, orderEnquiry, orderEnquiryItem, searchEnquiryCustomers,
 } from '../../services/customerEnquiryService.js';
 import { legacySuppliers } from '../../services/legacyOrderService.js';
 import WebPanel from '../procurement-workspace/webPanel.jsx';
@@ -17,7 +18,7 @@ import { PlaceOrderDialog, SiteReport, useEnquirySites } from './enquirySites.js
 import { isSuperAdmin } from '../../navigation/access.js';
 import {
   ClipboardList, Eraser, Globe, IndianRupee, Info, ListChecks, Package, PackageSearch, Phone,
-  Plus, Save, Search, StickyNote, Store, Trash2, Truck, User, X,
+  Plus, Save, Search, ShoppingCart, StickyNote, Store, Trash2, Truck, User, X,
 } from 'lucide-react';
 import './customerEnquiry.css';
 
@@ -34,10 +35,68 @@ const isAdminUser = (user) => isSuperAdmin(user) || roleNames(user).some((n) => 
 const isPmUser = (user) => isAdminUser(user) || roleNames(user).some((n) => n.includes('purchase'));
 
 const STATUS_LABEL = {
-  PENDING: 'Pending', AVAILABLE: 'Available', ORDERED: 'Ordered', RECEIVED: 'Received', CANCELLED: 'Cancelled',
+  PENDING: 'Pending', AVAILABLE: 'Available', QUEUED: 'In order list', ORDERED: 'Ordered', RECEIVED: 'Received', CANCELLED: 'Cancelled',
   OPEN: 'Open', NOTIFIED: 'Customer told', CLOSED: 'Closed',
 };
 const Chip = ({ status }) => <span className={`ce-chip ce-chip--${String(status).toLowerCase()}`}>{STATUS_LABEL[status] || status}</span>;
+
+// Where an enquiry line stands on the store's current order (Order Management).
+const ORDER_STATE_LABEL = {
+  QUEUED: 'On the current order', PLACED: 'Ordered from the supplier', REJECTED: 'Set to 0 on the order',
+  NO_CODE: 'Not in this store’s product list', DONE: 'Received',
+};
+// The line can still be put on the order from here.
+const canOrder = (i, enq) => !['RECEIVED', 'CANCELLED'].includes(i.status) && !['CLOSED', 'CANCELLED'].includes(enq.status)
+  && !['QUEUED', 'PLACED', 'DONE'].includes(i.order_state);
+
+// Minutes -> "2 d 5 h" / "5 h 20 m" / "12 m".
+function duration(minutes) {
+  if (minutes == null || Number.isNaN(Number(minutes))) return '–';
+  const m = Math.max(Math.round(Number(minutes)), 0);
+  const d = Math.floor(m / 1440);
+  const h = Math.floor((m % 1440) / 60);
+  if (d) return `${d} d ${h} h`;
+  if (h) return `${h} h ${m % 60} m`;
+  return `${m} m`;
+}
+
+// One message for a batch of order results; lines already ordered from a
+// supplier come back separately so the screen can ask before linking them.
+function orderSummary(results) {
+  const n = (k) => results.filter((r) => r.result === k);
+  const parts = [];
+  const added = n('added').length + n('inserted').length;
+  if (added) parts.push(`${added} line${added === 1 ? '' : 's'} put on the current order`);
+  if (n('linked').length) parts.push(`${n('linked').length} linked to the order already placed`);
+  if (n('already').length) parts.push(`${n('already').length} already on the order`);
+  if (n('no_code').length) parts.push(`not in this store’s product list: ${n('no_code').map((r) => r.product_name).join(', ')}`);
+  if (n('closed').length) parts.push(`${n('closed').length} closed`);
+  return { text: parts.join(' · ') || 'Nothing to order.', confirm: n('needs_confirm'), bad: n('no_code').length > 0 };
+}
+
+// Asked when a product is already ordered from a supplier on the current order.
+function OrderConfirmDialog({ lines, busy, onConfirm, onCancel }) {
+  return (
+    <div className="ce-modal" role="dialog" aria-modal="true" aria-label="Already ordered">
+      <div className="ce-modal__box">
+        <h3>Already ordered on the current order</h3>
+        <p>These products are already ordered from a supplier on the store’s current order. Link the customer’s enquiry to that order?</p>
+        <table className="ce-table">
+          <thead><tr><th>Product</th><th>Supplier</th><th className="r">Ordered qty</th><th className="r">Customer needs</th></tr></thead>
+          <tbody>
+            {lines.map((l) => (
+              <tr key={l.item_id}><td>{l.product_name}</td><td>{l.supplier || '–'}</td><td className="r">{l.or_qty ?? '–'}</td><td className="r">{l.packs} pack{l.packs === 1 ? '' : 's'}</td></tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="ce-modal__actions">
+          <button type="button" className="ce-btn" onClick={onCancel} disabled={busy}>Not now</button>
+          <button type="button" className="ce-btn ce-btn--primary" onClick={onConfirm} disabled={busy}>{busy ? 'Linking…' : 'Yes, link to that order'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 // ---- product search (from the product list) -----------------------------------
 
@@ -346,7 +405,9 @@ function DuplicateDialog({ matches, onConfirm, onCancel, busy }) {
 
 // ---- new enquiry --------------------------------------------------------------
 
-const EMPTY_CUSTOMER = { name: '', mobile: '', advance: '', advanceNote: '' };
+// known: the customer picked from our list / the POS master (null = typed).
+const EMPTY_CUSTOMER = { name: '', mobile: '', advance: '', advanceNote: '', posCode: '', known: null };
+const mobile10 = (v) => { const d = String(v || '').replace(/\D/g, ''); return d.length === 12 && d.startsWith('91') ? d.slice(2) : d.replace(/^0(?=\d{10}$)/, ''); };
 
 // Approximate value of a line: loose qty × MRP less the default discount %.
 // null when it can't be priced (no qty or no MRP, e.g. a brand-new product).
@@ -394,6 +455,12 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
   const [focusQty, setFocusQty] = useState(null);
   const [webAsk, setWebAsk] = useState(null);
   const [placeFor, setPlaceFor] = useState(null);
+  const [orderAsk, setOrderAsk] = useState(null);
+  const [custHits, setCustHits] = useState([]);
+  const [custOpen, setCustOpen] = useState(false);
+  const [custBusy, setCustBusy] = useState(false);
+  const custSeq = useRef(0);
+  const orderNowRef = useRef(false);
   const sites = useEnquirySites({ store: storeCode, lines });
   const searchRef = useRef(null);
   const qtyRefs = useRef({});
@@ -490,6 +557,35 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
     if (order) setMessage({ tone: order.state === 'placed' ? 'ok' : 'bad', text: `${p.name}: ${order.text}` });
   };
 
+  // Customer lookup by mobile: our customer list + the store POS master
+  // (Phone / CPPhone / WhatsApp). A full number that matches fills the name.
+  const pickCustomer = useCallback((h, keepName = false) => {
+    setCustomer((c) => ({
+      ...c, name: keepName && c.name.trim() ? c.name : (h.customer_name || c.name), mobile: h.mobile || c.mobile, posCode: h.pos_customer_code || '',
+      known: { source: h.source, store: h.store_name || '', mobile: h.mobile || mobile10(c.mobile) },
+    }));
+    setCustOpen(false);
+    setCustHits([]);
+  }, []);
+  useEffect(() => {
+    const d = mobile10(customer.mobile);
+    if (d.length < 4 || (customer.known && customer.known.mobile === d)) { setCustHits([]); setCustBusy(false); return undefined; }
+    const mine = ++custSeq.current;
+    setCustBusy(true);
+    const timer = setTimeout(() => {
+      searchEnquiryCustomers(tenantId, d, storeId)
+        .then((hits) => {
+          if (mine !== custSeq.current) return;
+          setCustHits(hits);
+          const exact = d.length >= 10 ? hits.filter((h) => h.mobile === d) : [];
+          if (exact.length === 1) pickCustomer(exact[0], true);
+        })
+        .catch(() => { if (mine === custSeq.current) setCustHits([]); })
+        .finally(() => { if (mine === custSeq.current) setCustBusy(false); });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [customer.mobile, customer.known, tenantId, storeId, pickCustomer]);
+
   const mobileDigits = customer.mobile.replace(/\D/g, '');
   const mobileOk = mobileDigits.length >= 10;
   const qtyMissing = lines.filter((l) => !(num(l.loose_qty) > 0)).length;
@@ -503,7 +599,7 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
     !mobileOk && 'A 10-digit mobile number',
   ].filter(Boolean);
   const canSave = !missing.length && !saving;
-  const dirty = lines.length > 0 || Object.values(customer).some((v) => String(v).trim());
+  const dirty = lines.length > 0 || [customer.name, customer.mobile, customer.advance, customer.advanceNote].some((v) => String(v ?? '').trim());
 
   const resetForm = () => {
     setLines([]); setChecking(null); setSelected(null);
@@ -515,15 +611,17 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
     searchRef.current?.focus();
   };
 
-  const save = async (confirmDuplicate) => {
+  const save = async (confirmDuplicate, orderNow = orderNowRef.current) => {
+    orderNowRef.current = orderNow;
     setSaving(true); setMessage(null);
     try {
       const res = await createEnquiry({
         tenant_id: tenantId, store_id: storeId, store_name: storeName || store?.store_name || '',
-        customer_name: customer.name.trim(), mobile: customer.mobile.trim(),
+        customer_name: customer.name.trim(), mobile: customer.mobile.trim(), pos_customer_code: customer.posCode || undefined,
         advance_amount: num(customer.advance), advance_note: customer.advanceNote,
         items: lines.map((l) => ({ product_code: l.product_code, product_name: l.product_name, is_new_product: l.is_new_product, loose_qty: num(l.loose_qty) })),
         confirm_duplicate: Boolean(confirmDuplicate),
+        order_now: Boolean(orderNow),
       });
       if (res?.status === 'duplicate') { setDups(res.matches || []); return; }
       setDups(null);
@@ -547,9 +645,13 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
         }
       }
       resetForm();
+      const ordered = orderNow ? orderSummary(res.order_results || []) : null;
+      if (ordered?.confirm.length) setOrderAsk({ enquiryId: res.enquiry?.enquiry_id, lines: ordered.confirm });
       setMessage({
-        tone: assignFailed.length ? 'bad' : 'ok',
-        text: `Enquiry #${res.enquiry?.enquiry_no} saved.${assignedOk ? ` ${assignedOk} line${assignedOk === 1 ? '' : 's'} assigned.` : ''}${assignFailed.length ? ` Could not assign: ${assignFailed.join(', ')} — assign from Enquiries.` : ''}`,
+        tone: assignFailed.length || res.order_error || ordered?.bad ? 'bad' : 'ok',
+        text: `Enquiry #${res.enquiry?.enquiry_no} saved.${assignedOk ? ` ${assignedOk} line${assignedOk === 1 ? '' : 's'} assigned.` : ''}${assignFailed.length ? ` Could not assign: ${assignFailed.join(', ')} — assign from Enquiries.` : ''}`
+          + (res.order_error ? ` Order: ${res.order_error}` : '')
+          + (ordered ? ` Order: ${ordered.text}.` : ''),
       });
       onSaved?.();
       searchRef.current?.focus();
@@ -562,7 +664,7 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
 
   // Ctrl+S saves from anywhere on the form.
   const saveRef = useRef(null);
-  saveRef.current = () => { if (canSave) save(false); else setTouched({ name: true, mobile: true }); };
+  saveRef.current = () => { if (canSave) save(false, false); else setTouched({ name: true, mobile: true }); };
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveRef.current?.(); }
@@ -698,6 +800,34 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
     <section className="ce-card">
       <header className="ce-card__head"><h3><span className="ce-step">2</span>Customer details</h3></header>
       <div className="ce-form ce-form--stack">
+        <div className={`ce-field ce-cust${mobileBad ? ' is-bad' : ''}`}>
+          <span>Mobile / WhatsApp <em>*</em></span>
+          <span className="ce-input"><Phone size={15} aria-hidden="true" />
+            <input type="tel" inputMode="numeric" value={customer.mobile} placeholder="Type the number — customers are searched" maxLength={14} autoComplete="off"
+              aria-label="Customer mobile"
+              onChange={(e) => { setCustomer({ ...customer, mobile: e.target.value.replace(/[^\d+\s]/g, ''), known: null, posCode: '' }); setCustOpen(true); }}
+              onFocus={() => setCustOpen(true)}
+              onBlur={() => { setCustOpen(false); setTouched((t) => ({ ...t, mobile: true })); }}
+              onKeyDown={(e) => { if (e.key === 'Escape') setCustOpen(false); if (e.key === 'Enter' && custHits.length) { e.preventDefault(); pickCustomer(custHits[0]); } }} />
+            {custBusy && <span className="ce-spinner" aria-label="Searching customers" />}
+          </span>
+          {custOpen && custHits.length > 0 && (
+            <div className="ce-cust__drop" role="listbox" aria-label="Customers">
+              {custHits.map((h) => (
+                <div key={`${h.source}|${h.mobile}|${h.pos_customer_code || ''}`} role="option" aria-selected="false" className="ce-cust__row"
+                  onMouseDown={(e) => e.preventDefault()} onClick={() => pickCustomer(h)}>
+                  <span className="ce-cust__name">{h.customer_name}</span>
+                  <span className="ce-mono">{h.mobile || '—'}</span>
+                  <span className="ce-faint">{h.source === 'POS' ? `POS · ${h.store_name || ''}` : 'Our list'}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {mobileBad ? <small className="ce-bad">Needs at least 10 digits.</small>
+            : customer.known ? <small className="ce-good">Existing customer · {customer.known.source === 'POS' ? `store POS customer${customer.known.store ? ` (${customer.known.store})` : ''}` : 'in our customer list'}</small>
+              : mobileOk && !custBusy ? <small className="ce-muted">New customer — saved to our customer list with this enquiry.</small>
+                : <small className="ce-muted">Type 4+ digits to find a customer; used for the WhatsApp when the product arrives.</small>}
+        </div>
         <label className={`ce-field${nameBad ? ' is-bad' : ''}`}>
           <span>Customer name <em>*</em></span>
           <span className="ce-input"><User size={15} aria-hidden="true" />
@@ -706,15 +836,6 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
               onBlur={() => setTouched((t) => ({ ...t, name: true }))} />
           </span>
           {nameBad && <small className="ce-bad">Enter the customer’s name.</small>}
-        </label>
-        <label className={`ce-field${mobileBad ? ' is-bad' : ''}`}>
-          <span>Mobile / WhatsApp <em>*</em></span>
-          <span className="ce-input"><Phone size={15} aria-hidden="true" />
-            <input type="tel" inputMode="numeric" value={customer.mobile} placeholder="10-digit number" maxLength={14} autoComplete="off"
-              onChange={(e) => setCustomer({ ...customer, mobile: e.target.value.replace(/[^\d+\s]/g, '') })}
-              onBlur={() => setTouched((t) => ({ ...t, mobile: true }))} />
-          </span>
-          {mobileBad ? <small className="ce-bad">Needs at least 10 digits.</small> : <small className="ce-muted">Used for the WhatsApp message when the product arrives.</small>}
         </label>
         <div className="ce-form__row">
           <label className="ce-field">
@@ -792,8 +913,12 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
         </ul>
       )}
       <div className="ce-summary__btns">
-        <button type="button" className="ce-btn ce-btn--primary ce-btn--lg" disabled={!canSave} onClick={() => save(false)} title="Ctrl+S">
+        <button type="button" className="ce-btn ce-btn--primary ce-btn--lg" disabled={!canSave} onClick={() => save(false, false)} title="Ctrl+S">
           <Save size={16} aria-hidden="true" /> {saving ? 'Saving…' : 'Save enquiry'}
+        </button>
+        <button type="button" className="ce-btn ce-btn--lg" disabled={!canSave} onClick={() => save(false, true)}
+          title="Save, then put every product on the store’s current order (Remarks: Customer Enquiry). Followed until received.">
+          <ShoppingCart size={16} aria-hidden="true" /> Save &amp; add to order
         </button>
         <button type="button" className="ce-btn" onClick={clearAll} disabled={saving || !dirty}>
           <Eraser size={15} aria-hidden="true" /> Clear
@@ -833,6 +958,26 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
       )}
 
       {dups && <DuplicateDialog matches={dups} busy={saving} onCancel={() => setDups(null)} onConfirm={() => save(true)} />}
+      {orderAsk && (
+        <OrderConfirmDialog
+          lines={orderAsk.lines}
+          busy={saving}
+          onCancel={() => setOrderAsk(null)}
+          onConfirm={async () => {
+            const ask = orderAsk;
+            setSaving(true);
+            try {
+              const r = await orderEnquiry(ask.enquiryId, { confirm: true, itemIds: ask.lines.map((l) => l.item_id) });
+              setMessage({ tone: 'ok', text: `Order: ${orderSummary(r.results || []).text}.` });
+              onSaved?.();
+            } catch (e) {
+              setMessage({ tone: 'bad', text: e?.message || 'Could not link to the order.' });
+            } finally {
+              setSaving(false); setOrderAsk(null);
+            }
+          }}
+        />
+      )}
       {webAsk && (
         <WebOrderAsk
           ask={webAsk}
@@ -938,6 +1083,18 @@ function EnquiryCard({ enq, canAssign, onChange, storeCode, suppliers, tenantId,
   const [check, setCheck] = useState(null);
   const [showHist, setShowHist] = useState(false);
   const [histKey, setHistKey] = useState(0);
+  const [orderAsk, setOrderAsk] = useState(null);
+
+  // Put lines on the store's current order; lines already ordered from a
+  // supplier are asked about first, then linked.
+  const order = (fn) => run(async () => {
+    const r = await fn();
+    const sum = orderSummary(r.results || []);
+    if (sum.confirm.length) setOrderAsk(sum.confirm);
+    setTimeout(() => setNote(`Order: ${sum.text}`), 0);
+    return r.enquiry;
+  });
+  const orderable = enq.items.filter((i) => canOrder(i, enq));
 
   const run = async (fn) => {
     setBusy(true); setNote('');
@@ -968,9 +1125,26 @@ function EnquiryCard({ enq, canAssign, onChange, storeCode, suppliers, tenantId,
             <tr key={i.item_id}>
               <td>{i.product_name}{i.is_new_product ? <span className="ce-chip ce-chip--new">New</span> : null}</td>
               <td className="r">{num(i.loose_qty)} loose</td>
-              <td><Chip status={i.status} />{i.supplier_name ? <div className="ce-muted">{i.supplier_name}{i.assigned_by ? ` · ${i.assigned_by}` : ''}</div> : null}</td>
+              <td>
+                <Chip status={i.status} />
+                {i.supplier_name ? <div className="ce-muted">{i.supplier_name}{i.assigned_by ? ` · ${i.assigned_by}` : ''}</div> : null}
+                {i.order_state && (
+                  <div className={`ce-order-state ce-order-state--${String(i.order_state).toLowerCase()}`} title={i.order_note || ''}>
+                    <ShoppingCart size={12} aria-hidden="true" /> {ORDER_STATE_LABEL[i.order_state] || i.order_state}
+                    {i.order_packs ? ` · ${num(i.order_packs)} pack${num(i.order_packs) === 1 ? '' : 's'}` : ''}
+                    {i.carry_count ? ` · carried ${i.carry_count}×` : ''}
+                    {i.grn_no ? ` · GRN ${i.grn_no}` : ''}
+                  </div>
+                )}
+              </td>
               <td className="r">
                 <button type="button" className="ce-btn" onClick={() => setCheck(i)}>Check</button>
+                {canOrder(i, enq) && (
+                  <button type="button" className="ce-btn" disabled={busy} title="Put this product on the store’s current order (Remarks: Customer Enquiry)"
+                    onClick={() => order(() => orderEnquiryItem(i.item_id))}>
+                    <ShoppingCart size={13} aria-hidden="true" /> {i.order_state === 'REJECTED' ? 'Order again' : 'Add to order'}
+                  </button>
+                )}
                 {canAssign && i.status !== 'RECEIVED' && <button type="button" className="ce-btn" disabled={busy} onClick={() => setAssign(i)}>Assign order</button>}
                 {i.status !== 'RECEIVED' && i.status !== 'CANCELLED' && <button type="button" className="ce-btn ce-btn--primary" disabled={busy} onClick={() => run(() => setEnquiryItemStatus(i.item_id, 'RECEIVED'))}>Received</button>}
               </td>
@@ -979,6 +1153,11 @@ function EnquiryCard({ enq, canAssign, onChange, storeCode, suppliers, tenantId,
         </tbody>
       </table>
       <div className="ce-actions">
+        {orderable.length > 1 && (
+          <button type="button" className="ce-btn ce-btn--primary" disabled={busy} onClick={() => order(() => orderEnquiry(enq.enquiry_id))}>
+            <ShoppingCart size={14} aria-hidden="true" /> Add all to order ({orderable.length})
+          </button>
+        )}
         {received > 0 && <button type="button" className="ce-btn" disabled={busy} onClick={() => run(() => notifyEnquiryCustomer(enq.enquiry_id).then((r) => { setNote(`WhatsApp: ${r.result}`); return r.enquiry; }))}>Send WhatsApp to customer</button>}
         {enq.status !== 'CLOSED' && enq.status !== 'CANCELLED' && (
           <>
@@ -991,6 +1170,14 @@ function EnquiryCard({ enq, canAssign, onChange, storeCode, suppliers, tenantId,
         {note && <span className="ce-note">{note}</span>}
       </div>
       {showHist && <MessageHistory tenantId={tenantId} enq={enq} refreshKey={histKey} />}
+      {orderAsk && (
+        <OrderConfirmDialog
+          lines={orderAsk}
+          busy={busy}
+          onCancel={() => setOrderAsk(null)}
+          onConfirm={() => { const ids = orderAsk.map((l) => l.item_id); setOrderAsk(null); order(() => orderEnquiry(enq.enquiry_id, { confirm: true, itemIds: ids })); }}
+        />
+      )}
       {check && (
         <CheckPanel
           tenantId={tenantId}
@@ -1142,6 +1329,143 @@ function Report({ auth }) {
   );
 }
 
+// ---- customer order tracking --------------------------------------------------
+
+const STAGE_LABEL = {
+  NOT_ORDERED: 'Not ordered', IN_ORDER: 'In order list', ORDERED: 'Ordered', REJECTED: 'Set to 0 on order',
+  NO_CODE: 'Not in product list', RECEIVED: 'Received — not bought yet', SOLD: 'Bought by customer',
+  CLOSED: 'Closed', CANCELLED: 'Cancelled',
+};
+const STAGE_TONE = {
+  NOT_ORDERED: 'new', IN_ORDER: 'open', ORDERED: 'ordered', REJECTED: 'cancelled', NO_CODE: 'new',
+  RECEIVED: 'available', SOLD: 'received', CLOSED: 'closed', CANCELLED: 'cancelled',
+};
+const daysAgo = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10); };
+
+function Tracking({ auth, admin }) {
+  const { tenantId, storeId, stores } = auth;
+  const tenantStores = stores.filter((s) => String(s.tenant_id) === String(tenantId));
+  const [f, setF] = useState({ store_id: admin ? '' : storeId, stage: 'WAITING', date_from: daysAgo(30), date_to: today(), q: '' });
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!admin) setF((cur) => ({ ...cur, store_id: storeId })); }, [admin, storeId]);
+
+  const load = useCallback(() => {
+    setBusy(true);
+    enquiryTracking({ tenant_id: tenantId, ...f })
+      .then((r) => { setData(r); setError(''); })
+      .catch((e) => setError(e?.message || 'Could not load the tracking report.'))
+      .finally(() => setBusy(false));
+  }, [tenantId, f]);
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const exportCsv = () => {
+    const head = ['Enquiry', 'Date', 'Store', 'Customer', 'Mobile', 'Product', 'Loose qty', 'Packs', 'Stage', 'Waiting (d h)', 'Waiting minutes',
+      'Ordered at', 'To order', 'Supplier', 'Ordered from supplier', 'Received at', 'GRN', 'Supply time', 'Bought at', 'Bill', 'Received → bought', 'Carried', 'Advance', 'Note'];
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const body = (data?.lines || []).map((l) => [
+      l.enquiry_no, l.created_at, l.store_name, l.customer_name, l.mobile, l.product_name, l.loose_qty, l.order_packs, STAGE_LABEL[l.stage] || l.stage,
+      duration(l.wait_minutes), l.wait_minutes, l.order_requested_at, duration(l.to_order_minutes), l.supplier_name, l.order_placed_at,
+      l.received_at, l.grn_no, duration(l.supply_minutes), l.sold_at, l.sale_bill, duration(l.to_sale_minutes), l.carry_count, l.advance_amount, l.order_note,
+    ].map(esc).join(','));
+    const url = URL.createObjectURL(new Blob([[head.map(esc).join(','), ...body].join('\r\n')], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = `customer-order-tracking-${today()}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const s = data?.summary;
+  return (
+    <div className="ce-report">
+      <div className="ce-filters">
+        {admin && (
+          <select value={f.store_id} onChange={(e) => setF({ ...f, store_id: e.target.value })} aria-label="Store">
+            <option value="">All stores</option>
+            {tenantStores.map((st) => <option key={st.store_id} value={st.store_id}>{st.store_name}</option>)}
+          </select>
+        )}
+        <select value={f.stage} onChange={(e) => setF({ ...f, stage: e.target.value })} aria-label="Stage">
+          <option value="WAITING">Waiting for stock</option>
+          <option value="">All stages</option>
+          {Object.entries(STAGE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+        <input type="date" value={f.date_from} onChange={(e) => setF({ ...f, date_from: e.target.value })} aria-label="From" />
+        <input type="date" value={f.date_to} onChange={(e) => setF({ ...f, date_to: e.target.value })} aria-label="To" />
+        <input type="text" value={f.q} placeholder="Customer / mobile / product" onChange={(e) => setF({ ...f, q: e.target.value })} />
+        <button type="button" className="ce-btn ce-btn--primary" onClick={load} disabled={busy}>{busy ? 'Loading…' : 'Show'}</button>
+        <button type="button" className="ce-btn" onClick={exportCsv} disabled={!data?.lines?.length}>Export CSV</button>
+      </div>
+      {error && <div className="ce-bad">{error}</div>}
+      {s && (
+        <>
+          <div className="ce-tiles">
+            <div className="ce-tile ce-tile--warn"><b>{s.waiting}</b><span>Waiting for stock</span></div>
+            <div className="ce-tile"><b>{duration(s.oldest_wait_minutes)}</b><span>Longest wait</span></div>
+            <div className="ce-tile"><b>{duration(s.avg_wait_minutes_open)}</b><span>Avg wait (still waiting)</span></div>
+            <div className="ce-tile"><b>{duration(s.avg_receive_minutes)}</b><span>Avg enquiry → received</span></div>
+            <div className="ce-tile"><b>{duration(s.avg_supply_minutes)}</b><span>Avg order → received</span></div>
+            <div className="ce-tile"><b>{s.received}</b><span>Received</span></div>
+            <div className="ce-tile"><b>{s.sold}{s.received ? <small> · {Math.round((s.sold / s.received) * 100)}%</small> : null}</b><span>Bought by customer</span></div>
+            <div className="ce-tile"><b>{duration(s.avg_to_sale_minutes)}</b><span>Avg received → bought</span></div>
+            <div className="ce-tile"><b>₹{money(s.advance_waiting)}</b><span>Advance on waiting</span></div>
+          </div>
+          <div className="ce-tiles">
+            {s.waiting_buckets.map((b) => <div className="ce-tile ce-tile--sm" key={b.key}><b>{b.lines}</b><span>Waiting {b.label}</span></div>)}
+            {Object.entries(s.by_stage).filter(([, v]) => v).map(([k, v]) => (
+              <button type="button" key={k} className={`ce-tile ce-tile--sm ce-tile--btn${f.stage === k ? ' is-on' : ''}`} onClick={() => setF({ ...f, stage: f.stage === k ? '' : k })}>
+                <b>{v}</b><span>{STAGE_LABEL[k] || k}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {data && (
+        <div className="ce-scroll">
+          <table className="ce-table ce-track">
+            <thead>
+              <tr>
+                <th>#</th><th>Enquiry date</th><th>Store</th><th>Customer</th><th>Product</th><th className="r">Loose</th><th className="r">Packs</th>
+                <th>Stage</th><th className="r">Waiting</th><th>Order</th><th>Received</th><th>Customer bought</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.lines.map((l) => (
+                <tr key={l.item_id}>
+                  <td>{l.enquiry_no}</td>
+                  <td>{when(l.created_at)}</td>
+                  <td>{l.store_name}</td>
+                  <td>{l.customer_name}<div className="ce-muted">{l.mobile}</div></td>
+                  <td>{l.product_name}{l.is_new_product ? <span className="ce-chip ce-chip--new">New</span> : null}</td>
+                  <td className="r ce-num">{num(l.loose_qty)}</td>
+                  <td className="r ce-num">{l.order_packs ? num(l.order_packs) : '–'}</td>
+                  <td><span className={`ce-chip ce-chip--${STAGE_TONE[l.stage] || 'open'}`} title={l.order_note || ''}>{STAGE_LABEL[l.stage] || l.stage}</span></td>
+                  <td className={`r ce-num ${['NOT_ORDERED', 'IN_ORDER', 'ORDERED', 'REJECTED', 'NO_CODE'].includes(l.stage) && l.wait_minutes >= 2880 ? 'ce-bad' : ''}`}
+                    title={`${num(l.wait_minutes)} minutes`}>
+                    {duration(l.wait_minutes)}
+                  </td>
+                  <td>
+                    {l.order_requested_at ? <>{when(l.order_requested_at)}<div className="ce-muted">after {duration(l.to_order_minutes)}{l.carry_count ? ` · carried ${l.carry_count}×` : ''}</div></> : <span className="ce-faint">–</span>}
+                    {l.supplier_name ? <div className="ce-muted"><Truck size={11} aria-hidden="true" /> {l.supplier_name}{l.order_placed_at ? ` · ${when(l.order_placed_at)}` : ''}</div> : null}
+                  </td>
+                  <td>
+                    {l.received_at ? <>{when(l.received_at)}<div className="ce-muted">{l.grn_no ? `GRN ${l.grn_no}` : (l.received_source === 'MANUAL' ? 'marked by hand' : '')}{l.supply_minutes != null ? ` · supply ${duration(l.supply_minutes)}` : ''}</div></> : <span className="ce-faint">–</span>}
+                  </td>
+                  <td>
+                    {l.sold_at ? <>{when(l.sold_at)}<div className="ce-muted">bill {l.sale_bill}{l.sale_qty ? ` · ${num(l.sale_qty)}` : ''} · {duration(l.to_sale_minutes)} after</div></>
+                      : l.received_at ? <span className="ce-warn">Not yet · {duration(l.since_received_minutes)}</span> : <span className="ce-faint">–</span>}
+                  </td>
+                </tr>
+              ))}
+              {!data.lines.length && <tr><td colSpan={12} className="ce-muted">No enquiry lines for this filter.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---- page ---------------------------------------------------------------------
 
 export function CustomerEnquiryPage() {
@@ -1150,7 +1474,7 @@ export function CustomerEnquiryPage() {
   const canAssign = isPmUser(auth.user);
   const [tab, setTab] = useState('new');
   const [refreshKey, setRefreshKey] = useState(0);
-  const tabs = useMemo(() => [['new', 'New enquiry'], ['list', 'Enquiries'], ...(admin ? [['report', 'Report (admin)']] : [])], [admin]);
+  const tabs = useMemo(() => [['new', 'New enquiry'], ['list', 'Enquiries'], ['tracking', 'Order tracking'], ...(admin ? [['report', 'Report (admin)']] : [])], [admin]);
 
   return (
     <PageLayout
@@ -1163,9 +1487,10 @@ export function CustomerEnquiryPage() {
           <button key={id} type="button" role="tab" aria-selected={tab === id} className={`ce-tab${tab === id ? ' is-on' : ''}`} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
-      {!auth.storeId && tab !== 'report' ? <div className="ce-muted">Select a store to take enquiries.</div> : null}
+      {!auth.storeId && tab !== 'report' && !(tab === 'tracking' && admin) ? <div className="ce-muted">Select a store to take enquiries.</div> : null}
       {tab === 'new' && auth.storeId ? <NewEnquiry auth={auth} canAssign={canAssign} onSaved={() => setRefreshKey((k) => k + 1)} onViewList={() => setTab('list')} /> : null}
       {tab === 'list' && auth.storeId ? <EnquiryList auth={auth} canAssign={canAssign} refreshKey={refreshKey} /> : null}
+      {tab === 'tracking' && (admin || auth.storeId) ? <Tracking auth={auth} admin={admin} /> : null}
       {tab === 'report' && admin ? <Report auth={auth} /> : null}
     </PageLayout>
   );

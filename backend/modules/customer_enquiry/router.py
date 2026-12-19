@@ -24,10 +24,12 @@ from config.database import get_connection
 from dependencies.auth import get_current_user
 from dependencies.store_scope import assert_tenant_access, has_unrestricted_scope, is_super_admin
 
+from . import customers, order_link
+
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/customer-enquiry", tags=["Customer Enquiry"])
 
-ITEM_STATUSES = ("PENDING", "AVAILABLE", "ORDERED", "RECEIVED", "CANCELLED")
+ITEM_STATUSES = ("PENDING", "AVAILABLE", "QUEUED", "ORDERED", "RECEIVED", "CANCELLED")
 ENQUIRY_STATUSES = ("OPEN", "RECEIVED", "NOTIFIED", "CLOSED", "CANCELLED")
 
 _SCHEMA = """
@@ -95,8 +97,12 @@ def _db():
     if not _schema_ready:
         with _schema_lock:
             if not _schema_ready:
-                conn.cursor().execute(_SCHEMA)
+                cur = conn.cursor()
+                cur.execute(_SCHEMA)
+                customers.ensure_schema(cur)
+                cur.execute(order_link.ITEM_COLUMNS)
                 conn.commit()
+                customers.ensure_customer_sync(conn)
                 _schema_ready = True
     return conn
 
@@ -123,10 +129,7 @@ def _actor(user):
 
 
 def clean_mobile(value):
-    digits = re.sub(r"\D", "", str(value or ""))
-    if len(digits) == 12 and digits.startswith("91"):
-        digits = digits[2:]
-    return digits
+    return customers.clean_mobile(value)
 
 
 def _num(value, default=0.0):
@@ -241,14 +244,21 @@ def create_enquiry(body: dict, user: dict = Depends(get_current_user)):
         dups = find_duplicates(cur, tenant_id, name, mobile, items)
         if dups and not body.get("confirm_duplicate"):
             return {"status": "duplicate", "matches": dups}
+        store_id = str(body.get("store_id") or "") or None
+        store_name = str(body.get("store_name") or "")[:200]
+        pos_code = str(body.get("pos_customer_code") or "").strip()[:30] or None
+        # Every enquiry's customer is kept in our customer list (owner
+        # 2026-12-19: not found in the POS master -> saved automatically).
+        customer_id = customers.upsert(cur, tenant_id, mobile, name, store_id, store_name, pos_code, _actor(user))
         row = cur.execute(
             "INSERT INTO dbo.customer_enquiry (tenant_id, store_id, store_name, customer_name, mobile, "
-            "advance_amount, advance_note, notes, created_by) "
+            "advance_amount, advance_note, notes, created_by, customer_id, pos_customer_code) "
             "OUTPUT CAST(INSERTED.enquiry_id AS VARCHAR(36)) "
-            "VALUES (TRY_CAST(? AS uniqueidentifier), TRY_CAST(? AS uniqueidentifier), ?, ?, ?, ?, ?, ?, ?)",
-            tenant_id, str(body.get("store_id") or "") or None, str(body.get("store_name") or "")[:200],
+            "VALUES (TRY_CAST(? AS uniqueidentifier), TRY_CAST(? AS uniqueidentifier), ?, ?, ?, ?, ?, ?, ?, "
+            "TRY_CAST(? AS uniqueidentifier), ?)",
+            tenant_id, store_id, store_name,
             name[:200], mobile, advance, str(body.get("advance_note") or "")[:200],
-            str(body.get("notes") or "")[:500], _actor(user),
+            str(body.get("notes") or "")[:500], _actor(user), customer_id, pos_code,
         ).fetchone()
         enquiry_id = row[0]
         for it in items:
@@ -257,7 +267,27 @@ def create_enquiry(body: dict, user: dict = Depends(get_current_user)):
                 "VALUES (TRY_CAST(? AS uniqueidentifier), ?, ?, ?, ?)",
                 enquiry_id, it["product_code"], it["product_name"][:300], it["is_new_product"], it["loose_qty"])
         conn.commit()
-        return {"status": "created", "enquiry": _load(cur, [enquiry_id])[0], "duplicates": len(dups)}
+        enquiry = _load(cur, [enquiry_id])[0]
+    finally:
+        conn.close()
+    out = {"status": "created", "enquiry": enquiry, "duplicates": len(dups)}
+    if body.get("order_now"):
+        # "Save & order": every line straight onto the store's current order.
+        # A product already ordered from a supplier is not linked silently --
+        # the screen asks, then calls /order again with confirm.
+        try:
+            out["order_results"] = order_link.order_items([i["item_id"] for i in enquiry["items"]], _actor(user))
+        except Exception as exc:  # noqa: BLE001 - the enquiry itself is saved
+            logger.exception("[CUSTOMER_ENQUIRY] order on save failed for %s", enquiry_id)
+            out["order_error"] = str(exc)
+        out["enquiry"] = _reload(enquiry_id)
+    return out
+
+
+def _reload(enquiry_id):
+    conn = _db()
+    try:
+        return _load(conn.cursor(), [enquiry_id])[0]
     finally:
         conn.close()
 
@@ -294,6 +324,7 @@ def list_enquiries(tenant_id: str, store_id: str = "", status: str = "", date_fr
         raise HTTPException(status_code=400, detail="store_id is required.")
     where, params = _filters(tenant_id, store_id, status, date_from, date_to, q)
     conn = _db()
+    _follow(tenant_id, store_id)
     try:
         cur = conn.cursor()
         ids = [str(r[0]) for r in cur.execute(
@@ -384,6 +415,12 @@ def update_enquiry(enquiry_id: str, body: dict, user: dict = Depends(get_current
                 raise HTTPException(status_code=400, detail="Status can be set to OPEN, CLOSED or CANCELLED.")
             sets.append("status = ?")
             params.append(status)
+            if status == "CANCELLED":
+                for (queued_id,) in cur.execute(
+                        "SELECT CAST(item_id AS VARCHAR(36)) FROM dbo.customer_enquiry_item "
+                        "WHERE enquiry_id = TRY_CAST(? AS uniqueidentifier) AND order_state = 'QUEUED'",
+                        enquiry_id).fetchall():
+                    order_link.withdraw_item(queued_id)
         if sets:
             cur.execute(f"UPDATE dbo.customer_enquiry SET {', '.join(sets)} WHERE enquiry_id = TRY_CAST(? AS uniqueidentifier)",
                         *params, enquiry_id)
@@ -436,10 +473,15 @@ def set_item_status(item_id: str, body: dict, user: dict = Depends(get_current_u
         cur = conn.cursor()
         enquiry_id = _item_enquiry(cur, item_id)
         _enquiry_for(cur, enquiry_id, user)
+        if status == "CANCELLED":
+            # Still waiting on the current order: take its packs off again.
+            order_link.withdraw_item(item_id)
         cur.execute(
             "UPDATE dbo.customer_enquiry_item SET status = ?, "
-            "received_at = CASE WHEN ? = 'RECEIVED' THEN SYSDATETIME() ELSE NULL END "
-            "WHERE item_id = TRY_CAST(? AS uniqueidentifier)", status, status, item_id)
+            "received_at = CASE WHEN ? = 'RECEIVED' THEN SYSDATETIME() ELSE NULL END, "
+            "received_source = CASE WHEN ? = 'RECEIVED' THEN 'MANUAL' ELSE NULL END, "
+            "order_state = CASE WHEN ? = 'RECEIVED' AND order_state IS NOT NULL THEN 'DONE' ELSE order_state END "
+            "WHERE item_id = TRY_CAST(? AS uniqueidentifier)", status, status, status, status, item_id)
         live = cur.execute(
             "SELECT COUNT(*), SUM(CASE WHEN status = 'RECEIVED' THEN 1 ELSE 0 END) FROM dbo.customer_enquiry_item "
             "WHERE enquiry_id = TRY_CAST(? AS uniqueidentifier) AND status <> 'CANCELLED'", enquiry_id).fetchone()
@@ -735,4 +777,225 @@ def check_product(tenant_id: str, product_name: str, store_id: str = "", product
         "stores": stores,
         "suppliers": suppliers,
         "suggested": {k: best[k] for k in ("supplier_code", "supplier_name", "margin_pct", "store_name")} if best else None,
+    }
+
+
+# ---- customers ------------------------------------------------------------------
+
+@router.get("/customers")
+def search_customers(tenant_id: str, q: str, store_id: str = "", user: dict = Depends(get_current_user)):
+    """Customer lookup for a new enquiry: mobile (4+ digits) or name, in our
+    customer list and the store POS Customers master (Phone / CPPhone /
+    WhatsAppNumber), this tenant only."""
+    assert_tenant_access(user, tenant_id)
+    conn = _db()
+    try:
+        return {"items": customers.search(conn.cursor(), tenant_id, q, store_id or None)}
+    finally:
+        conn.close()
+
+
+# ---- order (store's current order) --------------------------------------------------
+
+def _follow(tenant_id, store_id=""):
+    """Bring order / GRN / sale state up to date before a read (at most once a
+    minute per store) and send the WhatsApp of enquiries that just came in."""
+    try:
+        for enquiry_id in order_link.refresh_throttled(tenant_id, store_id or None):
+            _notify_async(enquiry_id)
+    except Exception:  # noqa: BLE001 - the list must still load
+        logger.exception("[CUSTOMER_ENQUIRY] follow-up before read failed")
+
+
+def _order(item_ids, body, user):
+    try:
+        results = order_link.order_items(item_ids, _actor(user), confirm_placed=bool(body.get("confirm")))
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[CUSTOMER_ENQUIRY] order failed")
+        raise HTTPException(status_code=502, detail=f"Could not reach the store's order: {exc}") from exc
+    return results
+
+
+@router.post("/items/{item_id}/order")
+def order_item(item_id: str, body: dict | None = None, user: dict = Depends(get_current_user)):
+    """Put one enquiry line on the store's current order. confirm=true links
+    it to an order already placed with a supplier."""
+    conn = _db()
+    try:
+        cur = conn.cursor()
+        enquiry_id = _item_enquiry(cur, item_id)
+        _enquiry_for(cur, enquiry_id, user)
+    finally:
+        conn.close()
+    results = _order([item_id], body or {}, user)
+    return {"results": results, "enquiry": _reload(enquiry_id)}
+
+
+@router.post("/{enquiry_id}/order")
+def order_enquiry(enquiry_id: str, body: dict | None = None, user: dict = Depends(get_current_user)):
+    """Every open line of the enquiry onto the store's current order (or only
+    body.item_ids)."""
+    conn = _db()
+    try:
+        cur = conn.cursor()
+        _enquiry_for(cur, enquiry_id, user)
+        ids = [str(r[0]) for r in cur.execute(
+            "SELECT CAST(item_id AS VARCHAR(36)) FROM dbo.customer_enquiry_item WHERE enquiry_id = TRY_CAST(? AS uniqueidentifier) "
+            "AND status NOT IN ('RECEIVED', 'CANCELLED') AND ISNULL(order_state, '') NOT IN ('QUEUED', 'PLACED', 'DONE')",
+            enquiry_id).fetchall()]
+    finally:
+        conn.close()
+    wanted = {str(i).lower() for i in ((body or {}).get("item_ids") or [])}
+    if wanted:
+        ids = [i for i in ids if i.lower() in wanted]
+    results = _order(ids, body or {}, user) if ids else []
+    return {"results": results, "enquiry": _reload(enquiry_id)}
+
+
+@router.get("/order-lines")
+def order_lines(store_code: str, tenant_id: str = "", user: dict = Depends(get_current_user)):
+    """Procurement's 'Customer enquiry' filter: the store's enquiry lines that
+    are on its current order or ordered and not received yet, by product code."""
+    from modules.legacy_order import database as legacy_db
+    tenant_id = tenant_id or legacy_db.platform_tenant_id_by_store_name(store_code) or ""
+    if not tenant_id:
+        return {"items": []}
+    assert_tenant_access(user, tenant_id)
+    conn = _db()
+    try:
+        cur = conn.cursor()
+        store_id = cur.execute(
+            "SELECT TOP 1 CAST(store_id AS VARCHAR(36)) FROM dbo.stores WHERE store_code = ? "
+            "AND tenant_id = TRY_CAST(? AS uniqueidentifier)", store_code, tenant_id).fetchone()
+    finally:
+        conn.close()
+    _follow(tenant_id, store_id[0] if store_id else "")
+    conn = _db()
+    try:
+        rows = _rows(conn.cursor().execute(
+            "SELECT i.product_code, i.product_name, i.loose_qty, i.order_packs, i.order_state, i.order_id, i.carry_count, "
+            "i.supplier_name, i.order_requested_at, e.enquiry_no, e.customer_name, e.mobile, e.created_at "
+            "FROM dbo.customer_enquiry_item i JOIN dbo.customer_enquiry e ON e.enquiry_id = i.enquiry_id "
+            "WHERE i.order_store = ? AND e.tenant_id = TRY_CAST(? AS uniqueidentifier) "
+            "AND i.order_state IN ('QUEUED', 'PLACED') AND i.status NOT IN ('RECEIVED', 'CANCELLED') "
+            "AND e.status NOT IN ('CLOSED', 'CANCELLED') ORDER BY e.created_at",
+            store_code, tenant_id))
+    finally:
+        conn.close()
+    by_code = {}
+    for r in rows:
+        _iso(r)
+        code = order_link._code_int(r["product_code"])
+        if not code:
+            continue
+        g = by_code.setdefault(code, {"product_code": code, "product_name": r["product_name"], "packs": 0.0,
+                                      "loose_qty": 0.0, "customers": [], "state": r["order_state"]})
+        g["packs"] += float(r["order_packs"] or 0)
+        g["loose_qty"] += float(r["loose_qty"] or 0)
+        g["customers"].append({"enquiry_no": r["enquiry_no"], "customer_name": r["customer_name"], "mobile": r["mobile"],
+                               "loose_qty": r["loose_qty"], "since": r["created_at"], "carried": r["carry_count"]})
+        if r["order_state"] == "QUEUED":
+            g["state"] = "QUEUED"
+    return {"items": list(by_code.values())}
+
+
+# ---- tracking report ------------------------------------------------------------------
+
+_STAGE_SQL = """
+CASE WHEN i.status = 'CANCELLED' OR e.status = 'CANCELLED' THEN 'CANCELLED'
+     WHEN i.sold_at IS NOT NULL THEN 'SOLD'
+     WHEN i.status = 'RECEIVED' THEN 'RECEIVED'
+     WHEN i.order_state = 'PLACED' OR i.status = 'ORDERED' THEN 'ORDERED'
+     WHEN i.order_state = 'QUEUED' THEN 'IN_ORDER'
+     WHEN i.order_state = 'REJECTED' THEN 'REJECTED'
+     WHEN i.order_state = 'NO_CODE' THEN 'NO_CODE'
+     WHEN e.status = 'CLOSED' THEN 'CLOSED'
+     ELSE 'NOT_ORDERED' END
+"""
+
+STAGES = ("NOT_ORDERED", "IN_ORDER", "ORDERED", "REJECTED", "NO_CODE", "RECEIVED", "SOLD", "CLOSED", "CANCELLED")
+WAITING_STAGES = ("NOT_ORDERED", "IN_ORDER", "ORDERED", "REJECTED", "NO_CODE")
+_BUCKETS = (("lt1d", "Under 24 h", 0, 24 * 60), ("d1", "1–2 days", 24 * 60, 48 * 60), ("d2", "2–3 days", 48 * 60, 72 * 60),
+            ("d3", "3–7 days", 72 * 60, 7 * 24 * 60), ("gt7d", "Over 7 days", 7 * 24 * 60, None))
+
+
+@router.get("/tracking")
+def tracking(tenant_id: str, store_id: str = "", date_from: str = "", date_to: str = "", stage: str = "",
+             q: str = "", user: dict = Depends(get_current_user)):
+    """Customer order tracking, one row per enquiry line: where it is (not
+    ordered / in the order list / ordered / received / bought by the
+    customer), how long the customer has waited for stock (minutes, shown as
+    days + hours) and how long each step took."""
+    assert_tenant_access(user, tenant_id)
+    if not is_admin(user) and not store_id:
+        raise HTTPException(status_code=400, detail="store_id is required.")
+    _follow(tenant_id, store_id)
+    where, params = _filters(tenant_id, store_id, "", date_from, date_to, q)
+    stage = (stage or "").upper()
+    conn = _db()
+    try:
+        lines = [_iso(r) for r in _rows(conn.cursor().execute(
+            f"""
+            SELECT TOP 5000 * FROM (
+              SELECT e.enquiry_no, CAST(e.enquiry_id AS VARCHAR(36)) AS enquiry_id, CAST(i.item_id AS VARCHAR(36)) AS item_id,
+                     e.store_name, e.customer_name, e.mobile, e.advance_amount, e.status AS enquiry_status,
+                     e.created_by, e.created_at, e.notified_at, e.pos_customer_code,
+                     i.product_code, i.product_name, i.is_new_product, i.loose_qty, i.status AS item_status,
+                     i.order_state, i.order_store, i.order_packs, i.order_id, i.carry_count, i.order_note,
+                     i.order_requested_at, i.order_requested_by, i.order_placed_at,
+                     i.supplier_name, i.assigned_at, i.received_at, i.received_source, i.grn_no,
+                     i.sold_at, i.sale_bill, i.sale_qty,
+                     {_STAGE_SQL} AS stage,
+                     DATEDIFF(minute, e.created_at, COALESCE(i.received_at, SYSDATETIME())) AS wait_minutes,
+                     DATEDIFF(minute, e.created_at, i.order_requested_at) AS to_order_minutes,
+                     DATEDIFF(minute, i.order_requested_at, i.order_placed_at) AS to_supplier_minutes,
+                     DATEDIFF(minute, COALESCE(i.order_placed_at, i.order_requested_at, i.assigned_at), i.received_at) AS supply_minutes,
+                     DATEDIFF(minute, i.received_at, i.sold_at) AS to_sale_minutes,
+                     DATEDIFF(minute, i.received_at, SYSDATETIME()) AS since_received_minutes
+              FROM dbo.customer_enquiry e
+              JOIN dbo.customer_enquiry_item i ON i.enquiry_id = e.enquiry_id
+              WHERE {where}
+            ) t
+            WHERE (? = '' OR t.stage = ? OR (? = 'WAITING' AND t.stage IN ({",".join("'" + s + "'" for s in WAITING_STAGES)})))
+            ORDER BY t.created_at DESC, t.enquiry_no DESC
+            """, *params, stage, stage, stage))]
+    finally:
+        conn.close()
+
+    by_stage = {s: 0 for s in STAGES}
+    buckets = {k: {"key": k, "label": label, "lines": 0} for k, label, _lo, _hi in _BUCKETS}
+    waiting = [l for l in lines if l["stage"] in WAITING_STAGES]
+    for l in lines:
+        by_stage[l["stage"]] = by_stage.get(l["stage"], 0) + 1
+    for l in waiting:
+        m = l["wait_minutes"] or 0
+        for k, _label, lo, hi in _BUCKETS:
+            if m >= lo and (hi is None or m < hi):
+                buckets[k]["lines"] += 1
+                break
+
+    def avg(key, rows):
+        vals = [r[key] for r in rows if r.get(key) is not None and r[key] >= 0]
+        return round(sum(vals) / len(vals)) if vals else None
+
+    got = [l for l in lines if l["stage"] in ("RECEIVED", "SOLD")]
+    sold = [l for l in lines if l["stage"] == "SOLD"]
+    return {
+        "lines": lines,
+        "summary": {
+            "lines": len(lines),
+            "customers": len({l["mobile"] for l in lines}),
+            "by_stage": by_stage,
+            "waiting": len(waiting),
+            "waiting_buckets": list(buckets.values()),
+            "oldest_wait_minutes": max((l["wait_minutes"] or 0 for l in waiting), default=None),
+            "avg_wait_minutes_open": avg("wait_minutes", waiting),
+            "avg_receive_minutes": avg("wait_minutes", got),
+            "avg_supply_minutes": avg("supply_minutes", got),
+            "avg_to_sale_minutes": avg("to_sale_minutes", sold),
+            "received": len(got),
+            "sold": len(sold),
+            "received_not_sold": len([l for l in got if l["stage"] == "RECEIVED"]),
+            "advance_waiting": sum(float(a or 0) for a in {l["enquiry_id"]: l["advance_amount"] for l in waiting}.values()),
+        },
     }

@@ -641,6 +641,18 @@ def _start_order_notice_drain_on_startup():
         print("[ORDER_NOTICE] drain failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_customer_enquiry_follow_on_startup():
+    # Customer Enquiry: carry unordered lines into new orders, detect GRNs
+    # (WhatsApp the customer) and customer sales every 10 minutes.
+    try:
+        from modules.customer_enquiry import order_link as customer_enquiry_order_link
+        customer_enquiry_order_link.start_background_loop()
+    except Exception:
+        import traceback
+        print("[CUSTOMER_ENQUIRY] follow-up loop failed to start:\n" + traceback.format_exc())
+
+
+@app.on_event('startup')
 def _start_legacy_morning_order_on_startup():
     # Morning auto order: one order per store per day once its agent is online
     # and today's bills are synced (off until enabled per tenant in Legacy

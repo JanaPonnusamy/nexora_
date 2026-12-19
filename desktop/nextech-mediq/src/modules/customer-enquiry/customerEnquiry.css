@@ -241,3 +241,28 @@
   .ce-search__grid > :nth-child(3), .ce-search__grid > :nth-child(5), .ce-search__grid > :nth-child(6) { display: none; }
   .ce-form__row, .ce-summary { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---- customer lookup (mobile) ---- */
+.ce-cust { position: relative; }
+.ce-cust__drop { position: absolute; z-index: 35; left: 0; right: 0; top: 62px; max-height: 260px; overflow: auto; background: var(--ntm-elevated); border: 1.5px solid var(--ntm-accent); border-radius: var(--ntm-radius-sm); box-shadow: var(--ntm-shadow); }
+.ce-cust__row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 7px 10px; cursor: pointer; font-size: 12.5px; color: var(--ntm-text-primary); border-bottom: 1px solid var(--ntm-border); }
+.ce-cust__row:last-child { border-bottom: 0; }
+.ce-cust__row:hover { background: var(--ntm-panel); color: var(--ntm-accent); }
+.ce-cust__name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- order state on an enquiry line ---- */
+.ce-order-state { display: flex; align-items: center; gap: 4px; margin-top: 3px; font-size: 11.5px; font-weight: 600; color: var(--ntm-accent); }
+.ce-order-state--rejected, .ce-order-state--no_code { color: var(--ntm-warning); }
+.ce-order-state--done { color: var(--ntm-success); }
+.ce-chip--queued { color: var(--ntm-accent); border-color: var(--ntm-accent); border-style: dashed; }
+.ce-chip--closed { color: var(--ntm-text-muted); }
+
+/* ---- tracking ---- */
+.ce-tile--warn b { color: var(--ntm-warning); }
+.ce-tile--sm { min-width: 96px; padding: 6px 12px; }
+.ce-tile--sm b { font-size: 15px; }
+.ce-tile b small { font-size: 12px; color: var(--ntm-text-muted); font-weight: 600; }
+.ce-tile--btn { cursor: pointer; font: inherit; text-align: left; }
+.ce-tile--btn:hover, .ce-tile--btn.is-on { border-color: var(--ntm-accent); }
+.ce-track td { vertical-align: top; }
+.ce-track .ce-muted svg { vertical-align: -1px; }
