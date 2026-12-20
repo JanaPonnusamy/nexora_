@@ -15,6 +15,7 @@ import threading
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File
+from fastapi.encoders import jsonable_encoder
 
 from modules.procurement import abnormal_sales_service
 from modules.procurement.pm_schemas import DontConsiderUpdate
@@ -1425,8 +1426,8 @@ def assign_supplier(
         info = sister_stock_guard.check_line(store_name, product_code, payload.supplier_code)
         if info:
             if not payload.override_reason:
-                raise HTTPException(status_code=409, detail={
-                    "code": "SISTER_STOCK", "message": sister_stock_guard.blocked_message(info), "info": info})
+                raise HTTPException(status_code=409, detail=jsonable_encoder({
+                    "code": "SISTER_STOCK", "message": sister_stock_guard.blocked_message(info), "info": info}))
             try:
                 sister_stock_guard.record_override(
                     store_name, info, payload.supplier_code, payload.supplier_name, payload.override_reason,

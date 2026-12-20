@@ -341,10 +341,11 @@ def summary(days=30):
     with database.get_central_connection() as conn:
         cur = conn.cursor()
         tr = cur.execute(
-            "SELECT ToStoreName, CASE WHEN CreatedBy = ? THEN 'AUTO' ELSE 'PM' END, Status, COUNT(*), SUM(Units) "
-            "FROM dbo.StoreTransferRequest WHERE CreatedAt >= DATEADD(day, ?, SYSUTCDATETIME()) "
-            "GROUP BY ToStoreName, CASE WHEN CreatedBy = ? THEN 'AUTO' ELSE 'PM' END, Status",
-            ACTOR, -abs(int(days)), ACTOR,
+            "SELECT ToStoreName, Kind, Status, COUNT(*), SUM(Units) FROM ("
+            "  SELECT ToStoreName, CASE WHEN CreatedBy = ? THEN 'AUTO' ELSE 'PM' END AS Kind, Status, Units "
+            "  FROM dbo.StoreTransferRequest WHERE CreatedAt >= DATEADD(day, ?, SYSUTCDATETIME())) t "
+            "GROUP BY ToStoreName, Kind, Status",
+            ACTOR, -abs(int(days)),
         ).fetchall()
         ov = cur.execute(
             "SELECT StoreName, ReasonCode, COUNT(*), SUM(SisterValue) FROM dbo.SisterStockOverride "
