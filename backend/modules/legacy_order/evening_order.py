@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 SCHEDULE_KEY = "EVENING"
 DEFAULT_RUN_AT = "18:15"
+DEFAULT_DAYS = [0, 1, 2, 3, 4, 5]  # datetime.weekday(): Monday..Saturday, no Sunday
 POLL_SECONDS = 30
 JOB_POLL_SECONDS = 5
 JOB_TIMEOUT_SECONDS = 90 * 60
@@ -50,6 +51,8 @@ BEGIN
         UpdatedBy NVARCHAR(128) NULL
     );
 END;
+IF COL_LENGTH('dbo.LegacyOrderSchedule', 'Options') IS NULL
+    ALTER TABLE dbo.LegacyOrderSchedule ADD Options NVARCHAR(MAX) NULL;
 """
 
 _started = False
@@ -74,22 +77,39 @@ def parse_run_at(value):
         raise ValueError("Start time must be HH:MM (24-hour), e.g. 18:25.") from None
 
 
-def is_due(now, run_at, last_run_date, catch_up):
-    """True when today's run hasn't happened and now is within
-    [start, start + catch_up minutes]."""
+def clean_days(days):
+    """weekday() numbers 0-6, sorted and unique; None / invalid -> Monday-Saturday."""
+    if days is None:
+        return list(DEFAULT_DAYS)
+    out = sorted({int(d) for d in days if str(d).strip().lstrip("-").isdigit() and 0 <= int(d) <= 6})
+    return out
+
+
+def is_due(now, run_at, last_run_date, catch_up, days=None):
+    """True on a scheduled weekday when today's run hasn't happened and now is
+    within [start, start + catch_up minutes]."""
+    if now.weekday() not in (DEFAULT_DAYS if days is None else days):
+        return False
     start = datetime.datetime.combine(now.date(), parse_run_at(run_at))
     not_run_today = last_run_date is None or last_run_date < now.date()
     return not_run_today and start <= now <= start + datetime.timedelta(minutes=catch_up)
 
 
-def next_run(now, enabled, run_at, last_run_date, catch_up):
+def next_run(now, enabled, run_at, last_run_date, catch_up, days=None):
     if not enabled:
+        return None
+    days = DEFAULT_DAYS if days is None else days
+    if not days:
         return None
     start = datetime.datetime.combine(now.date(), parse_run_at(run_at))
     not_run_today = last_run_date is None or last_run_date < now.date()
-    if not_run_today and now <= start + datetime.timedelta(minutes=catch_up):
+    if now.weekday() in days and not_run_today and now <= start + datetime.timedelta(minutes=catch_up):
         return start
-    return start + datetime.timedelta(days=1)
+    for ahead in range(1, 8):
+        candidate = start + datetime.timedelta(days=ahead)
+        if candidate.weekday() in days:
+            return candidate
+    return None
 
 
 # ---- settings ---------------------------------------------------------------
@@ -108,13 +128,13 @@ def _read_row():
         _ensure_schema(cur)
         row = cur.execute(
             "SELECT Enabled, RunAt, Stores, LastRunDate, LastRunStartedAt, LastRunFinishedAt, "
-            "LastRunSummary, UpdatedAt, UpdatedBy FROM dbo.LegacyOrderSchedule WHERE ScheduleKey = ?",
+            "LastRunSummary, UpdatedAt, UpdatedBy, Options FROM dbo.LegacyOrderSchedule WHERE ScheduleKey = ?",
             SCHEDULE_KEY,
         ).fetchone()
     if not row:
         return {"enabled": False, "run_at": DEFAULT_RUN_AT, "stores": None, "last_run_date": None,
                 "last_run_started_at": None, "last_run_finished_at": None, "last_run": None,
-                "updated_at": None, "updated_by": None}
+                "updated_at": None, "updated_by": None, "days": list(DEFAULT_DAYS)}
     last_run_date = row.LastRunDate
     if isinstance(last_run_date, str):
         last_run_date = datetime.date.fromisoformat(last_run_date[:10])
@@ -122,7 +142,13 @@ def _read_row():
         last_run = json.loads(row.LastRunSummary) if row.LastRunSummary else None
     except ValueError:
         last_run = None
+    try:
+        options = json.loads(row.Options) if row.Options else {}
+    except ValueError:
+        options = {}
+    days = clean_days(options.get("days")) if isinstance(options, dict) and "days" in options else list(DEFAULT_DAYS)
     return {
+        "days": days,
         "enabled": bool(row.Enabled),
         "run_at": str(row.RunAt or DEFAULT_RUN_AT).strip(),
         "stores": json.loads(row.Stores) if row.Stores else None,
@@ -137,15 +163,19 @@ def _read_row():
 
 def get_schedule():
     sch = _read_row()
-    nxt = next_run(datetime.datetime.now(), sch["enabled"], sch["run_at"], sch["last_run_date"], catch_up_minutes())
+    nxt = next_run(datetime.datetime.now(), sch["enabled"], sch["run_at"], sch["last_run_date"], catch_up_minutes(), sch["days"])
     return {**sch, "next_run": nxt, "running": _run_lock.locked(), "catch_up_minutes": catch_up_minutes()}
 
 
-def set_schedule(enabled, run_at, stores, actor=None):
+def set_schedule(enabled, run_at, stores, actor=None, days=None):
     """stores: list of OrderNMC StoreNames, or None for every active store.
     Saving after today's start time never fires straight away (the evening
     order may already have been run by hand): today counts as done and the
     first automatic run is the next day."""
+    days = clean_days(days)
+    if enabled and not days:
+        raise ValueError("Pick at least one day for the evening order.")
+    options_json = json.dumps({"days": days})
     run_time = parse_run_at(run_at)
     run_at = run_time.strftime("%H:%M")
     if stores is not None:
@@ -161,13 +191,13 @@ def set_schedule(enabled, run_at, stores, actor=None):
         cur.execute(
             "MERGE dbo.LegacyOrderSchedule AS t USING (SELECT ? AS ScheduleKey) AS s "
             "ON t.ScheduleKey = s.ScheduleKey "
-            "WHEN MATCHED THEN UPDATE SET Enabled = ?, RunAt = ?, Stores = ?, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = ?, "
+            "WHEN MATCHED THEN UPDATE SET Enabled = ?, RunAt = ?, Stores = ?, Options = ?, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = ?, "
             "  LastRunDate = CASE WHEN ? = 1 AND (t.LastRunDate IS NULL OR t.LastRunDate < ?) THEN ? ELSE t.LastRunDate END "
-            "WHEN NOT MATCHED THEN INSERT (ScheduleKey, Enabled, RunAt, Stores, UpdatedBy, LastRunDate) "
-            "  VALUES (?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN ? ELSE NULL END);",
-            SCHEDULE_KEY, 1 if enabled else 0, run_at, stores_json, actor,
+            "WHEN NOT MATCHED THEN INSERT (ScheduleKey, Enabled, RunAt, Stores, Options, UpdatedBy, LastRunDate) "
+            "  VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN ? ELSE NULL END);",
+            SCHEDULE_KEY, 1 if enabled else 0, run_at, stores_json, options_json, actor,
             1 if skip_today else 0, now.date(), now.date(),
-            SCHEDULE_KEY, 1 if enabled else 0, run_at, stores_json, actor, 1 if skip_today else 0, now.date(),
+            SCHEDULE_KEY, 1 if enabled else 0, run_at, stores_json, options_json, actor, 1 if skip_today else 0, now.date(),
         )
         conn.commit()
     return get_schedule()
@@ -319,7 +349,7 @@ def tick(now=None):
     sch = _read_row()
     if not sch["enabled"] or _run_lock.locked():
         return False
-    if not is_due(now, sch["run_at"], sch["last_run_date"], catch_up_minutes()):
+    if not is_due(now, sch["run_at"], sch["last_run_date"], catch_up_minutes(), sch["days"]):
         return False
     if not _claim_today(now):
         return False  # another backend on this OrderNMC already took today's run

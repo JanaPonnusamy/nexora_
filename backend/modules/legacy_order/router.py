@@ -766,7 +766,7 @@ def get_evening_schedule(current_user: dict = Depends(require_admin)):
 def set_evening_schedule(payload: EveningScheduleRequest, current_user: dict = Depends(require_admin)):
     try:
         return evening_order.set_schedule(payload.enabled, payload.run_at, payload.stores,
-                                          current_user.get("username") or current_user.get("sub"))
+                                          current_user.get("username") or current_user.get("sub"), payload.days)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except database.LegacyDatabaseUnavailable as exc:

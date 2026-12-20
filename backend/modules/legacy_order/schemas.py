@@ -194,6 +194,7 @@ class EveningScheduleRequest(BaseModel):
     run_at: str = "18:25"  # HH:MM, HO server local time
     # OrderNMC StoreNames to run; None = every active store.
     stores: Optional[List[str]] = None
+    days: Optional[List[int]] = None  # weekday() numbers; None = Monday-Saturday (no Sunday)
 
 
 class SaturdayScheduleRequest(BaseModel):
