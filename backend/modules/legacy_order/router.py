@@ -24,7 +24,7 @@ from config.database import get_connection
 from dependencies.auth import get_current_user
 from dependencies.store_scope import has_unrestricted_scope, require_super_admin
 from modules.legacy_order import auto_order_entry, database, evening_order, morning_order, saturday_order, order_export, order_reason, repository, rulebook_order, service, sister_stock_guard, supplier_match_review, supplier_export_settings, supplier_order_mail, supplier_portal, supplier_stock_harvest, supplier_whatsapp, sync_engine
-from modules.legacy_order.schemas import CompareModeRequest, PmOrderRequest, AssignSupplierRequest, AutoAssignRequest, CompareTodayRequest, EveningScheduleRequest, OrderDefaultsRequest, OrderEngineRequest, OrderModeRequest, ComparePreviousOrderRequest, CompareSupplierRequest, EmergencyRepairRequest, ExportOrderRequest, ExportPendingOrderRequest, JobStarted, OrderProcessRequest, RestoreBackupOrderRequest, SkipProductRequest, SupplierPortalRequest, SupplierWhatsAppNumberRequest, SupplierHarvestRequest, SupplierMatchConfirmRequest, SupplierWhatsAppContactRequest, SupplierWhatsAppSentRequest, StockUpdateRequest, StockUpdateAllRequest, StockUpdateAllStarted, SupplierCodeRequest, SupplierExportSettingRequest, SyncRequest, UpdateOrderQtyRequest, UpdateQtyCheckRequest, UpdateRemarksRequest, WorkflowActionRequest, OrderAutomationRequest, MessageSettingRequest, AddPendingOrderItemRequest, AddPendingOrderItemsRequest, ClearPendingOrderItemsRequest, CompleteGapReviewRequest, MorningScheduleRequest, SaturdayScheduleRequest
+from modules.legacy_order.schemas import CompareModeRequest, PmOrderRequest, AssignSupplierRequest, AutoAssignRequest, CompareTodayRequest, EveningScheduleRequest, OrderDefaultsRequest, OrderEngineRequest, OrderModeRequest, ComparePreviousOrderRequest, CompareSupplierRequest, EmergencyRepairRequest, ExportOrderRequest, ExportPendingOrderRequest, JobStarted, OrderProcessRequest, RestoreBackupOrderRequest, SkipProductRequest, SupplierPortalRequest, SupplierWhatsAppNumberRequest, SupplierHarvestRequest, SupplierMatchConfirmRequest, SupplierWhatsAppContactRequest, SupplierWhatsAppSentRequest, StockUpdateRequest, StockUpdateAllRequest, StockUpdateAllStarted, SupplierCodeRequest, SupplierExportSettingRequest, SyncRequest, UpdateOrderQtyRequest, UpdateQtyCheckRequest, UpdateRemarksRequest, WorkflowActionRequest, OrderAutomationRequest, MessageSettingRequest, AddPendingOrderItemRequest, AddPendingOrderItemsRequest, ClearPendingOrderItemsRequest, CompleteGapReviewRequest, MorningScheduleRequest, SaturdayScheduleRequest, SisterStockSettingsRequest
 
 
 def _header_value(value) -> str:
@@ -1426,7 +1426,8 @@ def assign_supplier(
     Sister-stock control: assigning while another store holds the product
     unsold is refused (409, detail.code SISTER_STOCK) unless a reason is given."""
     try:
-        info = sister_stock_guard.check_line(store_name, product_code, payload.supplier_code)
+        info = sister_stock_guard.check_line(store_name, product_code, payload.supplier_code) \
+            if sister_stock_guard.block_assign_on() else None
         if info:
             if not payload.override_reason:
                 raise HTTPException(status_code=409, detail=jsonable_encoder({
@@ -2492,6 +2493,23 @@ def sister_stock_run(store_name: str, current_user: dict = Depends(get_current_u
     """The last sister-stock pass on the store's current order."""
     try:
         return sister_stock_guard.get_run(store_name)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/sister-stock/settings")
+def sister_stock_settings(current_user: dict = Depends(require_super_admin)):
+    """Sister-stock control switches of this order database (both off by default)."""
+    try:
+        return sister_stock_guard.get_settings()
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.put("/sister-stock/settings")
+def save_sister_stock_settings(payload: SisterStockSettingsRequest, current_user: dict = Depends(require_super_admin)):
+    try:
+        return sister_stock_guard.save_settings(payload.model_dump(), _actor(current_user))
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

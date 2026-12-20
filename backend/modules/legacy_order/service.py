@@ -1188,8 +1188,13 @@ def _push_to_mirrors(store_name, job_id=None):
         _prewarm_qty_check(store_name)
     except Exception:
         logger.exception("could not queue the qty-check warm-up for %s", store_name)
-    # Every completed order: the summary image to the store's linked
-    # WhatsApp group (order_notice.py; best effort, own thread).
+    # A completed order (always called with its job_id): the summary image to the
+    # store's linked WhatsApp group (order_notice.py; best effort, own thread).
+    # The router also calls this without a job_id whenever a supplier assignment
+    # changes; that is not a new order and must never re-send the image (it sent
+    # 18 copies to one group in a few minutes on 2026-11-29).
+    if not job_id:
+        return
     try:
         from modules.legacy_order import order_notice
 

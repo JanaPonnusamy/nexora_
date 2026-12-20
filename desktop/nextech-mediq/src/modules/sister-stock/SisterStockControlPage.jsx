@@ -9,7 +9,9 @@ import { AgGridReact } from 'ag-grid-react';
 import 'ag-grid-community/styles/ag-grid.css';
 import 'ag-grid-community/styles/ag-theme-quartz.css';
 import { PageLayout } from '../../layouts/PageLayout.jsx';
-import { legacySisterStockOverrides, legacySisterStockSummary } from '../../services/legacyOrderService.js';
+import {
+  legacySaveSisterStockSettings, legacySisterStockOverrides, legacySisterStockSettings, legacySisterStockSummary,
+} from '../../services/legacyOrderService.js';
 import './sisterStock.css';
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -36,11 +38,38 @@ const OVERRIDE_COLS = [
 ];
 const DEFAULT_COL = { resizable: true, sortable: true, filter: true };
 
+// Both off until the super admin switches them on (this HO's order database).
+const SWITCHES = [
+  {
+    name: 'auto_transfer',
+    label: 'Auto transfer',
+    help: 'Open order lines another store holds unsold move to store transfers by themselves: after every order run, when Procurement opens an order, and on customer enquiry orders.',
+  },
+  {
+    name: 'block_assign',
+    label: 'Block supplier assign',
+    help: 'Assigning such a line to a supplier asks the PM to transfer it or give a reason; Auto assign leaves those lines out.',
+  },
+];
+
 export function SisterStockControlPage() {
   const [days, setDays] = useState(30);
   const [summary, setSummary] = useState(null);
   const [rows, setRows] = useState([]);
   const [status, setStatus] = useState({ state: 'idle', text: '' });
+  const [settings, setSettings] = useState(null);
+  const [saving, setSaving] = useState('');
+
+  useEffect(() => {
+    legacySisterStockSettings().then(setSettings).catch((e) => setStatus({ state: 'error', text: e?.message || 'Could not read the settings.' }));
+  }, []);
+  const toggle = (name) => {
+    setSaving(name);
+    legacySaveSisterStockSettings({ [name]: !settings?.[name] })
+      .then(setSettings)
+      .catch((e) => setStatus({ state: 'error', text: e?.message || 'Could not save.' }))
+      .finally(() => setSaving(''));
+  };
 
   const load = useCallback(() => {
     setStatus({ state: 'loading', text: 'Loading…' });
@@ -76,6 +105,17 @@ export function SisterStockControlPage() {
         <button type="button" className="ntm-button ntm-button--secondary" disabled={status.state === 'loading'} onClick={load}>Reload</button>
         {status.text && <span className={status.state === 'error' ? 'ssc-error' : 'ssc-muted'}>{status.text}</span>}
       </div>
+
+      {settings && (
+        <div className="ssc-switches">
+          {SWITCHES.map((s) => (
+            <label key={s.name} className={`ssc-switch${settings[s.name] ? ' is-on' : ''}`}>
+              <input type="checkbox" checked={!!settings[s.name]} disabled={saving === s.name} onChange={() => toggle(s.name)} />
+              <span><b>{s.label}: {settings[s.name] ? 'ON' : 'OFF'}</b><small>{s.help}</small></span>
+            </label>
+          ))}
+        </div>
+      )}
 
       {summary && (
         <div className="ssc-kpis">

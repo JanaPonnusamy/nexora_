@@ -444,3 +444,9 @@ class SupplyWatchMatchRequest(BaseModel):
     supplier_code: str
     supplier_product_code: Optional[str] = None
     supplier_product_name: str
+
+
+class SisterStockSettingsRequest(BaseModel):
+    # None = leave as is.
+    auto_transfer: Optional[bool] = None
+    block_assign: Optional[bool] = None

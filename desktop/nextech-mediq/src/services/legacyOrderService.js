@@ -312,6 +312,15 @@ export function legacySisterStockRun(storeName) {
   return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/sister-stock/run`);
 }
 
+// Sister-stock control switches: { auto_transfer, block_assign } (both off by default).
+export function legacySisterStockSettings() {
+  return apiGet('/api/legacy-order/sister-stock/settings');
+}
+
+export function legacySaveSisterStockSettings(values) {
+  return apiPut('/api/legacy-order/sister-stock/settings', values);
+}
+
 export function legacySisterStockSummary(days = 30) {
   return apiGet(`/api/legacy-order/sister-stock/summary${qs({ days })}`);
 }

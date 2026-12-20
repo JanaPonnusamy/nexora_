@@ -25,6 +25,7 @@ import logging
 import math
 import os
 import threading
+import time
 
 from modules.legacy_order import database, service, store_transfer
 
@@ -162,6 +163,77 @@ def _warehouse_supplier(store_name, supplier_code):
     return bool(ho) and str(supplier_code or "").strip().upper() == ho.upper()
 
 
+# ---- on / off (dbo.LegacyOrderSetting of each order database) ---------------
+# Owner 2026-12-20: both parts start OFF and are switched on from Sister Stock
+# Control. auto_transfer = the pass that moves open lines to store transfers
+# (after an order run, when Procurement opens an order, customer enquiry
+# orders); block_assign = a supplier assign is refused (or needs a reason)
+# while a sister store holds the product unsold.
+SETTING_KEYS = {"auto_transfer": "sister_auto_transfer", "block_assign": "sister_block_assign"}
+_SETTINGS_TTL = 30
+_settings_cache = {}
+
+
+def get_settings():
+    key = database.active_tenant() or ""
+    hit = _settings_cache.get(key)
+    if hit and hit[0] > time.monotonic():
+        return dict(hit[1])
+    from modules.legacy_order import order_notice
+
+    out = {name: False for name in SETTING_KEYS}
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(order_notice._SETTINGS_SQL)
+        conn.commit()
+        rows = cur.execute(
+            f"SELECT SettingKey, SettingValue FROM dbo.LegacyOrderSetting WHERE SettingKey IN ({','.join('?' for _ in SETTING_KEYS)})",
+            *SETTING_KEYS.values(),
+        ).fetchall()
+    by_key = {k: v for k, v in rows}
+    for name, setting_key in SETTING_KEYS.items():
+        out[name] = str(by_key.get(setting_key) or "0").strip() == "1"
+    _settings_cache[key] = (time.monotonic() + _SETTINGS_TTL, out)
+    return dict(out)
+
+
+def save_settings(values, actor=None):
+    from modules.legacy_order import order_notice
+
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(order_notice._SETTINGS_SQL)
+        for name, setting_key in SETTING_KEYS.items():
+            if values.get(name) is None:
+                continue
+            v = "1" if values[name] else "0"
+            if not cur.execute("UPDATE dbo.LegacyOrderSetting SET SettingValue = ?, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = ? "
+                               "WHERE SettingKey = ?", v, actor, setting_key).rowcount:
+                cur.execute("INSERT INTO dbo.LegacyOrderSetting (SettingKey, SettingValue, UpdatedBy) VALUES (?, ?, ?)",
+                            setting_key, v, actor)
+        conn.commit()
+    _settings_cache.pop(database.active_tenant() or "", None)
+    return get_settings()
+
+
+def _setting_on(name):
+    if not ENABLED:
+        return False
+    try:
+        return get_settings()[name]
+    except Exception:  # noqa: BLE001 - unreadable settings = off
+        logger.exception("[SISTER_STOCK] settings unreadable")
+        return False
+
+
+def auto_transfer_on():
+    return _setting_on("auto_transfer")
+
+
+def block_assign_on():
+    return _setting_on("block_assign")
+
+
 def check_line(store_name, product_code, supplier_code=None, tenant_id=None):
     """The sister stores that can cover this open line, or None. Used before a
     supplier is assigned (and by the Procurement screen to show the mark)."""
@@ -249,7 +321,7 @@ def transfer_line(store_name, product_code, tenant_id=None, actor=None, info=Non
 def blocked_codes(store_name, product_codes, tenant_id=None):
     """The product codes (ints) of open lines a sister store can cover --
     left out of bulk supplier assigns."""
-    if not ENABLED or not product_codes or service.is_warehouse_store(store_name):
+    if not block_assign_on() or not product_codes or service.is_warehouse_store(store_name):
         return set()
     tid, sid, wh = _ids(store_name, tenant_id)
     if not sid:
@@ -338,7 +410,7 @@ def get_run(store_name):
         r = cur.execute("SELECT TOP 1 * FROM dbo.SisterStockRun WHERE StoreName = ? AND OrderId = ? ORDER BY RunId DESC",
                         store_name, order_id).fetchone() if order_id is not None else None
     out = _run_row(r) or {"status": None, "order_id": order_id}
-    out["enabled"] = ENABLED and not service.is_warehouse_store(store_name)
+    out["enabled"] = auto_transfer_on() and not service.is_warehouse_store(store_name)
     out["guard_days"], out["min_value"] = GUARD_DAYS, MIN_VALUE
     return out
 
@@ -346,7 +418,7 @@ def get_run(store_name):
 def start_run(store_name, actor=None, once=True, tenant_id=None):
     """Start the pass on the current order in the background. once: skip
     when this order was already checked (or is being checked)."""
-    if not ENABLED or service.is_warehouse_store(store_name):
+    if not auto_transfer_on() or service.is_warehouse_store(store_name):
         return get_run(store_name)
     ensure_schema()
     tenant_id = tenant_id or database.active_tenant()
@@ -408,9 +480,9 @@ def start_run(store_name, actor=None, once=True, tenant_id=None):
 def after_order_generated(store_name):
     """Hook for order_process after a new order is committed: the pass runs
     in the background (about a minute for a 1,300-line order); never raises."""
-    if not ENABLED or service.is_warehouse_store(store_name):
-        return
     try:
+        if not auto_transfer_on() or service.is_warehouse_store(store_name):
+            return
         start_run(store_name, ACTOR, once=False)
     except Exception:  # noqa: BLE001 - must never break the order run
         logger.exception("[SISTER_STOCK] could not start the pass for %s", store_name)

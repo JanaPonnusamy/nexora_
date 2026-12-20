@@ -373,7 +373,8 @@ def order_items(item_ids, actor, confirm_placed=False):
                 try:
                     from modules.legacy_order import sister_stock_guard
                     with _tenant(tenant_id):
-                        made = sister_stock_guard.transfer_line(store, int(code), tenant_id, actor)
+                        made = sister_stock_guard.transfer_line(store, int(code), tenant_id, actor) \
+                            if sister_stock_guard.auto_transfer_on() else []
                 except Exception:  # noqa: BLE001
                     logger.exception("[CUSTOMER_ENQUIRY] sister transfer for %s %s failed", store, code)
                     made = []

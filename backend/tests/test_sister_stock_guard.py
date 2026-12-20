@@ -90,3 +90,24 @@ def test_sister_buys_counts_only_idle_sister_stock():
     assert it.iloc[0].transfer == 1800.0 and "NMS" in it.iloc[0].others and "NMA" not in it.iloc[0].others
     ex = out["expiry"]
     assert len(ex) == 1 and ex.iloc[0].st == "NMS" and ex.iloc[0].near_val == 1800.0
+
+
+def test_switched_off_by_default_nothing_moves_or_blocks(monkeypatch):
+    monkeypatch.setattr(G, "get_settings", lambda: {"auto_transfer": False, "block_assign": False})
+    monkeypatch.setattr(G.service, "is_warehouse_store", lambda store: False)
+    monkeypatch.setattr(G, "get_run", lambda store: {"status": None, "enabled": False})
+    started = []
+    monkeypatch.setattr(G.threading, "Thread", lambda *a, **k: started.append(k))
+    assert not G.auto_transfer_on() and not G.block_assign_on()
+    assert G.start_run("NMC")["enabled"] is False
+    G.after_order_generated("NMC")
+    assert started == []
+    assert G.blocked_codes("NMC", [1, 2]) == set()
+
+
+def test_unreadable_settings_count_as_off(monkeypatch):
+    def boom():
+        raise RuntimeError("db down")
+    monkeypatch.setattr(G, "get_settings", boom)
+    assert G.auto_transfer_on() is False and G.block_assign_on() is False
+

@@ -52,3 +52,13 @@
 }
 
 .ntm-so-muted {
+
+/* On/off switches */
+.ssc-switches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.ssc-switch { flex: 1 1 320px; display: flex; gap: 10px; align-items: flex-start; padding: 8px 12px; border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); background: var(--ntm-panel); cursor: pointer; }
+.ssc-switch input { margin-top: 3px; }
+.ssc-switch span { display: flex; flex-direction: column; gap: 2px; }
+.ssc-switch b { color: var(--ntm-text-primary); }
+.ssc-switch small { color: var(--ntm-text-muted); }
+.ssc-switch.is-on { border-color: var(--ntm-accent); }
+.ssc-switch.is-on b { color: var(--ntm-accent); }
