@@ -626,6 +626,129 @@ def excess_stock(ctx, keep_days=30):
     return d.sort_values("excess_value", ascending=False)
 
 
+# ---------------------------------------------------------------- 5b. pharma / non-pharma
+CATEGORIES = ["Pharma", "Non-pharma", "Surgical/devices", "Baby food"]
+_BABY = re.compile(r"\b(NAN|LACTOGEN|APTAMIL|CERELAC|NESTUM|SIMILAC|ENFAMIL|ENFAGROW|DEXOLAC|FAREX|PEDIASURE|NUSOBEE|LACTODEX|ISOMIL|"
+                   r"ZEROLAC|PRONAN|NANGROW|NUSOY|INFANT FORMULA)\b", re.I)
+_SURG = re.compile(r"(BANDAGE|GAUZE|SYRINGE|CATHETER|CANNULA|GLOVE|MICROPORE|DRESSING|URO ?BAG|IV SET|NEEDLE|CREPE|LEUKO|SURGICAL|"
+                   r"SCALP VEIN|COTTON ROLL|DYNAPLAST|KNEE CAP|ANKLE|WRIST|SPLINT|COLLAR|WALKER|STOCKING|NEBULI[SZ]ER|"
+                   r"THERMOMETER|GLUCOMETER|\bSTRIPS?\b|LANCET|ADHESIVE TAPE|BP MONITOR)", re.I)
+
+
+def category(name, ptype):
+    """The billing software's product type (0 = non-pharma) with surgical items and baby food picked out by name."""
+    n = str(name or "")
+    if _BABY.search(n):
+        return "Baby food"
+    if _SURG.search(n):
+        return "Surgical/devices"
+    try:
+        return "Non-pharma" if int(ptype) == 0 else "Pharma"
+    except (TypeError, ValueError):
+        return "Pharma"
+
+
+def categories(ctx, ageing=None, excess=None):
+    """Per store and category: items in stock, stock value, 90-day sale and margin, non-moving and excess stock.
+    Also the items behind it (non-pharma side): best sellers and stock that has not sold in 90 days."""
+    p = ctx["p"][ctx["p"].st.isin(ctx["retail"])].copy()
+    p["cat"] = [category(a, b) for a, b in zip(p.name, p.get("ptype", pd.Series(1, index=p.index)))]
+    cat = p.set_index(["st", "pc"]).cat
+    p["gp90"] = p.amt90 - p.cost90
+    g = p.groupby(["st", "cat"]).agg(items=("stock", lambda s: int((s > 0).sum())), stock_value=("value", "sum"),
+                                     sold_items=("q90", lambda s: int((s > 0).sum())), sales90=("amt90", "sum"), gp90=("gp90", "sum"))
+    if ageing is not None and len(ageing):
+        a = ageing[ageing.band.isin(CORE)]
+        g["nonmoving"] = a.groupby([a.st, [cat.get((s, c), "Pharma") for s, c in zip(a.st, a.pc)]]).value.sum()
+    if excess is not None and len(excess):
+        e = excess[~excess.warehouse]
+        g["excess"] = e.groupby([e.st, [cat.get((s, c), "Pharma") for s, c in zip(e.st, e.pc)]]).excess_value.sum()
+    g = g.reindex(columns=["items", "stock_value", "sold_items", "sales90", "gp90", "nonmoving", "excess"]).fillna(0).reset_index()
+    g["gp_pct"] = np.where(g.sales90 > 0, g.gp90 / g.sales90.replace(0, np.nan) * 100, np.nan)
+    g["days_cover"] = np.where(g.sales90 > 0, g.stock_value / (g.sales90 - g.gp90).replace(0, np.nan) * 90, np.nan)
+    np_ = p[p.cat != "Pharma"]
+    top = np_[np_.amt90 > 0].sort_values("amt90", ascending=False)
+    idle = np_[(np_.value > 0) & (np_.q90 <= 0)].sort_values("value", ascending=False)
+    return {"by_store": g, "top": top, "idle": idle, "items": p}
+
+
+# ---------------------------------------------------------------- 5c. customer requirement not met
+_GENERIC = {"CASH", "VET", "CUSTOMER", "CUS", "CUST", "WALK IN", "WALKIN", "PATIENT", "SELF", "OTHERS", "OTHER", "NA", "XXX", "CASH BILL",
+            "MR", "MRS", "BABY", "SIR", "MADAM", "AMMA", "PARTY"}
+_GENERIC_RX = re.compile(r"HAND ?BILL|COUNTER|WALK ?IN|^\W*$")
+
+
+def unmet_needs(ctx, rb, own_pattern=None, bulk_qty=100):
+    """Regular customers (same item, 3+ bills in 180 days at one store) whose usual quantity per visit is more than
+    the store holds now. usual = average quantity per bill; gap = average days between their bills.
+    Active = came back within twice their gap (30 days at least). Lapsed = a 4+ visit regular who has not come back
+    for twice the gap + 15 days while the item is at zero now (likely lost to a stock-out). Bulk buyers (bulk_qty+ per
+    bill: trade / institution orders, usually bought to order) are kept apart in "bulk"."""
+    asof, p = ctx["asof"], ctx["p"]
+    if rb is None or not len(rb):
+        return {"rows": pd.DataFrame(), "items": pd.DataFrame(), "lapsed": pd.DataFrame(), "stores": pd.DataFrame(), "bulk": pd.DataFrame()}
+    r = rb[rb.st.isin(ctx["retail"])].copy()
+    r["cname"] = r.cname.fillna("").str.strip()
+    named = r.ck.str.startswith("N")
+    up = r.cname.str.upper().str.replace(r"^[^A-Z0-9]+", "", regex=True).str.strip(" .")
+    r = r[~(up.isin(_GENERIC) | up.str.contains(_GENERIC_RX) | (named & (up.str.len() < 3)))]
+    pats = [x for x in (own_pattern, ctx.get("own"), ctx.get("sister")) if x is not None]
+    for pt in pats:
+        rx = pt if hasattr(pt, "search") else re.compile(pt, re.I)
+        r = r[~r.cname.map(lambda n: bool(rx.search(re.sub(r"^[^A-Za-z0-9]+", "", n))))]
+    for c in ("visits", "qty", "mx", "mn", "amt"):
+        r[c] = pd.to_numeric(r[c], errors="coerce").fillna(0)
+    r["usual"] = np.ceil(r.qty / r.visits - 1e-9)
+    r["gap"] = ((r.last_visit - r.first_visit).dt.days / (r.visits - 1).clip(lower=1)).clip(lower=1).round(0)
+    r["since"] = (asof - r.last_visit).dt.days
+    r["due_in"] = (r.gap - r.since).fillna(0).astype(int)
+    r = r.merge(p[["st", "pc", "name", "stock", "q90", "b90", "amt90", "key", "last_sold"]], on=["st", "pc"], how="left")
+    r["stock"] = pd.to_numeric(r.stock, errors="coerce").fillna(0)
+    r["unit_price"] = np.where(r.qty > 0, r.amt / r.qty.replace(0, np.nan), 0)
+    r["active"] = r.since <= np.maximum(2 * r.gap, 30)
+    r["short"] = (r.usual - r.stock.clip(lower=0)).clip(lower=0)
+    r["per_month"] = r.usual * 30 / r.gap
+    r["risk_month"] = np.minimum(r.short, r.usual) * r.unit_price * np.minimum(30 / r.gap, 4)
+    bulk = r[r.usual >= bulk_qty].copy()
+    r = r[r.usual < bulk_qty]
+    rows = r[r.active & (r.short > 0)].sort_values(["st", "risk_month"], ascending=[True, False])
+    it = r[r.active].groupby(["st", "pc"]).agg(name=("name", "first"), customers=("ck", "size"), biggest=("usual", "max"),
+                                                need_next=("usual", "sum"), need_month=("per_month", "sum"), stock=("stock", "first"),
+                                                unit_price=("unit_price", "median")).reset_index()
+    it["short_next"] = (it.need_next - it.stock.clip(lower=0)).clip(lower=0)
+    it["cant_serve_one"] = it.stock.clip(lower=0) < it.biggest
+    it["risk_month"] = (it.need_month - it.stock.clip(lower=0)).clip(lower=0).clip(upper=it.need_month) * it.unit_price
+    it = it[it.short_next > 0].sort_values("risk_month", ascending=False)
+    lapsed = r[(r.visits >= 4) & (r.since > 2 * r.gap + 15) & (r.stock <= 0)].copy()
+    lapsed["lost_month"] = lapsed.per_month.clip(upper=lapsed.usual * 4) * lapsed.unit_price
+    lapsed = lapsed.sort_values("lost_month", ascending=False)
+    st = pd.DataFrame({"regulars": r[r.active].groupby("st").ck.nunique(),
+                       "customer_items": r[r.active].groupby("st").size(),
+                       "short_rows": rows.groupby("st").size(), "short_customers": rows.groupby("st").ck.nunique(),
+                       "short_items": rows.groupby("st").pc.nunique(), "risk_month": rows.groupby("st").risk_month.sum(),
+                       "lapsed": lapsed.groupby("st").size(), "lost_month": lapsed.groupby("st").lost_month.sum()}).fillna(0).reset_index()
+    return {"rows": rows, "items": it, "lapsed": lapsed, "stores": st, "bulk": bulk}
+
+
+# ---------------------------------------------------------------- 5d. discount gap between stores
+def discount_gap(rate):
+    """Purchase lines where another store bought the same item (same MRP, same month) at a better net rate, shown
+    as discount on the PTR (net rate after free goods vs PTR). Loss = rate gap x units received."""
+    r = rate[(rate.kind == "Another store bought cheaper") & (rate.extra > 0)].copy()
+    if not len(r):
+        return {"lines": r, "items": pd.DataFrame(), "pairs": pd.DataFrame()}
+    pp = pd.to_numeric(r.get("pp", np.nan), errors="coerce")
+    r["disc"] = np.where(pp > 0, (1 - r.cost / pp) * 100, np.nan)
+    r["b_disc"] = np.where(pp > 0, (1 - r.b_cost / pp) * 100, np.nan)
+    it = r.groupby(["key", "mrpk"]).agg(name=("name", "first"), best_store=("b_st", "first"), best_supplier=("b_sname", "first"),
+                                         best_rate=("b_cost", "min"), best_disc=("b_disc", "max"), stores=("st", lambda s: ", ".join(sorted(set(s)))),
+                                         suppliers=("sname", lambda s: ", ".join(sorted(set(s)))[:120]), paid_rate=("cost", "mean"),
+                                         disc=("disc", "mean"), units=("units", "sum"), loss=("extra", "sum"), lines=("st", "size")).reset_index()
+    it = it.sort_values("loss", ascending=False)
+    pairs = r.groupby(["b_st", "st"]).agg(lines=("extra", "size"), items=("key", "nunique"), loss=("extra", "sum")).reset_index()
+    return {"lines": r.sort_values("extra", ascending=False), "items": it, "pairs": pairs.sort_values("loss", ascending=False)}
+
+
 # ---------------------------------------------------------------- 6. month comparison
 def month_compare(ctx, months=6, m_from=None, m_to=None):
     """Sale value, gross margin (monthly statistics) and purchases (bill lines, amount paid; own-warehouse part in its own column) per store and month."""
