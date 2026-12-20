@@ -364,6 +364,27 @@ def order_items(item_ids, actor, confirm_placed=False):
                     results.append({"item_id": it["item_id"], "product_name": it["product_name"], "result": kind,
                                     "packs": packs, "order_id": ref})
             pconn.commit()
+            # Sister-stock control: what another store holds unsold comes from
+            # there (transfer request) instead of a supplier -- faster for the
+            # customer too. Never fails the order.
+            for it, code, packs, kind, ref in done:
+                if kind == "linked":
+                    continue
+                try:
+                    from modules.legacy_order import sister_stock_guard
+                    with _tenant(tenant_id):
+                        made = sister_stock_guard.transfer_line(store, int(code), tenant_id, actor)
+                except Exception:  # noqa: BLE001
+                    logger.exception("[CUSTOMER_ENQUIRY] sister transfer for %s %s failed", store, code)
+                    made = []
+                if made:
+                    note = "Transfer from " + ", ".join(f"{m['from_store_code']} {m['packs']} pack(s) #{m['transfer_id']}" for m in made)
+                    pcur.execute("UPDATE dbo.customer_enquiry_item SET order_note = ? WHERE item_id = TRY_CAST(? AS uniqueidentifier)",
+                                 note[:300], it["item_id"])
+                    for r in results:
+                        if r["item_id"] == it["item_id"]:
+                            r["transfer"] = made
+            pconn.commit()
             if done:
                 _rebuild_cache(store)
         return results

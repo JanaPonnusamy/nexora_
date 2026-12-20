@@ -82,10 +82,32 @@ _SELECT = ("SELECT SupplierCode, SupplierName, TargetsJson, AutoSend, BatchSize,
 
 
 def list_contacts(store_name):
+    """Saved targets per supplier. A supplier with no saved targets but its
+    own WhatsApp number (OrderSuppliers.WhatsAppNumber, owner 2026-12-20: one
+    number per supplier) is listed with that number as its one contact --
+    sendable, but never auto-sent until a PM turns that on."""
     _ensure_schema()
     with database.get_central_connection() as conn:
         rows = conn.cursor().execute(_SELECT + "WHERE StoreName = ? ORDER BY SupplierName", store_name).fetchall()
-    return [_row_to_contact(r) for r in rows]
+    out = [_row_to_contact(r) for r in rows]
+    have = {str(c["supplier_code"]) for c in out if c["targets"]}
+    try:
+        from modules.legacy_order import supplier_portal
+        numbers = supplier_portal.whatsapp_numbers(store_name)
+    except Exception:  # noqa: BLE001 - the saved contacts still work
+        logger.exception("supplier WhatsApp numbers of %s", store_name)
+        numbers = {}
+    for code, n in numbers.items():
+        if code in have:
+            continue
+        out = [c for c in out if str(c["supplier_code"]) != code]
+        out.append({
+            "supplier_code": code, "supplier_name": n["supplier_name"],
+            "targets": [{"name": n["whatsapp_number"], "kind": "contact"}],
+            "auto_send": False, "batch_size": 20, "send_format": "image", "bill_days": 2,
+            "updated_at": None, "updated_by": None, "from_supplier_number": True,
+        })
+    return out
 
 
 def get_contact(store_name, supplier_code):

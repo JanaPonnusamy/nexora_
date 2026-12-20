@@ -260,13 +260,20 @@ export function useEnquirySites({ store, lines }) {
   const [started, setStarted] = useState(false);
   const [status, setStatus] = useState('');
 
-  const setCell = useCallback((product, portal, value) => setResults((cur) => ({
-    ...cur,
-    [product]: {
-      ...(cur[product] || {}),
-      [portal.code]: { ...(cur[product]?.[portal.code] || {}), supplierName: portal.name, ...value },
-    },
-  })), []);
+  // resultsRef mirrors results synchronously, so the auto order can read what
+  // the website check just found inside the same async run.
+  const resultsRef = useRef({});
+  const setCell = useCallback((product, portal, value) => {
+    const cur = resultsRef.current;
+    resultsRef.current = {
+      ...cur,
+      [product]: {
+        ...(cur[product] || {}),
+        [portal.code]: { ...(cur[product]?.[portal.code] || {}), supplierName: portal.name, ...value },
+      },
+    };
+    setResults(resultsRef.current);
+  }, []);
 
   async function loadPortals() {
     if (portalsRef.current) return portalsRef.current;
@@ -435,13 +442,16 @@ export function useEnquirySites({ store, lines }) {
   };
 
   // Check every enquiry product on every saved supplier site (read-only).
-  const run = () => guard(async () => {
+  // only: product names to check (default every line).
+  const run = (only) => guard(() => checkAll(Array.isArray(only) ? only : null));
+
+  async function checkAll(only) {
     setStarted(true);
-    const list = linesRef.current;
-    if (!list.length) { setStatus('Add a product first.'); return; }
+    const list = only ? linesRef.current.filter((l) => only.includes(l.product_name)) : linesRef.current;
+    if (!list.length) { setStatus('Add a product first.'); return false; }
     setStatus('Loading supplier portals…');
     const ps = await loadPortals();
-    if (!ps.length) { setStatus('No supplier web portal is saved yet — add one from Procurement › supplier › Website.'); return; }
+    if (!ps.length) { setStatus('No supplier web portal is saved yet — add one from Procurement › supplier › Website.'); return false; }
     for (const p of ps) {
       if (stopRef.current) break;
       // eslint-disable-next-line no-await-in-loop
@@ -462,6 +472,29 @@ export function useEnquirySites({ store, lines }) {
       }
     }
     setStatus(stopRef.current ? 'Stopped.' : 'Website check finished — see the report.');
+    return !stopRef.current;
+  }
+
+  // Auto order (owner 2026-12-20): check the given products on every saved
+  // site, then put each in the cart of the site with the most stock. Returns
+  // the sites that now have items in their cart -- the order itself is placed
+  // only after the user confirms each site (PlaceOrderDialog).
+  const autoOrder = (names, list) => guard(async () => {
+    if (Array.isArray(list)) linesRef.current = list;
+    if (!(await checkAll(names))) return [];
+    const ps = portalsRef.current || [];
+    const filled = new Set();
+    for (const line of linesRef.current.filter((l) => names.includes(l.product_name))) {
+      if (stopRef.current) break;
+      const code = bestSupplierFor(resultsRef.current[line.product_name]);
+      const p = ps.find((x) => x.code === code);
+      if (!p) continue;
+      // eslint-disable-next-line no-await-in-loop
+      if (await addOne(p, line)) filled.add(p.code);
+    }
+    const out = ps.filter((p) => filled.has(p.code));
+    setStatus(out.length ? `In the cart at ${out.map((p) => p.name).join(', ')} — confirm each order.` : 'No supplier site has these products in stock.');
+    return out;
   });
 
   // Put one product in supplier p's cart (search, pick, qty, Add to cart).
@@ -470,7 +503,7 @@ export function useEnquirySites({ store, lines }) {
     const qty = Math.max(num(line.loose_qty), 1);
     const go = await ensureSupplier(p);
     if (go.stop) { setStatus(go.stop); return; }
-    const prev = results[name]?.[p.code] || {};
+    const prev = resultsRef.current[name]?.[p.code] || {};
     setCell(name, p, { state: 'adding' });
     setStatus(`${p.name}: adding ${qty} × ${name} to the cart…`);
     const found = await searchOn(p, name);
@@ -508,7 +541,7 @@ export function useEnquirySites({ store, lines }) {
   const addAllToCart = (p) => guard(async () => {
     for (const line of linesRef.current) {
       if (stopRef.current) break;
-      const cell = results[line.product_name]?.[p.code];
+      const cell = resultsRef.current[line.product_name]?.[p.code];
       if (!cell || !['available', 'partial', 'check'].includes(cell.state)) continue;
       // eslint-disable-next-line no-await-in-loop
       await addOne(p, line);
@@ -559,7 +592,7 @@ export function useEnquirySites({ store, lines }) {
   return {
     webRef, current, portals, results, carts, orders, running, started, status,
     suppliers: portals.map((p) => ({ supplier_code: p.code, supplier_name: p.name })),
-    run, addToCart, addAllToCart, openCart, placeOrder, findPortal, loadPortals,
+    run, autoOrder, addToCart, addAllToCart, openCart, placeOrder, findPortal, loadPortals,
     stop: () => { stopRef.current = true; },
   };
 }

@@ -287,11 +287,33 @@ export function legacyConfirmSupplierMatch(storeName, supplierCode, payload) {
   return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/suppliers/${encodeURIComponent(supplierCode)}/match-review/confirm`, payload);
 }
 
-export function legacyAssignSupplier(storeName, productCode, supplierCode, supplierName) {
+// override: { override_reason, override_note } when a sister store holds the
+// product unsold (the first call answers 409 SISTER_STOCK; see sisterStock.jsx).
+export function legacyAssignSupplier(storeName, productCode, supplierCode, supplierName, override = {}) {
   return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/${productCode}/assign`, {
     supplier_code: supplierCode,
     supplier_name: supplierName,
+    ...override,
   });
+}
+
+// Sister-stock control: move what the other stores can spare of this line to transfer requests.
+export function legacySisterTransfer(storeName, productCode) {
+  return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/${productCode}/sister-transfer`, {});
+}
+
+export function legacySisterStockSummary(days = 30) {
+  return apiGet(`/api/legacy-order/sister-stock/summary${qs({ days })}`);
+}
+
+export function legacySisterStockOverrides(storeName, days = 30) {
+  return apiGet(`/api/legacy-order/sister-stock/overrides${qs({ store_name: storeName || '', days })}`).then((r) => r?.items || []);
+}
+
+// The supplier's own order WhatsApp number (one per supplier, all stores).
+export function legacySaveSupplierWhatsAppNumber(storeName, supplierCode, number, allStores = true) {
+  return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/suppliers/${encodeURIComponent(supplierCode)}/whatsapp-number`,
+    { number, all_stores: allStores });
 }
 
 // Export endpoints return the generated workbook itself (binary

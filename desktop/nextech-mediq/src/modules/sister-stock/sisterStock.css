@@ -1,0 +1,7 @@
+/* Sister Stock Control page (Admin Reports). KPI tiles and toolbar come from supplierOffers.css. */
+.ssc-table { width: 100%; border-collapse: collapse; font-size: 12.5px; background: var(--ntm-panel); border: 1px solid var(--ntm-border); border-radius: var(--ntm-radius-sm); }
+.ssc-table th, .ssc-table td { padding: 6px 10px; border-bottom: 1px solid var(--ntm-border); text-align: left; color: var(--ntm-text-primary); }
+.ssc-table th { color: var(--ntm-text-secondary); font-weight: 600; background: var(--ntm-elevated); }
+.ssc-table .r { text-align: right; font-variant-numeric: tabular-nums; }
+.ssc-muted { color: var(--ntm-text-muted); }
+.ssc-error { color: var(--ntm-error); }

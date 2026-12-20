@@ -22,8 +22,8 @@ from modules.procurement.pm_schemas import DontConsiderUpdate
 from config.database import get_connection
 from dependencies.auth import get_current_user
 from dependencies.store_scope import has_unrestricted_scope, require_super_admin
-from modules.legacy_order import auto_order_entry, database, evening_order, morning_order, saturday_order, order_export, order_reason, repository, rulebook_order, service, supplier_match_review, supplier_export_settings, supplier_order_mail, supplier_portal, supplier_stock_harvest, supplier_whatsapp, sync_engine
-from modules.legacy_order.schemas import CompareModeRequest, PmOrderRequest, AssignSupplierRequest, AutoAssignRequest, CompareTodayRequest, EveningScheduleRequest, OrderDefaultsRequest, OrderEngineRequest, OrderModeRequest, ComparePreviousOrderRequest, CompareSupplierRequest, EmergencyRepairRequest, ExportOrderRequest, ExportPendingOrderRequest, JobStarted, OrderProcessRequest, RestoreBackupOrderRequest, SkipProductRequest, SupplierPortalRequest, SupplierHarvestRequest, SupplierMatchConfirmRequest, SupplierWhatsAppContactRequest, SupplierWhatsAppSentRequest, StockUpdateRequest, StockUpdateAllRequest, StockUpdateAllStarted, SupplierCodeRequest, SupplierExportSettingRequest, SyncRequest, UpdateOrderQtyRequest, UpdateQtyCheckRequest, UpdateRemarksRequest, WorkflowActionRequest, OrderAutomationRequest, MessageSettingRequest, AddPendingOrderItemRequest, AddPendingOrderItemsRequest, ClearPendingOrderItemsRequest, CompleteGapReviewRequest, MorningScheduleRequest, SaturdayScheduleRequest
+from modules.legacy_order import auto_order_entry, database, evening_order, morning_order, saturday_order, order_export, order_reason, repository, rulebook_order, service, sister_stock_guard, supplier_match_review, supplier_export_settings, supplier_order_mail, supplier_portal, supplier_stock_harvest, supplier_whatsapp, sync_engine
+from modules.legacy_order.schemas import CompareModeRequest, PmOrderRequest, AssignSupplierRequest, AutoAssignRequest, CompareTodayRequest, EveningScheduleRequest, OrderDefaultsRequest, OrderEngineRequest, OrderModeRequest, ComparePreviousOrderRequest, CompareSupplierRequest, EmergencyRepairRequest, ExportOrderRequest, ExportPendingOrderRequest, JobStarted, OrderProcessRequest, RestoreBackupOrderRequest, SkipProductRequest, SupplierPortalRequest, SupplierWhatsAppNumberRequest, SupplierHarvestRequest, SupplierMatchConfirmRequest, SupplierWhatsAppContactRequest, SupplierWhatsAppSentRequest, StockUpdateRequest, StockUpdateAllRequest, StockUpdateAllStarted, SupplierCodeRequest, SupplierExportSettingRequest, SyncRequest, UpdateOrderQtyRequest, UpdateQtyCheckRequest, UpdateRemarksRequest, WorkflowActionRequest, OrderAutomationRequest, MessageSettingRequest, AddPendingOrderItemRequest, AddPendingOrderItemsRequest, ClearPendingOrderItemsRequest, CompleteGapReviewRequest, MorningScheduleRequest, SaturdayScheduleRequest
 
 
 def _header_value(value) -> str:
@@ -1395,12 +1395,18 @@ def auto_assign_apply(
     store_name: str, payload: AutoAssignRequest,
     current_user: dict = Depends(get_current_user),
 ):
-    """Assign the best-margin proposals (recomputed server-side)."""
+    """Assign the best-margin proposals (recomputed server-side). Lines a
+    sister store can cover from unsold stock are left out (sister-stock control)."""
     try:
+        codes = payload.product_codes
+        if codes is None:
+            codes = [p["product_code"] for p in repository.auto_assign_proposals(store_name)["rows"] if p["supplier_code"]]
+        blocked = sister_stock_guard.blocked_codes(store_name, codes)
         result = repository.auto_assign_apply(
-            store_name, payload.product_codes,
+            store_name, [c for c in codes if int(c) not in blocked],
             current_user.get("username") or current_user.get("sub"),
         )
+        result["sister_stock_blocked"] = sorted(blocked)
         service._push_to_mirrors(store_name)  # supplier assignments changed: remote gets it on its next pull
         return result
     except database.LegacyDatabaseUnavailable as exc:
@@ -1412,8 +1418,21 @@ def assign_supplier(
     store_name: str, product_code: int, payload: AssignSupplierRequest,
     current_user: dict = Depends(get_current_user),
 ):
-    """Assign/unassign a supplier to an order line (VB status 0<->1 toggle)."""
+    """Assign/unassign a supplier to an order line (VB status 0<->1 toggle).
+    Sister-stock control: assigning while another store holds the product
+    unsold is refused (409, detail.code SISTER_STOCK) unless a reason is given."""
     try:
+        info = sister_stock_guard.check_line(store_name, product_code, payload.supplier_code)
+        if info:
+            if not payload.override_reason:
+                raise HTTPException(status_code=409, detail={
+                    "code": "SISTER_STOCK", "message": sister_stock_guard.blocked_message(info), "info": info})
+            try:
+                sister_stock_guard.record_override(
+                    store_name, info, payload.supplier_code, payload.supplier_name, payload.override_reason,
+                    payload.override_note, current_user.get("username") or current_user.get("sub"))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         result = repository.assign_supplier(
             store_name, product_code, payload.supplier_code, payload.supplier_name,
             current_user.get("username") or current_user.get("sub"),
@@ -1558,6 +1577,24 @@ def save_supplier_portal(
         payload.password, payload.auto_submit, payload.clear,
         current_user.get("username") or current_user.get("sub"))}
     service._push_to_mirrors(store_name)  # OrderSuppliers changed: remote gets it on its next pull
+    return result
+
+
+@router.get("/orders/{store_name}/supplier-whatsapp-numbers")
+def supplier_whatsapp_numbers(store_name: str, current_user: dict = Depends(get_current_user)):
+    """{supplier code: {supplier_name, whatsapp_number}} of this store's suppliers."""
+    return {"items": _portal_call(supplier_portal.whatsapp_numbers, store_name)}
+
+
+@router.post("/orders/{store_name}/suppliers/{supplier_code}/whatsapp-number")
+def save_supplier_whatsapp_number(
+    store_name: str, supplier_code: str, payload: SupplierWhatsAppNumberRequest,
+    current_user: dict = Depends(require_admin_or_store_pm),
+):
+    """Set the supplier's dedicated WhatsApp number -- one number per supplier,
+    written to the same firm in every store unless all_stores is false."""
+    result = _portal_call(supplier_portal.save_whatsapp, store_name, supplier_code, payload.number, payload.all_stores)
+    service._push_to_mirrors(store_name)
     return result
 
 
@@ -2377,6 +2414,60 @@ def create_store_transfer(store_name: str, product_code: int, payload: StoreTran
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/orders/{store_name}/{product_code}/sister-stock")
+def sister_stock_check(store_name: str, product_code: int, current_user: dict = Depends(get_current_user)):
+    """Sister stores holding this open line unsold (sister-stock control), or null."""
+    try:
+        return {"info": sister_stock_guard.check_line(store_name, product_code)}
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/orders/{store_name}/{product_code}/sister-transfer")
+def sister_stock_transfer(store_name: str, product_code: int, current_user: dict = Depends(get_current_user)):
+    """Move what the sister stores can spare of this line to transfer requests."""
+    try:
+        made = sister_stock_guard.transfer_line(store_name, product_code, actor=_actor(current_user))
+        if made:
+            service._push_to_mirrors(store_name)
+        return {"transfers": made}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/orders/{store_name}/sister-stock/apply")
+def sister_stock_apply(store_name: str, current_user: dict = Depends(require_admin_or_store_pm)):
+    """Run the sister-stock pass on the store's current order now."""
+    try:
+        res = sister_stock_guard.apply_to_order(store_name)
+        if res["lines"]:
+            service._push_to_mirrors(store_name)
+        return res
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/sister-stock/summary")
+def sister_stock_summary(days: int = Query(30, ge=1, le=365), current_user: dict = Depends(require_super_admin)):
+    try:
+        return sister_stock_guard.summary(days)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/sister-stock/overrides")
+def sister_stock_overrides(store_name: Optional[str] = None, days: int = Query(30, ge=1, le=365),
+                           current_user: dict = Depends(require_super_admin)):
+    try:
+        return {"items": sister_stock_guard.list_overrides(store_name, days)}
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

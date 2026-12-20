@@ -332,6 +332,14 @@ export const NAV_GROUPS = [
         icon: 'reports',
         description: 'Purchases made without an offer available from any supplier, offers one store got and another missed, and items the warehouse bought with an offer and sent to the stores. Loss per line, store, supplier and month; Excel. Super admin only.',
       },
+      {
+        id: 'sister-stock-control',
+        label: 'Sister Stock Control',
+        path: '/admin-reports/sister-stock',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'reports',
+        description: 'Order lines another store holds unsold become store transfers instead of supplier orders; supplier orders placed anyway carry the PM reason. Transfers made, still open and overrides per store. Super admin only.',
+      },
     ],
   },
   {

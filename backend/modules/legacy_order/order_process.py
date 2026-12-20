@@ -364,6 +364,10 @@ def insert_data_into_destination(columns, rows, store_name):
                     # connections, after the commit; never fails the run).
                     from modules.customer_enquiry import order_link as enquiry_order_link
                     enquiry_order_link.after_order_generated(store_name)
+                    # Lines a sister store holds unsold become transfer
+                    # requests (background; never fails the run).
+                    from modules.legacy_order import sister_stock_guard
+                    sister_stock_guard.after_order_generated(store_name)
                     return len(payload)
                 except pyodbc.Error as exc:
                     conn.rollback()

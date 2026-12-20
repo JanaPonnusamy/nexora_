@@ -266,3 +266,12 @@
 .ce-tile--btn:hover, .ce-tile--btn.is-on { border-color: var(--ntm-accent); }
 .ce-track td { vertical-align: top; }
 .ce-track .ce-muted svg { vertical-align: -1px; }
+
+/* Customer first: what a known customer asked for before (one click to add again) */
+.ce-asked { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
+.ce-asked__chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 3px 10px; border: 1px solid var(--ntm-border); border-radius: 999px; background: var(--ntm-elevated); color: var(--ntm-text-secondary); font: inherit; font-size: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ce-asked__chip:hover { border-color: var(--ntm-accent); color: var(--ntm-accent); }
+/* Customer card on top of the form: mobile and name side by side */
+.ce-new__main .ce-cust-card .ce-form--stack { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 10px 14px; }
+.ce-new__main .ce-cust-card .ce-asked, .ce-new__main .ce-cust-card .ce-form__row { grid-column: 1 / -1; }
+@media (max-width: 900px) { .ce-new__main .ce-cust-card .ce-form--stack { grid-template-columns: 1fr; } }

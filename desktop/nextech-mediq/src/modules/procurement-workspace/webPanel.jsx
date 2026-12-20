@@ -14,6 +14,7 @@ import {
   legacySupplierPortal,
   legacySupplierPortalLogin,
   legacySaveSupplierPortal,
+  legacySaveSupplierWhatsAppNumber,
 } from '../../services/legacyOrderService.js';
 import {
   webHost, webMergeSites, webMoveSite, webUrl,
@@ -55,6 +56,31 @@ function LoginFields({ title, login, hint, saveLabel, doneNote, readOnly, onSave
         </div>
       )}
       {hint && <p className="wp-note">{hint}</p>}
+      {note && <p className="wp-note">{note}</p>}
+    </div>
+  );
+}
+
+// The supplier's own order WhatsApp number (owner 2026-12-20: one dedicated
+// number per supplier) -- saved for the same firm in every store.
+function SupplierWhatsAppNumber({ store, supplierCode, number, readOnly, onSaved }) {
+  const [value, setValue] = useState(number || '');
+  const [note, setNote] = useState('');
+  useEffect(() => { setValue(number || ''); }, [number]);
+  const saveNumber = () => legacySaveSupplierWhatsAppNumber(store, supplierCode, value.trim())
+    .then((r) => { setNote(r.whatsapp_number ? `Saved for ${r.rows} store row${r.rows === 1 ? '' : 's'} — orders and enquiries go to this number.` : 'Number removed.'); onSaved?.(); })
+    .catch((e) => setNote(e.message || 'Could not save.'));
+  return (
+    <div className="wp-login">
+      <b className="wp-login-title">Order WhatsApp number</b>
+      <label className="wp-wide">Mobile<input type="tel" inputMode="numeric" value={value} disabled={readOnly} maxLength={16}
+        placeholder="10-digit WhatsApp number" onChange={(e) => setValue(e.target.value.replace(/[^\d+\s]/g, ''))} /></label>
+      {!readOnly && (
+        <div className="wp-row">
+          <button type="button" className="ow-btn ow-btn-sm" disabled={value.trim() === (number || '')} onClick={saveNumber}>Save number</button>
+        </div>
+      )}
+      <p className="wp-note">One number per supplier: every store uses it.</p>
       {note && <p className="wp-note">{note}</p>}
     </div>
   );
@@ -293,6 +319,11 @@ const WebPanel = forwardRef(function WebPanel({ store = '', suppliers = [], supp
                 supplierName={supplierName(suppliers, supplierCode) || supplierCode}
                 portal={supPortal.portal} readOnly={supPortal.offline || !supPortal.canEdit}
                 onSave={saveSupplierPortal} onClear={clearSupplierPortal} />
+            )}
+            {store && supplierCode && (
+              <SupplierWhatsAppNumber key={`wa:${store}:${supplierCode}`} store={store} supplierCode={supplierCode}
+                number={supPortal.portal?.whatsapp_number || ''} readOnly={supPortal.offline || !supPortal.canEdit}
+                onSaved={() => refreshPortal(true)} />
             )}
 
             <div className="wp-manage-head wp-manage-sub">

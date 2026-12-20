@@ -50,6 +50,7 @@ import { OwBulkAssign } from './bulkAssign.jsx';
 import { roEnter, siteAvailable, siteCheckOne, siteKind, siteScript } from './siteCheck.js';
 import { WhatsAppSendDialog, storeWhatsAppAvailable } from './storeWhatsApp.jsx';
 import { SupplierWhatsAppDialog, useSupplierWhatsApp } from './supplierWhatsApp.jsx';
+import { transferBanner, useSisterStockGuard } from './sisterStock.jsx';
 import { OrderIntelligence } from './OwIntelligencePanel.jsx';
 import { OwDocumentCard } from './OwDocumentCard.jsx';
 import { OrderCacheChip } from './orderCacheLocal.jsx';
@@ -771,6 +772,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
 
   const finalized = workflow?.status === 'FINALIZED';
   // Supplier-wise WhatsApp: saved targets + auto-send while assigning.
+  const sisterGuard = useSisterStockGuard();
   const supplierWa = useSupplierWhatsApp({
     store, exportKit, exportSettings,
     columnsFor: () => exportKit.columnDefs.filter((c) => c.required || exportSettings.columns[c.key]).map((c) => PW_EXPORT_KEY_MAP[c.key]).filter(Boolean),
@@ -1216,7 +1218,8 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
     const tail = [report.out ? `${report.out} out of stock` : '', report.unchecked ? `${report.unchecked} not checked` : ''].filter(Boolean).join(', ');
     return {
       assigned_count: res.assigned_count ?? toAssign.length,
-      message: `Auto-assigned ${res.assigned_count ?? toAssign.length} (${parts.join(', ')})${tail ? ` — ${tail}, left open` : ''}.`,
+      message: `Auto-assigned ${res.assigned_count ?? toAssign.length} (${parts.join(', ')})${tail ? ` — ${tail}, left open` : ''}.`
+        + (res.sister_stock_blocked?.length ? ` ${res.sister_stock_blocked.length} left open: unsold at another store — transfer first.` : ''),
     };
   }
 
@@ -1420,7 +1423,16 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         dropEdit(row.key);
         forgetUnsaved(row.key);
       }
-      const res = await legacyAssignSupplier(store, row.code, sup.supplier_code, sup.supplier_name);
+      const res = await sisterGuard.run((ov) => legacyAssignSupplier(store, row.code, sup.supplier_code, sup.supplier_name, ov),
+        { store, productCode: row.code });
+      if (res.cancelled) { setBanner(`${pwCleanName(row.name)} not assigned — transfer from the other store or give a reason.`); return null; }
+      if (res.transferred) {
+        const left = res.transferred.length ? res.transferred[res.transferred.length - 1].order_qty_left : row.qty;
+        patchRow(row.key, { qty: left });
+        addTo(setStickyKeys, row.key);
+        setBanner(transferBanner(pwCleanName(row.name), res.transferred));
+        return null;
+      }
       if (view === 'assigned' && res.status !== 1) { localPatchesRef.current.set(row.key, null); setRows((cur) => cur.filter((r) => r.key !== row.key)); }
       else patchRow(row.key, { status: res.status, supplier: res.status === 1 ? sup.supplier_name : null, qtycheck: 1 });
       addTo(setStickyKeys, row.key);
@@ -1557,7 +1569,16 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         dropEdit(row.key);
         forgetUnsaved(row.key);
       }
-      const res = await legacyAssignSupplier(store, row.code, uni.supplier_code, uni.supplier_name);
+      const res = await sisterGuard.run((ov) => legacyAssignSupplier(store, row.code, uni.supplier_code, uni.supplier_name, ov),
+        { store, productCode: row.code });
+      if (res.cancelled) { setBanner(`${pwCleanName(row.name)} not assigned — transfer from the other store or give a reason.`); return; }
+      if (res.transferred) {
+        const left = res.transferred.length ? res.transferred[res.transferred.length - 1].order_qty_left : value;
+        patchRow(row.key, { qty: left });
+        addTo(setStickyKeys, row.key);
+        setBanner(transferBanner(pwCleanName(row.name), res.transferred));
+        return;
+      }
       patchRow(row.key, { status: res.status, supplier: res.status === 1 ? uni.supplier_name : null, qtycheck: 1 });
       addTo(setStickyKeys, row.key);
       setBanner(`Assigned ${pwCleanName(row.name)} → ${uni.supplier_name} (qty ${pwQty(res.order_qty ?? value)}).`);
@@ -2563,6 +2584,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         );
       })()}
       {supplierWa.busy && <div className="ow-banner" role="status"><span>{supplierWa.busy}</span></div>}
+      {sisterGuard.dialog}
       {waContactOpen && supplier && (
         <SupplierWhatsAppDialog store={store} supplier={supplier} contact={supplierContact}
           onClose={() => setWaContactOpen(false)} onSaved={() => supplierWa.reload()} />

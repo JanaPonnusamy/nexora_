@@ -11,6 +11,9 @@ Supplier screen uses):
   * PortalPasswordEnc -- the password, Fernet-encrypted with the platform key
                          (as dbo.stores); never stored or returned in plain text
   * PortalAutoSubmit  -- submit the login form automatically
+  * WhatsAppNumber    -- the supplier's own order WhatsApp number (owner
+                         2026-12-20: one dedicated number per supplier, set
+                         once and used by every store; see save_whatsapp)
 
 The columns are added once by sync_engine._ensure_supplier_portal_columns and
 carried to the remote OrderNMC DBs by the mirror. When a store order selects a
@@ -69,6 +72,43 @@ def clean_url(text):
     return url
 
 
+_WA_READY = set()
+
+
+def _ensure_whatsapp_column(cur):
+    """WhatsAppNumber is on the Nathan OrderSuppliers from the legacy schema;
+    add it where it is missing (other tenants' order DBs, store mirrors)."""
+    key = database.active_tenant() or ""
+    if key in _WA_READY:
+        return
+    cur.execute("IF COL_LENGTH('dbo.OrderSuppliers', 'WhatsAppNumber') IS NULL "
+                "ALTER TABLE dbo.OrderSuppliers ADD WhatsAppNumber NVARCHAR(510) NULL")
+    cur.connection.commit()
+    _WA_READY.add(key)
+
+
+def clean_whatsapp(text):
+    """A mobile number as WhatsApp needs it: 10 digits (India) or a full
+    international number with its country code. Blank clears it."""
+    digits = re.sub(r"\D", "", str(text or ""))
+    if not digits:
+        return ""
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) == 10:
+        return digits
+    if 11 <= len(digits) <= 15:
+        return digits
+    raise ValueError("Enter the supplier's WhatsApp mobile number (10 digits).")
+
+
+def name_key(name):
+    """Same firm across stores: letters and digits of the name only."""
+    return re.sub(r"[^A-Z0-9]", "", str(name or "").upper().lstrip("~*"))
+
+
 # UnifiedSupplierCODE is the code the By Supplier screen passes; fall back to
 # suppliercode for rows that never got a unified code stamped.
 _WHERE = "storename = ? AND (UnifiedSupplierCODE = ? OR suppliercode = ?)"
@@ -78,9 +118,11 @@ def get_portal(store_name, supplier_code):
     """The supplier's portal as a page may see it -- never the password."""
     store, code = _store(store_name), _code(supplier_code)
     with database.get_central_connection() as conn:
-        row = conn.cursor().execute(
+        cur = conn.cursor()
+        _ensure_whatsapp_column(cur)
+        row = cur.execute(
             "SELECT TOP 1 PortalUrl, PortalUserName, "
-            "CAST(CASE WHEN PortalPasswordEnc IS NULL THEN 0 ELSE 1 END AS BIT), PortalAutoSubmit "
+            "CAST(CASE WHEN PortalPasswordEnc IS NULL THEN 0 ELSE 1 END AS BIT), PortalAutoSubmit, WhatsAppNumber "
             f"FROM dbo.OrderSuppliers WHERE {_WHERE}", store, code, code,
         ).fetchone()
     if not row:
@@ -93,6 +135,7 @@ def get_portal(store_name, supplier_code):
         "auto_submit": True if row[3] is None else bool(row[3]),
         # A supplier's Website option is enabled only when a URL is configured.
         "enabled": bool(url),
+        "whatsapp_number": (row[4] or "").strip(),
     }
 
 
@@ -189,3 +232,46 @@ def save_portal(store_name, supplier_code, url, username, password, auto_submit=
         )
         conn.commit()
     return get_portal(store, code)
+
+
+def save_whatsapp(store_name, supplier_code, number, all_stores=True):
+    """Set (blank clears) the supplier's dedicated WhatsApp number. One number
+    per supplier: with all_stores it is written to the same firm's row in
+    every store (same name, letters and digits only), not just this store's.
+    Returns the number saved and how many store rows carry it."""
+    store, code = _store(store_name), _code(supplier_code)
+    clean = clean_whatsapp(number)
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        _ensure_whatsapp_column(cur)
+        row = cur.execute(f"SELECT TOP 1 SupplierNAME FROM dbo.OrderSuppliers WHERE {_WHERE}", store, code, code).fetchone()
+        if not row:
+            raise LookupError("That supplier is not in this store's list.")
+        n = cur.execute(f"UPDATE dbo.OrderSuppliers SET WhatsAppNumber = ? WHERE {_WHERE}",
+                        clean or None, store, code, code).rowcount
+        key = name_key(row[0])
+        if all_stores and len(key) >= 4:
+            others = [r for r in cur.execute(
+                "SELECT storename, suppliercode, SupplierNAME FROM dbo.OrderSuppliers WHERE storename <> ?", store,
+            ).fetchall() if name_key(r[2]) == key]
+            for other_store, other_code, _name in others:
+                n += cur.execute(
+                    "UPDATE dbo.OrderSuppliers SET WhatsAppNumber = ? WHERE storename = ? AND suppliercode = ?",
+                    clean or None, other_store, other_code,
+                ).rowcount
+        conn.commit()
+    return {"whatsapp_number": clean, "rows": n}
+
+
+def whatsapp_numbers(store_name):
+    """{supplier code: number} of this store's suppliers with a number."""
+    store = _store(store_name)
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        _ensure_whatsapp_column(cur)
+        rows = cur.execute(
+            "SELECT COALESCE(NULLIF(LTRIM(RTRIM(UnifiedSupplierCODE)), ''), suppliercode), LTRIM(RTRIM(SupplierNAME)), "
+            "LTRIM(RTRIM(WhatsAppNumber)) FROM dbo.OrderSuppliers "
+            "WHERE storename = ? AND WhatsAppNumber IS NOT NULL AND LTRIM(RTRIM(WhatsAppNumber)) <> ''", store,
+        ).fetchall()
+    return {str(r[0]).strip(): {"supplier_name": r[1], "whatsapp_number": r[2]} for r in rows}

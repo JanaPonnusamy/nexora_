@@ -164,6 +164,10 @@ class WorkflowActionRequest(BaseModel):
 class AssignSupplierRequest(BaseModel):
     supplier_code: str
     supplier_name: str
+    # Sister-stock control: a sister store holds this product unsold -- the
+    # supplier order goes through only with a reason (sister_stock_guard.REASONS).
+    override_reason: Optional[str] = None
+    override_note: Optional[str] = None
 
 
 class OrderEngineRequest(BaseModel):
@@ -307,6 +311,12 @@ class SupplierPortalRequest(BaseModel):
     password: str | None = None  # blank keeps the saved one; never echoed back
     auto_submit: bool = True
     clear: bool = False
+
+
+class SupplierWhatsAppNumberRequest(BaseModel):
+    """The supplier's own order WhatsApp number; blank clears it."""
+    number: str | None = None
+    all_stores: bool = True
 
 
 class SupplierStockRow(BaseModel):

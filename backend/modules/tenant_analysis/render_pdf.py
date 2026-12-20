@@ -637,6 +637,44 @@ def build(res, meta, path, top_n=25):
                   T.table(["#", "Store", "Product", "Sale / month", "Keep", "Stock", "Excess", "Excess value", "Status"], rows,
                           [3, 5, 32, 8, 6, 6, 7, 9, 20], right=(3, 4, 5, 6, 7), pad=1.6), PageBreak()]
 
+    def _sisterbuy():
+        nonlocal story
+        sb = res.get("sisterbuy")
+        if not sb:
+            return
+        it, ex = sb["items"], sb["expiry"]
+        span = f"{pd.Timestamp(sb['d_from']):%d-%m-%Y} to {pd.Timestamp(sb['d_to']):%d-%m-%Y}"
+        story += sec_title("sisterbuy", f"Bought while a sister store holds it unsold – {span}", when=span,
+                           sub=f"Supplier bills of a store for an item another store of the group held unsold for {sb['idle_days']}+ days (or never sold), "
+                               f"worth {rs(sb['min_value'])}+ at cost. Could have been transferred = the smaller of the amount bought and the sister's "
+                               f"unsold value. Own warehouse and sister-store supply are not counted. Example: NMC bought Rs 3,000 of an item from a "
+                               f"supplier while NMS held Rs 1,800 of it unsold for 120 days → Rs 1,800 could have come from NMS.")
+        story.append(T.kpis([(lakh(it.buy_val.sum()), f"bought from suppliers ({n0(len(it))} store-items)", "r"),
+                             (lakh(it.transfer.sum()), "could have been transferred", "r"),
+                             (lakh(sb["distinct_idle"]), "sister stock lying unsold meanwhile", "c"),
+                             (lakh(ex.near_val.sum()), f"unsold stock expiring in {sb['exp_days']} days that a sister kept buying", "r")]))
+        story.append(Spacer(1, 3 * mm))
+        rows = []
+        for s_ in ctx["retail"] + ["All"]:
+            x = it if s_ == "All" else it[it.st == s_]
+            y = ex if s_ == "All" else ex[ex.st == s_]
+            rows.append([e(nm(s_)) if s_ != "All" else "All stores", n0(len(x)), lakh(x.buy_val.sum()), lakh(x.transfer.sum()),
+                         n0((x.buys >= 3).sum()), lakh(y.near_val.sum())])
+        story.append(T.table(["Store", "Items bought", "Bought value", "Could transfer", "Bought 3+ times", "Own unsold stock expiring, sister bought"],
+                             rows, [24, 10, 12, 12, 11, 18], right=(1, 2, 3, 4, 5), total=True))
+        rows = [[str(i + 1), r.st, e(short(r["name"], 34)), n0(r.buys), rs(r.buy_val), e(short(r.others, 44)), rs(r.transfer)]
+                for i, (_, r) in enumerate(it.head(tn("sisterbuy", 12)).iterrows())]
+        story += [P("Largest – all items in the Excel", H2),
+                  T.table(["#", "Store", "Product", "Bills", "Bought", "Sister stock unsold (cost, days no sale)", "Could transfer"], rows,
+                          [3, 5, 28, 5, 9, 36, 9], right=(3, 4, 6), pad=1.5)]
+        if len(ex):
+            rows = [[str(i + 1), r.st, e(short(r["name"], 34)), rs(r.near_val), DASH if pd.isna(r.idle_days) else n0(r.idle_days), e(short(r.buyers, 44))]
+                    for i, (_, r) in enumerate(ex.head(8).iterrows())]
+            story += [CondPageBreak(30 * mm), P(f"Stock that became expiry while a sister store kept buying it (last {sb['exp_lookback']} days)", H2),
+                      T.table(["#", "Store", "Product", "Expiring value", "Days no sale", "Bought by (bills, value)"], rows,
+                              [3, 5, 30, 10, 8, 44], right=(3, 4), pad=1.5)]
+        story.append(PageBreak())
+
     def _month():
         nonlocal story
         mc = res.get("month")
@@ -1115,6 +1153,12 @@ def build(res, meta, path, top_n=25):
             if rl is not None and len(rl):
                 return ", ".join(f"{r.st} {int(r.min_days)}/{int(r.max_days)} d" for r in rl.itertuples() if pd.notna(r.min_days)) or "order settings", "today"
             return "how the order quantity is worked out", "today"
+        if k == "sisterbuy":
+            sb = r_.get("sisterbuy")
+            if not sb:
+                return DASH, ""
+            return (f"{lakh(sb['items'].transfer.sum())} of supplier buys could have come from a sister store's unsold stock",
+                    f"{pd.Timestamp(sb['d_from']):%d-%m-%Y} to {pd.Timestamp(sb['d_to']):%d-%m-%Y}")
         if k == "aiqty":
             m = (r_.get("ai") or {}).get("model")
             return (f"model {e(m['version'])}" if m else "how the AI qty is worked out"), "today"
@@ -1122,7 +1166,7 @@ def build(res, meta, path, top_n=25):
 
     render = {"nil": _nil, "ageing": _ageing, "excess": _excess, "month": _month, "salesman": _salesman,
               "suppliers": _suppliers, "rate": _rate, "ratechange": _ratechange, "margin": _margin, "lowmargin": _lowmargin, "rg": _rg,
-              "rulebook": _rulebook, "aiqty": _aiqty, "ordercycle": _ordercycle}
+              "rulebook": _rulebook, "aiqty": _aiqty, "ordercycle": _ordercycle, "sisterbuy": _sisterbuy}
     rows = []
     for i, k in enumerate(secs):
         fig, per = key_figure(k)
@@ -1141,6 +1185,8 @@ def build(res, meta, path, top_n=25):
         acts.append(f"<b>Expiry:</b> return or sell {lakh(res['ageing'].exp4_val.sum())} expiring soon; {lakh(res['ageing'].exp_val.sum())} has already expired.")
     if "rate" in secs:
         acts.append(f"<b>Rates:</b> {rs(res['rate'].extra.sum())} was paid above the best rate the group got for the same item \u2013 ask suppliers to match.")
+    if "sisterbuy" in secs and res.get("sisterbuy"):
+        acts.append(f"<b>Transfer before buying:</b> {lakh(res['sisterbuy']['items'].transfer.sum())} of supplier buys could have come from a sister store's unsold stock.")
     if "excess" in secs and res.get("excess") is not None:
         acts.append(f"<b>Excess:</b> {lakh(res['excess'][~res['excess'].warehouse].excess_value.sum())} of store stock is above 30 days of need \u2013 slow down orders.")
     if acts:

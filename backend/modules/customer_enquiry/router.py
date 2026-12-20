@@ -233,6 +233,8 @@ def create_enquiry(body: dict, user: dict = Depends(get_current_user)):
             "product_code": str(raw.get("product_code") or "").strip() or None,
             "product_name": pname,
             "is_new_product": 1 if raw.get("is_new_product") else 0,
+            # Save & process: the store has it now -> AVAILABLE, never ordered.
+            "in_stock": bool(raw.get("in_stock")),
             "loose_qty": qty,
         })
     if not items:
@@ -263,9 +265,10 @@ def create_enquiry(body: dict, user: dict = Depends(get_current_user)):
         enquiry_id = row[0]
         for it in items:
             cur.execute(
-                "INSERT INTO dbo.customer_enquiry_item (enquiry_id, product_code, product_name, is_new_product, loose_qty) "
-                "VALUES (TRY_CAST(? AS uniqueidentifier), ?, ?, ?, ?)",
-                enquiry_id, it["product_code"], it["product_name"][:300], it["is_new_product"], it["loose_qty"])
+                "INSERT INTO dbo.customer_enquiry_item (enquiry_id, product_code, product_name, is_new_product, loose_qty, status) "
+                "VALUES (TRY_CAST(? AS uniqueidentifier), ?, ?, ?, ?, ?)",
+                enquiry_id, it["product_code"], it["product_name"][:300], it["is_new_product"], it["loose_qty"],
+                "AVAILABLE" if it["in_stock"] else "PENDING")
         conn.commit()
         enquiry = _load(cur, [enquiry_id])[0]
     finally:
@@ -276,7 +279,8 @@ def create_enquiry(body: dict, user: dict = Depends(get_current_user)):
         # A product already ordered from a supplier is not linked silently --
         # the screen asks, then calls /order again with confirm.
         try:
-            out["order_results"] = order_link.order_items([i["item_id"] for i in enquiry["items"]], _actor(user))
+            out["order_results"] = order_link.order_items(
+                [i["item_id"] for i in enquiry["items"] if i.get("status") != "AVAILABLE"], _actor(user))
         except Exception as exc:  # noqa: BLE001 - the enquiry itself is saved
             logger.exception("[CUSTOMER_ENQUIRY] order on save failed for %s", enquiry_id)
             out["order_error"] = str(exc)
@@ -453,6 +457,10 @@ def assign_item(item_id: str, body: dict, user: dict = Depends(get_current_user)
         cur = conn.cursor()
         enquiry_id = _item_enquiry(cur, item_id)
         _enquiry_for(cur, enquiry_id, user)
+        if body.get("web_order"):
+            # Ordered on the supplier's website (Save & process): its packs
+            # come off the store's current order so it is not bought twice.
+            order_link.withdraw_item(item_id)
         cur.execute(
             "UPDATE dbo.customer_enquiry_item SET supplier_code = ?, supplier_name = ?, assign_note = ?, "
             "assigned_by = ?, assigned_at = SYSDATETIME(), status = 'ORDERED' WHERE item_id = TRY_CAST(? AS uniqueidentifier)",

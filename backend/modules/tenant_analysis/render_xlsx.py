@@ -310,6 +310,21 @@ def build(res, meta, path):
                     for _, r in L.iterrows()]
             sheet(wb, "Last order cycle", recs, {"Product": 32, "Result": 24, "Ordered from": 26, "Received from": 26, "Better offer": 34},
                   mark=lambda x: [("Result", REDF)] if x["Result"] == "Ordered, not received" else [])
+    if "sisterbuy" in secs and res.get("sisterbuy"):
+        V = view(res, "sisterbuy")
+        sb = V["sisterbuy"]
+        recs = [{"Store (bought)": r.st, "Product": r["name"], "Supplier bills": int(r.buys), "Bought value": round(r.buy_val, 2),
+                 "Units": r.units, "First bill": r.first_buy, "Last bill": r.last_buy, "Supplier": r.sup,
+                 "Sister stores holding it unsold (cost, days no sale)": r.others, "Sister unsold value": round(r.idle_val, 2),
+                 "of it expiring soon": round(r.idle_near, 2), "Could have been transferred": round(r.transfer, 2)}
+                for _, r in sb["items"].iterrows()]
+        sheet(wb, "Bought, sister unsold", recs, {"Product": 32, "Supplier": 30, "Sister stores holding it unsold (cost, days no sale)": 46},
+              mark=lambda x: [("Supplier bills", REDF)] if x["Supplier bills"] >= 3 else [])
+        recs = [{"Store (expiring stock)": r.st, "Product": r["name"], "Expiring value": round(r.near_val, 2),
+                 "Days no sale": None if pd.isna(r.idle_days) else int(r.idle_days),
+                 "Sister stores that bought it from suppliers": r.buyers, "Their supplier bills": int(r.buys), "Their bought value": round(r.buy_val, 2)}
+                for _, r in sb["expiry"].iterrows()]
+        sheet(wb, "Expiring, sister bought", recs, {"Product": 32, "Sister stores that bought it from suppliers": 46})
     rm = wb.create_sheet("Read Me")
     for i, (k, v) in enumerate([("Item", "Meaning")] + list(meta.get("readme") or []), 1):
         rm.cell(i, 1, k).font = Font(bold=True)

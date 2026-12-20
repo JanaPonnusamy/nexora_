@@ -118,6 +118,14 @@ export const PAGE_GUIDES = {
       'Missed offers: purchases made without the offer another store got.'],
     ['Offers from our own purchases', 'Schemes on harvested supplier stock lists', 'Supplier offer files']
   ),
+  '/admin-reports/sister-stock': G(
+    'Are stores buying from suppliers what another store holds unsold?',
+    ['After every order run, lines another store holds unsold (no sale 60+ days, spare worth Rs 200+) become transfer requests.',
+      'A PM assigning such a line to a supplier must transfer it or give a reason.',
+      'Here: transfers made by the control and by PMs, still open, and every supplier order placed anyway with its reason.',
+      'For past purchases run Tenant Analysis > "Bought while a sister store holds it unsold".'],
+    ['Store transfers instead of supplier orders', 'Reasons for supplier orders placed anyway', 'Super admin only']
+  ),
   '/admin-reports/offer-purchase': G(
     'Was each purchase bought with the offer that was available, from any supplier?',
     ['Pick the tenant and the period.', 'Missed offers: lines bought without (or with a smaller) offer that was known, with the loss.',

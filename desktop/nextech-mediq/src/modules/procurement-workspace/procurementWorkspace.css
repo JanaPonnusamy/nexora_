@@ -2363,3 +2363,12 @@ html[data-density="compact"] .pw-stat--value > b { font-size: 14px; }
 .pw-screen .pw-enq-filter.active { background: var(--ntm-accent); border-color: var(--ntm-accent); color: #fff; }
 .pw-screen .pw-enq-filter:disabled { opacity: 0.5; cursor: default; }
 .pw-screen .pw-enq-mark { margin-left: 4px; font-size: 12px; cursor: help; flex: none; }
+
+/* Sister-stock control dialog: unsold at another store -> transfer or reason */
+.ss-table { width: 100%; border-collapse: collapse; font-size: var(--ui-small-font); }
+.ss-table th, .ss-table td { padding: 5px 8px; border-bottom: 1px solid var(--nx-rule); text-align: left; }
+.ss-table th { color: var(--nx-text-soft); font-weight: 600; background: var(--nx-surface-sunk); }
+.ss-table .r { text-align: right; font-variant-numeric: tabular-nums; }
+.ss-override { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 0; padding: 10px 12px; border: 1px solid var(--nx-rule); border-radius: var(--nx-radius-sm); }
+.ss-override legend { padding: 0 6px; font-size: var(--ui-small-font); color: var(--nx-text-soft); }
+.ss-override select, .ss-override input { min-height: 32px; font: inherit; color: var(--nx-text); }

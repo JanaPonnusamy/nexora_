@@ -1020,6 +1020,64 @@ def summary(ctx, nil, ageing, rate, mg):
 
 # Report sections a run can include (the MediQ page shows one checkbox each). The store summary page is
 # always written; the core four feed it, so they are always computed and written only when picked.
+# ---------------------------------------------------------------- sister-store buys
+def sister_buys(ctx, d_from, d_to, idle_days=60, min_value=500.0, exp_days=120, exp_lookback=180):
+    """Supplier buys of a store while a sister (retail) store held the same item (name key) unsold for idle_days+
+    or never sold, worth min_value+ at cost (owner 2026-12-20: "other stores have stock but they want their own store
+    sale so they buy again"). Transferable = the smaller of the amount bought and the sister's idle value. Second
+    table: idle stock expiring within exp_days at one store while a sister bought the same item from suppliers in
+    the last exp_lookback days -- the stock that became expiry. Supplier = not the own warehouse, not a sister store."""
+    p, pu, retail, asof = ctx["p"], ctx["pu"], ctx["retail"], ctx["asof"]
+    keys = p[["st", "pc", "key", "name"]]
+    sup = pu[pu.st.isin(retail) & (pu.ser == "IV") & (pu.qty > 0) & ~pu.own & ~pu.sister].merge(keys, on=["st", "pc"], how="left")
+    sup = sup[sup.key.fillna("") != ""]
+    sup = sup.assign(grndate=pd.to_datetime(sup.grndate))
+    bt = ctx["fr"]["batches"].merge(keys[["st", "pc", "key"]], on=["st", "pc"], how="left")
+    bt["exp"] = pd.to_datetime(bt.exp, errors="coerce")
+    bt["val"] = (bt.stock / bt.su.where(bt.su > 0, 1)).clip(lower=0) * bt.cost
+    bt["near_val"] = bt.val.where(bt.exp <= asof + pd.Timedelta(days=exp_days), 0)
+    kb = bt[bt.key.fillna("") != ""].groupby(["st", "key"])[["near_val"]].sum()
+    pk = p[(p.key != "") & p.st.isin(retail)].assign(stock=lambda x: x.stock.clip(lower=0))
+    pk = pk.groupby(["st", "key"]).agg(stock=("stock", "sum"), value=("value", "sum"), last_sold=("last_sold", "max")).join(kb)
+    pk["near_val"] = pk.near_val.fillna(0)
+    pk["idle_days"] = (asof - pk.last_sold).dt.days
+    pk["idle"] = pk.last_sold.isna() | (pk.idle_days >= idle_days)
+    held = pk[(pk.stock > 0) & pk.idle & (pk.value >= min_value)].reset_index().rename(columns={"st": "other"})
+    b = sup[(sup.grndate >= pd.Timestamp(d_from)) & (sup.grndate <= pd.Timestamp(d_to))]
+    by = b.groupby(["st", "key"]).agg(name=("name", "first"), buys=("v", "size"), buy_val=("v", "sum"), units=("units", "sum"),
+                                      first_buy=("grndate", "min"), last_buy=("grndate", "max"),
+                                      sup=("sname", lambda x: ", ".join(sorted(set(x)))[:60])).reset_index()
+    m = by.merge(held, on="key")
+    m = m[m.st != m.other]
+    cols = ["st", "key", "name", "buys", "buy_val", "units", "first_buy", "last_buy", "sup", "idle_val", "idle_near", "others", "idle_days", "transfer"]
+    if m.empty:
+        items = pd.DataFrame(columns=cols)
+    else:
+        m = m.assign(o_txt=[f"{o} {v:,.0f} ({'never sold' if pd.isna(d) else f'{int(d)} d'})" for o, v, d in zip(m.other, m.value, m.idle_days)])
+        items = m.groupby(["st", "key"]).agg(name=("name", "first"), buys=("buys", "first"), buy_val=("buy_val", "first"), units=("units", "first"),
+                                             first_buy=("first_buy", "first"), last_buy=("last_buy", "first"), sup=("sup", "first"),
+                                             idle_val=("value", "sum"), idle_near=("near_val", "sum"), others=("o_txt", "; ".join),
+                                             idle_days=("idle_days", "max")).reset_index()
+        items["transfer"] = items[["buy_val", "idle_val"]].min(axis=1)
+        items = items.sort_values("transfer", ascending=False)[cols]
+    distinct_idle = float(m.drop_duplicates(["other", "key"]).value.sum()) if len(m) else 0.0
+    b2 = sup[sup.grndate >= asof - pd.Timedelta(days=exp_lookback)].groupby(["st", "key"]).agg(n=("v", "size"), v=("v", "sum")).reset_index()
+    ex = pk[(pk.near_val > 0) & pk.idle].reset_index()[["st", "key", "near_val", "idle_days"]]
+    h = ex.merge(b2.rename(columns={"st": "buyer"}), on="key")
+    h = h[h.st != h.buyer]
+    names = p[p.key != ""].drop_duplicates(["st", "key"]).set_index(["st", "key"])["name"]
+    if h.empty:
+        expiry = pd.DataFrame(columns=["st", "key", "name", "near_val", "idle_days", "buyers", "buys", "buy_val"])
+    else:
+        h = h.assign(b_txt=[f"{x} {int(n)}x {v:,.0f}" for x, n, v in zip(h.buyer, h.n, h.v)])
+        expiry = h.groupby(["st", "key"]).agg(near_val=("near_val", "first"), idle_days=("idle_days", "first"), buyers=("b_txt", "; ".join),
+                                              buys=("n", "sum"), buy_val=("v", "sum")).reset_index()
+        expiry.insert(2, "name", [names.get((a, k), k) for a, k in zip(expiry.st, expiry.key)])
+        expiry = expiry.sort_values("near_val", ascending=False)
+    return dict(items=items, expiry=expiry, distinct_idle=distinct_idle, d_from=d_from, d_to=d_to,
+                idle_days=idle_days, min_value=min_value, exp_days=exp_days, exp_lookback=exp_lookback)
+
+
 SECTIONS = [
     ("nil", "Nil stock"),
     ("ageing", "Dead & non-moving stock"),
@@ -1035,6 +1093,7 @@ SECTIONS = [
     ("ordercycle", "Last order cycle (ordered, received, nil)"),
     ("rulebook", "Order rule book (how order qty is set)"),
     ("aiqty", "AI order qty (how it works)"),
+    ("sisterbuy", "Bought while a sister store holds it unsold"),
 ]
 SECTION_KEYS = [k for k, _ in SECTIONS]
 DEFAULT_SECTIONS = ["nil", "ageing", "rate", "margin"]
@@ -1058,6 +1117,10 @@ SECTION_FIELDS = {
     "ageing": [("min_days", "List items with no sale for at least (days)", "int", 91), ("min_value", "Item value at least (\u20b9)", "int", 0),
                ("expiry_months", "Expiry warning: expires within (months)", "int", 4), ("top_n", "Items per store in the PDF (sample)", "int", 25)],
     "excess": [("top_n", "Items in the PDF (sample)", "int", 30), ("keep_days", "Days of stock to keep", "int", 30)],
+    "sisterbuy": [("period", "Supplier bills", "date_range", {"preset": "last_90_days"}),
+                  ("idle_days", "Sister store has not sold it for at least (days)", "int", 60),
+                  ("min_value", "Sister store's unsold stock at least (₹ at cost)", "int", 500),
+                  ("top_n", "Items in the PDF (sample)", "int", 12)],
     "month": [("period", "Months to compare", "month_range", {"preset": "last_6_months"})],
     "salesman": [("month_a", "Month", "month", None), ("month_b", "Compared with", "month", None),
                  ("min_bills", "List salesmen with at least (bills)", "int", 10)],
@@ -1254,6 +1317,12 @@ def run_all(frames, settings, asof, log=print, sections=None):
                 log(f"nil days {n_from:%d-%m-%Y} to {n_to:%d-%m-%Y}: {len(npd)} items, {int(npd.nil_days.sum())} store-days")
     if "ordercycle" in sections:
         res["ordercycle"] = order_cycle(ctx, frames.get("order_lines"), frames.get("portal"), asof)
+    if "sisterbuy" in sections:
+        s_from, s_to = period(settings, "sisterbuy", asof, 90)
+        res["sisterbuy"] = sister_buys(ctx, s_from, s_to, int(sopt(settings, "sisterbuy", "idle_days", 60)),
+                                       float(sopt(settings, "sisterbuy", "min_value", 500)))
+        res["periods"]["sisterbuy"] = (s_from, s_to)
+        log(f"sister buys {len(res['sisterbuy']['items'])} items")
     if "excess" in sections:
         res["excess"] = excess_stock(ctx, int(sopt(settings, "excess", "keep_days", 30)))
         log(f"excess items {len(res['excess'])}")

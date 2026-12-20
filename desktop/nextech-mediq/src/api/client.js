@@ -71,7 +71,7 @@ function detailToMessage(data) {
       .map((item) => (typeof item === 'string' ? item : `${(item?.loc || []).join('.')}: ${item?.msg || JSON.stringify(item)}`))
       .join('; ');
   }
-  if (detail && typeof detail === 'object') return JSON.stringify(detail);
+  if (detail && typeof detail === 'object') return typeof detail.message === 'string' ? detail.message : JSON.stringify(detail);
   return detail || '';
 }
 

@@ -149,27 +149,10 @@ def _reserved_out(pairs):
         return {}
 
 
-def product_network(tenant_id, store_id, product_code, cover_days=18):
-    """Every other store's holding of this product, deepest non-moving first."""
-    cover_days = max(1, min(int(cover_days or 18), 120))
-    stores = [s for s in intel_repo.list_active_stores(tenant_id)
-              if str(s["store_id"]).upper() != str(store_id).upper()]
-    out = {"product_code": str(product_code), "cover_days": cover_days, "stores": [],
-           "total_free": 0.0, "giving_stores": 0}
-    if not stores:
-        return out
-    mapped = intel_repo.resolve_mapped_stores(tenant_id, store_id, product_code, [s["store_id"] for s in stores])
-    if not mapped:
-        return out
-    meta = {str(s["store_id"]).upper(): s for s in stores}
-    pairs = [(sid, m["product_code"]) for sid, m in mapped.items()]
-    facts = repo.store_product_facts(tenant_id, pairs, WINDOW_DAYS)
-    try:
-        batches = batch_facts(tenant_id, pairs)
-    except Exception:  # noqa: BLE001
-        logger.exception("batch facts failed (tenant=%s product=%s)", tenant_id, product_code)
-        batches = {}
-    reserved = _reserved_out(pairs)
+def _holding_rows(facts, batches, reserved, meta, cover_days, guard_days=None):
+    """One row per store holding the product (stock > 0). guard_days: the
+    sister-stock control also counts a holding with no sale for more than this
+    many days (Very slow, 61-90) as one that can give."""
     today = date.today()
     rows = []
     for f in facts:
@@ -189,7 +172,8 @@ def product_network(tenant_id, store_id, product_code, cover_days=18):
         expired = _num(b.get("expired_qty"))
         held = reserved.get((sid, code), 0.0)
         need, free = free_units(stock, expired, sold, cover_days, held)
-        can_give = free > 0 and klass in GIVING
+        can_give = free > 0 and (klass in GIVING or (
+            guard_days is not None and days_sale is not None and days_sale > guard_days and klass != "NEW"))
         rows.append({
             "store_id": f["store_id"],
             "store_code": s.get("store_code"),
@@ -216,6 +200,31 @@ def product_network(tenant_id, store_id, product_code, cover_days=18):
             "free_qty": free,
             "can_give": can_give,
         })
+    return rows
+
+
+def product_network(tenant_id, store_id, product_code, cover_days=18, guard_days=None):
+    """Every other store's holding of this product, deepest non-moving first."""
+    cover_days = max(1, min(int(cover_days or 18), 120))
+    stores = [s for s in intel_repo.list_active_stores(tenant_id)
+              if str(s["store_id"]).upper() != str(store_id).upper()]
+    out = {"product_code": str(product_code), "cover_days": cover_days, "stores": [],
+           "total_free": 0.0, "giving_stores": 0}
+    if not stores:
+        return out
+    mapped = intel_repo.resolve_mapped_stores(tenant_id, store_id, product_code, [s["store_id"] for s in stores])
+    if not mapped:
+        return out
+    meta = {str(s["store_id"]).upper(): s for s in stores}
+    pairs = [(sid, m["product_code"]) for sid, m in mapped.items()]
+    facts = repo.store_product_facts(tenant_id, pairs, WINDOW_DAYS)
+    try:
+        batches = batch_facts(tenant_id, pairs)
+    except Exception:  # noqa: BLE001
+        logger.exception("batch facts failed (tenant=%s product=%s)", tenant_id, product_code)
+        batches = {}
+    reserved = _reserved_out(pairs)
+    rows = _holding_rows(facts, batches, reserved, meta, cover_days, guard_days)
     rows.sort(key=lambda r: (not r["can_give"], CLASS_ORDER.get(r["class"], 9), -r["free_qty"], -r["stock"]))
     out["stores"] = rows
     out["total_free"] = sum(r["free_qty"] for r in rows if r["can_give"])
@@ -223,7 +232,87 @@ def product_network(tenant_id, store_id, product_code, cover_days=18):
     return out
 
 
-def free_for(tenant_id, to_store_id, product_code, from_store_id, cover_days=18):
+def free_for(tenant_id, to_store_id, product_code, from_store_id, cover_days=18, guard_days=None):
     """The network row of one giving store (None when it does not hold it)."""
-    net = product_network(tenant_id, to_store_id, product_code, cover_days)
+    net = product_network(tenant_id, to_store_id, product_code, cover_days, guard_days)
     return next((r for r in net["stores"] if str(r["store_id"]).upper() == str(from_store_id).upper()), None)
+
+
+def _chunks(items, size):
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
+def mapped_bulk(tenant_id, source_store_id, product_codes, store_ids):
+    """resolve_mapped_stores for many products at once:
+    {source code: {store_id upper: other store's product code}}."""
+    out = {}
+    if not product_codes or not store_ids:
+        return out
+    sids = [str(s) for s in store_ids]
+    smarks = ", ".join(["?"] * len(sids))
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        for part in _chunks([str(c) for c in product_codes], 800):
+            marks = ", ".join(["?"] * len(part))
+            cur.execute(
+                f"""
+                SELECT CAST(source_product_code AS VARCHAR(100)), CAST(target_store_id AS VARCHAR(36)),
+                       CAST(target_product_code AS VARCHAR(100))
+                FROM dbo.product_mapping
+                WHERE tenant_id = ? AND is_deleted = 0 AND status IN ('AUTO', 'APPROVED')
+                  AND source_store_id = ? AND source_product_code IN ({marks})
+                  AND target_product_code IS NOT NULL AND target_store_id IN ({smarks})
+                UNION
+                SELECT CAST(target_product_code AS VARCHAR(100)), CAST(source_store_id AS VARCHAR(36)),
+                       CAST(source_product_code AS VARCHAR(100))
+                FROM dbo.product_mapping
+                WHERE tenant_id = ? AND is_deleted = 0 AND status IN ('AUTO', 'APPROVED')
+                  AND target_store_id = ? AND target_product_code IN ({marks})
+                  AND source_product_code IS NOT NULL AND source_store_id IN ({smarks})
+                """,
+                (tenant_id, source_store_id, *part, *sids, tenant_id, source_store_id, *part, *sids),
+            )
+            for code, sid, other in cur.fetchall():
+                out.setdefault(str(code), {}).setdefault(str(sid).upper(), str(other))
+    finally:
+        conn.close()
+    return out
+
+
+def network_bulk(tenant_id, store_id, product_codes, cover_days=18, guard_days=None, exclude_store_ids=()):
+    """product_network for a whole order: {code: [holding rows, givers first]}.
+    Only products some other store holds are returned. exclude_store_ids are
+    never listed (the sister-stock control leaves the warehouse out)."""
+    cover_days = max(1, min(int(cover_days or 18), 120))
+    skip = {str(s).upper() for s in exclude_store_ids} | {str(store_id).upper()}
+    stores = [s for s in intel_repo.list_active_stores(tenant_id) if str(s["store_id"]).upper() not in skip]
+    if not stores or not product_codes:
+        return {}
+    meta = {str(s["store_id"]).upper(): s for s in stores}
+    mapped = mapped_bulk(tenant_id, store_id, sorted({str(c) for c in product_codes}), list(meta))
+    pairs, back = [], {}
+    for code, by_store in mapped.items():
+        for sid, other in by_store.items():
+            pairs.append((sid, other))
+            back.setdefault((sid, other), []).append(code)
+    if not pairs:
+        return {}
+    facts, batches = [], {}
+    for part in _chunks(pairs, 900):
+        facts.extend(f for f in repo.store_product_facts(tenant_id, part, WINDOW_DAYS) if _num(f.get("stock")) > 0)
+    held_pairs = [(str(f["store_id"]).upper(), str(f["product_code"])) for f in facts]
+    for part in _chunks(held_pairs, 900):
+        try:
+            batches.update(batch_facts(tenant_id, part))
+        except Exception:  # noqa: BLE001 - expired qty then counts as stock
+            logger.exception("batch facts failed (tenant=%s)", tenant_id)
+    reserved = _reserved_out(held_pairs)
+    out = {}
+    for row in _holding_rows(facts, batches, reserved, meta, cover_days, guard_days):
+        for code in back.get((str(row["store_id"]).upper(), row["product_code"]), []):
+            out.setdefault(code, []).append(row)
+    for rows in out.values():
+        rows.sort(key=lambda r: (not r["can_give"], CLASS_ORDER.get(r["class"], 9), -r["free_qty"], -r["stock"]))
+    return out
