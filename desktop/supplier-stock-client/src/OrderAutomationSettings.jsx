@@ -10,6 +10,7 @@ import { api } from './api/client.js';
 const MESSAGE_TYPE_LABEL = {
   ORDER_GENERATED: 'Order generated', STOCK_LIST: 'Stock list', TIME_LIST: 'Time list',
   STOCK_READY: 'Stock ready', ENTRY_READY: 'Entry ready', DAILY_SUMMARY: 'Day summary (8 PM)',
+  SUPPLY_WATCH: 'Not-supplied items back in stock (7:30 AM)',
 };
 
 // Order summary image: bills in 90 days that make a product fast / medium /

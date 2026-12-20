@@ -427,3 +427,19 @@ class StoreTransferRequestBody(BaseModel):
 
 class TransferStatusRequest(BaseModel):
     status: str                    # DONE or CANCELLED
+
+
+class SupplyWatchAddRequest(BaseModel):
+    product_code: int
+    note: Optional[str] = None
+
+
+class SupplyWatchCloseRequest(BaseModel):
+    reason: str                    # ORDERED, NOT_NEEDED, DISCONTINUED, OTHER
+    note: Optional[str] = None
+
+
+class SupplyWatchMatchRequest(BaseModel):
+    supplier_code: str
+    supplier_product_code: Optional[str] = None
+    supplier_product_name: str

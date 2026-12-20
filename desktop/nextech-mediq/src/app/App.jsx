@@ -32,6 +32,7 @@ import { SupplierStockList } from '../modules/supplier-stock/SupplierStockList.j
 import { SupplierOffersPage } from '../modules/supplier-offers/SupplierOffersPage.jsx';
 import { OfferPurchaseReportPage } from '../modules/supplier-offers/OfferPurchaseReportPage.jsx';
 import { SisterStockControlPage } from '../modules/sister-stock/SisterStockControlPage.jsx';
+import { SupplyWatchPage } from '../modules/supply-watch/SupplyWatchPage.jsx';
 import { ProcurementWorkspacePage } from '../modules/procurement-workspace/ProcurementWorkspacePage.jsx';
 import { WorkspaceModulePage } from '../modules/workspace/WorkspaceModulePage.jsx';
 import { WebModuleHost } from '../bridge/WebModuleHost.jsx';
@@ -115,6 +116,7 @@ export function App() {
                 <Route path="procurement/order-entry" element={web('order-entry')} />
                 <Route path="procurement/order-entry-submit" element={web('pm-order-entry')} />
                 <Route path="procurement/order-gap-review" element={web('order-gap-review')} />
+                <Route path="procurement/supply-watch" element={<SupplyWatchPage />} />
                 <Route path="procurement/previous-order-comparison" element={web('previous-order-comparison')} />
                 <Route path="legacy-order" element={<LegacyOrderPage />} />
                 <Route path="legacy-order/workspace" element={web('order-entry')} />

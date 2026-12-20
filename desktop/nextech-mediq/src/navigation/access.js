@@ -18,6 +18,7 @@ const PURCHASE_FAMILY = new Set([
   'rate-analysis',
   'non-moving-stock',
   'previous-order-comparison',
+  'supply-watch',
 ]);
 const SUPER_ONLY = new Set(['supplier-overview', 'supplier-stock-sales', 'store-reports', 'monthly-sales', 'daily-sales-summary', 'tenant-analysis', 'offer-purchase-report', 'sister-stock-control', 'administration', 'platform-admin', 'legacy-order', 'export-settings', 'sync-live', 'sync-history', 'store-health', 'device-control', 'remote-terminal', 'ho-federation', 'platform-hos', 'platform-users', 'whatsapp-profiles', 'nmw-hsn']);
 
@@ -135,6 +136,7 @@ export function visibleNavItems(user) {
       'supplier-offers',
       'order-entry',
       'previous-order-comparison',
+      'supply-watch',
       'my-whatsapp',
       'settings',
     ]);

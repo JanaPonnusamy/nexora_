@@ -822,3 +822,40 @@ export function legacySetTransferStatus(transferId, status) {
 export function legacyDetailsChanges(storeName, since, options) {
   return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/details-changes${qs({ since })}`, options);
 }
+
+// Not-supplied watch list (backend legacy_order/supply_watch.py): items sent
+// to a supplier but not supplied, checked daily against the supplier stock
+// lists (web portals); the PM orders or removes them once a supplier has them.
+export function supplyWatchList(storeName, closedDays = 7) {
+  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/supply-watch${qs({ closed_days: closedDays })}`);
+}
+
+export function supplyWatchProducts(storeName, q) {
+  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/supply-watch/products${qs({ q })}`).then((r) => r?.items || []);
+}
+
+export function supplyWatchAdd(storeName, productCode, note) {
+  return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/supply-watch`, { product_code: productCode, note: note || null });
+}
+
+export function supplyWatchCheck(storeName) {
+  return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/supply-watch/check`, {}, { timeoutMs: 120000 });
+}
+
+export function supplyWatchClose(storeName, itemId, reason, note) {
+  return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/supply-watch/${itemId}/close`, { reason, note: note || null });
+}
+
+export function supplyWatchKeep(storeName, itemId) {
+  return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/supply-watch/${itemId}/keep`, {});
+}
+
+export function supplyWatchConfirmMatch(storeName, itemId, row) {
+  return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/supply-watch/${itemId}/match`, {
+    supplier_code: row.supplier_code, supplier_product_code: row.supplier_product_code, supplier_product_name: row.name,
+  });
+}
+
+export function supplyWatchAlerts() {
+  return apiGet('/api/legacy-order/supply-watch/alerts', { transientRetries: 0 }).then((r) => r?.items || []);
+}

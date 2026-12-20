@@ -641,6 +641,18 @@ def _start_portal_harvest_on_startup():
         print("[PORTAL_HARVEST] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_supply_watch_on_startup():
+    # Not-supplied watch list: items sent but not supplied are checked against
+    # the supplier stock (portal harvest) and the PM is told when one has it.
+    # See legacy_order/supply_watch.py (SUPPLY_WATCH_ENABLED=0 turns it off).
+    try:
+        from modules.legacy_order import supply_watch
+        supply_watch.start_background_loop()
+    except Exception:
+        import traceback
+        print("[SUPPLY_WATCH] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_order_notice_drain_on_startup():
     # Sends order images other HOs queued (.73 cannot send) from this HO's
     # WhatsApp; only where ORDER_NOTICE_DRAIN_TENANTS is set. See

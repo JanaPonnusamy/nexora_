@@ -49,7 +49,7 @@ CHECKPOINT_POLL_SECONDS = 20
 CHECKPOINT_MAX_WAIT_SECONDS = 600  # on top of the random settle delay
 
 MESSAGE_TYPES = ("ORDER_GENERATED", "STOCK_LIST", "TIME_LIST", "STOCK_READY", "ENTRY_READY", "DAILY_SUMMARY",
-                 "WAREHOUSE_BILL")
+                 "WAREHOUSE_BILL", "SUPPLY_WATCH")
 
 
 def _ensure_schema():

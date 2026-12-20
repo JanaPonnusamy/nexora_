@@ -66,6 +66,7 @@ _VIEWER_READ_PATHS = (
 # their own store (see there), so this can't leak other stores' existence.
 _NO_PARAM_READ_PATHS = (
     re.compile(r"^/api/legacy-order/stores$"),
+    re.compile(r"^/api/legacy-order/supply-watch/alerts$"),   # filtered to the caller's stores
 )
 
 
@@ -110,6 +111,8 @@ _PM_WRITE_PATHS = (
     re.compile(r"^/api/legacy-order/orders/[^/]+/gap-review/complete$"),
     re.compile(r"^/api/legacy-order/orders/[^/]+/daily-summary/sent$"),  # PM app: day summary sent from the PM's WhatsApp
     re.compile(r"^/api/legacy-order/orders/[^/]+/order-notice/\d+/(claim|result)$"),  # PM app sends the order image HO could not
+    # Not-supplied watch list (supply_watch.py): add, check now, close, keep watching, confirm a portal match.
+    re.compile(r"^/api/legacy-order/orders/[^/]+/supply-watch(/check|/\d+/(close|keep|match))?$"),
 )
 # DELETE paths a PM may call on their own store (remove one pending item).
 _PM_DELETE_PATHS = (
@@ -2551,3 +2554,74 @@ def ai_order_qty(store_name: str, request: Request, order_id: Optional[int] = Qu
         return ai_order_qty_service.suggestions(store_name, order_id)
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# ---- Not-supplied watch list (owner 2026-12-20; legacy_order/supply_watch.py) ----
+
+from modules.legacy_order import supply_watch  # noqa: E402
+from modules.legacy_order.schemas import SupplyWatchAddRequest, SupplyWatchCloseRequest, SupplyWatchMatchRequest  # noqa: E402
+
+
+def _watch_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/supply-watch/alerts")
+def supply_watch_alerts(current_user: dict = Depends(get_current_user)):
+    """AVAILABLE watch items of the caller's stores (all stores for an admin) -- the MediQ pop-up."""
+    if has_unrestricted_scope(current_user):
+        stores = _watch_call(supply_watch.stores)
+    elif _is_purchase_manager(current_user):
+        stores = sorted(_user_store_codes(current_user))
+    else:
+        stores = []
+    return {"items": _watch_call(supply_watch.alerts_for, stores)}
+
+
+@router.get("/orders/{store_name}/supply-watch")
+def supply_watch_list(store_name: str, closed_days: int = Query(7, ge=0, le=90),
+                      current_user: dict = Depends(get_current_user)):
+    return _watch_call(supply_watch.list_items, store_name, closed_days)
+
+
+@router.get("/orders/{store_name}/supply-watch/products")
+def supply_watch_products(store_name: str, q: str = Query("", max_length=80), current_user: dict = Depends(get_current_user)):
+    return {"items": _watch_call(supply_watch.search_products, store_name, q)}
+
+
+@router.post("/orders/{store_name}/supply-watch")
+def supply_watch_add(store_name: str, payload: SupplyWatchAddRequest,
+                     current_user: dict = Depends(require_admin_or_store_pm)):
+    return _watch_call(supply_watch.add_item, store_name, payload.product_code, payload.note, _actor(current_user))
+
+
+@router.post("/orders/{store_name}/supply-watch/check")
+def supply_watch_check(store_name: str, current_user: dict = Depends(require_admin_or_store_pm)):
+    """Check the store's list against its supplier stock now."""
+    _watch_call(supply_watch.check, store_name)
+    return _watch_call(supply_watch.list_items, store_name)
+
+
+@router.post("/orders/{store_name}/supply-watch/{item_id}/close")
+def supply_watch_close(store_name: str, item_id: int, payload: SupplyWatchCloseRequest,
+                       current_user: dict = Depends(require_admin_or_store_pm)):
+    return _watch_call(supply_watch.close_item, store_name, item_id, payload.reason, payload.note, _actor(current_user))
+
+
+@router.post("/orders/{store_name}/supply-watch/{item_id}/keep")
+def supply_watch_keep(store_name: str, item_id: int, current_user: dict = Depends(require_admin_or_store_pm)):
+    return _watch_call(supply_watch.keep_watching, store_name, item_id, _actor(current_user))
+
+
+@router.post("/orders/{store_name}/supply-watch/{item_id}/match")
+def supply_watch_match(store_name: str, item_id: int, payload: SupplyWatchMatchRequest,
+                       current_user: dict = Depends(require_admin_or_store_pm)):
+    return _watch_call(supply_watch.confirm_match, store_name, item_id, payload.supplier_code,
+                       payload.supplier_product_code, payload.supplier_product_name, _actor(current_user))

@@ -13,6 +13,7 @@ const MESSAGE_TYPE_LABEL: Record<MessageType, string> = {
   STOCK_READY: 'Stock ready',
   ENTRY_READY: 'Entry ready',
   DAILY_SUMMARY: 'Day summary (8 PM)',
+  SUPPLY_WATCH: 'Not-supplied items back in stock (7:30 AM)',
 }
 
 function errorMessage(err: unknown, fallback: string): string {

@@ -175,6 +175,14 @@ export const NAV_GROUPS = [
         description: 'Purchase Manager: reconciliation since the store\'s last placed order -- ordered-but-not-received, received-but-not-ordered, and a persisted pending-reminder list.',
       },
       {
+        id: 'supply-watch',
+        label: 'Not-Supplied Watch',
+        path: '/procurement/supply-watch',
+        status: MODULE_STATUS.READY,
+        icon: 'pending',
+        description: 'Products a supplier did not supply, checked every day against the supplier stock lists (web portals); order them when a supplier has stock, or remove them with a reason.',
+      },
+      {
         id: 'legacy-order',
         label: 'Legacy Order',
         path: '/procurement/legacy-order',

@@ -14,6 +14,7 @@ import { useHoOutboxSender } from '../modules/procurement-workspace/hoOutboxSend
 import { userPrefsMe } from '../services/legacyOrderService.js';
 import { canViewPurchase, isSuperAdmin } from '../navigation/access.js';
 import { WarehouseOrderAlert } from '../modules/legacy-order/warehouseOrderWatch.jsx';
+import { SupplyWatchAlert } from '../modules/supply-watch/supplyWatchAlert.jsx';
 
 function GuardedOutlet() {
   const { user, hoId } = useAuth();
@@ -98,6 +99,8 @@ export function AppShell() {
       </div>
       {/* Super admin: where an NMW (warehouse) order run came from. */}
       <WarehouseOrderAlert user={user} />
+      {/* PM: not-supplied items a supplier now has in stock. */}
+      <SupplyWatchAlert user={user} />
     </div>
   );
 }
