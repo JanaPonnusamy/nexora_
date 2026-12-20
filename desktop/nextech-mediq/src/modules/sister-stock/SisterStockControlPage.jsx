@@ -10,7 +10,6 @@ import 'ag-grid-community/styles/ag-grid.css';
 import 'ag-grid-community/styles/ag-theme-quartz.css';
 import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { legacySisterStockOverrides, legacySisterStockSummary } from '../../services/legacyOrderService.js';
-import '../supplier-offers/supplierOffers.css';
 import './sisterStock.css';
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -67,7 +66,7 @@ export function SisterStockControlPage() {
       description={`Order lines another store holds unsold (no sale ${summary?.guard_days ?? 60}+ days, spare stock worth ₹${summary?.min_value ?? 200}+) go to a store transfer, not a supplier. Supplier orders placed anyway need a reason.`}
       dense
     >
-      <div className="ntm-supplier-stock__toolbar">
+      <div className="ssc-toolbar">
         <label>
           Period
           <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
@@ -79,11 +78,11 @@ export function SisterStockControlPage() {
       </div>
 
       {summary && (
-        <div className="ntm-so-kpis">
-          <div className="ntm-so-kpi is-good"><b>{tot.auto}</b><span>transfers made by the control after order runs ({tot.autoDone} sent)</span></div>
-          <div className="ntm-so-kpi is-good"><b>{tot.pm}</b><span>transfers chosen by PMs when assigning</span></div>
-          <div className="ntm-so-kpi"><b>{tot.open}</b><span>transfers still open (not sent yet)</span></div>
-          <div className="ntm-so-kpi is-bad"><b>{tot.overrides}</b><span>ordered from a supplier anyway, with a reason ({rupees(tot.overrideValue)} unsold at the other stores)</span></div>
+        <div className="ssc-kpis">
+          <div className="ssc-kpi is-good"><b>{tot.auto}</b><span>transfers made by the control after order runs ({tot.autoDone} sent)</span></div>
+          <div className="ssc-kpi is-good"><b>{tot.pm}</b><span>transfers chosen by PMs when assigning</span></div>
+          <div className="ssc-kpi"><b>{tot.open}</b><span>transfers still open (not sent yet)</span></div>
+          <div className="ssc-kpi is-bad"><b>{tot.overrides}</b><span>ordered from a supplier anyway, with a reason ({rupees(tot.overrideValue)} unsold at the other stores)</span></div>
         </div>
       )}
 

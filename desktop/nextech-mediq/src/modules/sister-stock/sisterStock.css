@@ -5,3 +5,50 @@
 .ssc-table .r { text-align: right; font-variant-numeric: tabular-nums; }
 .ssc-muted { color: var(--ntm-text-muted); }
 .ssc-error { color: var(--ntm-error); }
+
+/* KPI tiles and toolbar (own copy: this page must not depend on other modules) */
+.ssc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: flex-end;
+  margin-bottom: 8px;
+}
+.ssc-toolbar label { display: inline-flex; align-items: center; gap: 6px; }
+.ssc-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ssc-kpi {
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--ntm-border);
+  border-radius: var(--ntm-radius-sm);
+  background: var(--ntm-panel);
+}
+
+.ssc-kpi b {
+  font-size: 18px;
+  color: var(--ntm-text-primary);
+}
+
+.ssc-kpi span {
+  font-size: 12px;
+  color: var(--ntm-text-muted);
+}
+
+.ssc-kpi.is-good b {
+  color: var(--ntm-success);
+}
+
+.ssc-kpi.is-bad b {
+  color: var(--ntm-error);
+}
+
+.ntm-so-muted {
