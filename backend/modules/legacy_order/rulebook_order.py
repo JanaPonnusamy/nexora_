@@ -58,6 +58,13 @@ WANTED = {
     "avg_bill": "Rule Book · Avg Bill Qty",
 }
 WANTED_RARE = "Rule Book · Rare Moving — Manual Review"
+WANTED_NIL = "Rule Book · Nil Stock"
+
+# Owner 2026-12-20: a selling item at nil stock cannot sell, so "no sale in the
+# recency days" (or "no sale since the last receipt") must not keep it out of
+# the order. Items with this many bills in the window are ordered again.
+NIL_MIN_BILLS = 3
+NIL_REASONS = ("REVIEW_RECENCY", "SUPPRESSED_NO_SALE_SINCE_RECEIPT")
 
 _ENGINE_SCHEMA_SQL = """
 IF OBJECT_ID('dbo.LegacyOrderEngine', 'U') IS NULL
@@ -365,7 +372,15 @@ def evaluate_rows(input_rows, params, as_of):
             "last_sale": r["last_sale"],
             "last_received": r["last_received"],
         }
-        out.append({**r, "result": evaluate_profile_t(case, as_of, params)})
+        result = evaluate_profile_t(case, as_of, params)
+        if (result["reason"] in NIL_REASONS and case["total_stock"] <= 0
+                and case["bill_frequency"] >= NIL_MIN_BILLS):
+            # Empty shelf: judge it as if it had kept selling (whole window, no receipt check).
+            again = evaluate_profile_t({**case, "last_received": None},
+                                       as_of, {**params, "recency_days": params["window_days"]})
+            if again["packs"]:
+                result = {**again, "reason": "NIL_STOCK_SELLING"}
+        out.append({**r, "result": result})
     return out
 
 
@@ -406,7 +421,8 @@ def order_rows(decisions, params, store_name, store_code, as_of):
             "OrderId": order_id,
             "MinQty": min_qty,
             "MaxQty": math.ceil(res["gross"] or 0),
-            "WantedType": WANTED_RARE if res["reason"] == "RARE_MOVING_MANUAL_REVIEW" else WANTED.get(res["determinant"], "Rule Book"),
+            "WantedType": WANTED_RARE if res["reason"] == "RARE_MOVING_MANUAL_REVIEW" else (
+                WANTED_NIL if res["reason"] == "NIL_STOCK_SELLING" else WANTED.get(res["determinant"], "Rule Book")),
             "productTypeName": "Pharma" if is_pharma else "Non Pharma",
             "Frequence": line_freq,
             "Status": 0,

@@ -63,3 +63,23 @@ def test_registry_params_change_the_quantity():
                             {**PARAMS, "max_days": 36}, AS_OF)
     # 180/90 = 2 a day x 36 days = 72 -> 8 packs of 10.
     assert d["result"]["packs"] == 8 and d["result"]["determinant"] == "cover"
+
+
+def test_nil_stock_selling_item_is_ordered_despite_recency():
+    # Empty shelf for 20 days: no sale in the recency days, but it sold 6 times in the window.
+    stale = AS_OF - datetime.timedelta(days=20)
+    nil, slow, stocked = rb.evaluate_rows([
+        _row(1, TotalStock=0.0, bill_frequency=6, last_sale=stale),
+        _row(2, TotalStock=0.0, bill_frequency=2, last_sale=stale),                       # too few bills
+        _row(3, TotalStock=40.0, bill_frequency=6, last_sale=stale),                      # still has stock
+    ], PARAMS, AS_OF)
+    assert nil["result"]["reason"] == "NIL_STOCK_SELLING" and nil["result"]["packs"] == 8
+    assert slow["result"]["reason"] == "REVIEW_RECENCY" and stocked["result"]["reason"] == "REVIEW_RECENCY"
+    _, rows = rb.order_rows([nil, slow, stocked], PARAMS, "SMG", "8", AS_OF)
+    assert len(rows) == 1 and rb.WANTED_NIL in rows[0]
+
+
+def test_nil_stock_item_received_after_last_sale_is_ordered():
+    got = AS_OF - datetime.timedelta(days=1)            # received after the last sale (default: 2 days ago), yet nil
+    (d,) = rb.evaluate_rows([_row(1, TotalStock=0.0, bill_frequency=5, last_received=got)], PARAMS, AS_OF)
+    assert d["result"]["reason"] == "NIL_STOCK_SELLING" and d["result"]["packs"] > 0
