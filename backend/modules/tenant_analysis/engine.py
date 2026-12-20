@@ -730,23 +730,135 @@ def unmet_needs(ctx, rb, own_pattern=None, bulk_qty=100):
     return {"rows": rows, "items": it, "lapsed": lapsed, "stores": st, "bulk": bulk}
 
 
-# ---------------------------------------------------------------- 5d. discount gap between stores
-def discount_gap(rate):
-    """Purchase lines where another store bought the same item (same MRP, same month) at a better net rate, shown
-    as discount on the PTR (net rate after free goods vs PTR). Loss = rate gap x units received."""
-    r = rate[(rate.kind == "Another store bought cheaper") & (rate.extra > 0)].copy()
+# ---------------------------------------------------------------- 5d. discount gap between stores / suppliers
+DISCOUNT_KINDS = {"Same supplier, lower rate on another bill": "Same supplier, better rate on another bill",
+                  "Same store, cheaper elsewhere": "Another supplier gave more (same store)",
+                  "Another store bought cheaper": "Another supplier gave more (another store)"}
+
+
+def discount_gap(rate, kinds=tuple(DISCOUNT_KINDS)):
+    """Purchase lines (outside suppliers, stores only -- the warehouse is never the benchmark) where the same item
+    (same MRP, same month) was bought at a better net rate: the same supplier on another bill, another supplier at
+    the same store, or another supplier at another store. Shown as discount on the PTR (net rate after free goods vs
+    PTR). Loss = rate gap x units received. why = the kind in plain words. The same supplier's cheaper bill on an
+    older (lower) PTR is a price revision, not a discount gap, and is left out."""
+    r = rate[rate.kind.isin(kinds) & (rate.extra > 0)].copy()
     if not len(r):
-        return {"lines": r, "items": pd.DataFrame(), "pairs": pd.DataFrame()}
+        return {"lines": r, "items": pd.DataFrame(), "pairs": pd.DataFrame(), "suppliers": pd.DataFrame(), "stores": pd.DataFrame()}
+    same = r.sname.map(supplier_key) == r.b_sname.map(supplier_key)          # one firm under two supplier names
+    r.loc[same, "kind"] = "Same supplier, lower rate on another bill"
+    if "pp" in rate and "tier" in rate and "b_pp" not in rate:      # not on lines this function already returned
+        ok = rate[~rate.entry_err & ~rate.own].assign(pp=lambda x: pd.to_numeric(x.pp, errors="coerce"))
+        bpp = ok.sort_values("cost").groupby(["tier", "key", "mrpk", "mon"]).pp.first().rename("b_pp")
+        r = r.join(bpp, on=["tier", "key", "mrpk", "mon"])
+        revised = (r.kind == "Same supplier, lower rate on another bill") & (r.b_pp < pd.to_numeric(r.pp, errors="coerce") - 0.01)
+        r = r[~revised].copy()
     pp = pd.to_numeric(r.get("pp", np.nan), errors="coerce")
     r["disc"] = np.where(pp > 0, (1 - r.cost / pp) * 100, np.nan)
     r["b_disc"] = np.where(pp > 0, (1 - r.b_cost / pp) * 100, np.nan)
+    r["why"] = r.kind.map(DISCOUNT_KINDS)
     it = r.groupby(["key", "mrpk"]).agg(name=("name", "first"), best_store=("b_st", "first"), best_supplier=("b_sname", "first"),
                                          best_rate=("b_cost", "min"), best_disc=("b_disc", "max"), stores=("st", lambda s: ", ".join(sorted(set(s)))),
                                          suppliers=("sname", lambda s: ", ".join(sorted(set(s)))[:120]), paid_rate=("cost", "mean"),
                                          disc=("disc", "mean"), units=("units", "sum"), loss=("extra", "sum"), lines=("st", "size")).reset_index()
     it = it.sort_values("loss", ascending=False)
     pairs = r.groupby(["b_st", "st"]).agg(lines=("extra", "size"), items=("key", "nunique"), loss=("extra", "sum")).reset_index()
-    return {"lines": r.sort_values("extra", ascending=False), "items": it, "pairs": pairs.sort_values("loss", ascending=False)}
+    sup = r[~r.kind.eq("Same supplier, lower rate on another bill")].groupby(["sname", "b_sname"]).agg(
+        lines=("extra", "size"), items=("key", "nunique"), stores=("st", lambda s: ", ".join(sorted(set(s)))),
+        disc=("disc", "mean"), b_disc=("b_disc", "mean"), loss=("extra", "sum")).reset_index().sort_values("loss", ascending=False)
+    by = r.pivot_table(index="st", columns="why", values="extra", aggfunc="sum", fill_value=0)
+    by = by.reindex(columns=list(DISCOUNT_KINDS.values()), fill_value=0)
+    by["loss"] = by.sum(axis=1)
+    by["lines"] = r.groupby("st").size()
+    by["items"] = r.groupby("st").key.nunique()
+    return {"lines": r.sort_values("extra", ascending=False), "items": it, "pairs": pairs.sort_values("loss", ascending=False),
+            "suppliers": sup, "stores": by.reset_index()}
+
+
+# ---------------------------------------------------------------- 5e. generic rate check
+def generic_rates(rate, p, retail, wh=(), max_ratio=0.4, top=250, min_places=2):
+    """Generic range: pharma items (product type 1) whose net rate is at most max_ratio of the MRP (60%+ margin),
+    bought by min_places+ stores / the warehouse in the rate period; the top `top` by purchase value. Per item and MRP:
+    the lowest store rate (store, supplier, date), the warehouse's lowest rate (for reference -- never a loss benchmark),
+    each store's average net rate, the extra the stores paid over the lowest store rate (loss) and over the warehouse
+    rate (what central buying would save). Outside suppliers only, entry errors left out."""
+    r = rate[~rate.entry_err & ~rate.own & (rate.units > 0) & (rate.cost > 0) & (rate.mrp > 0)].copy()
+    r = r.merge(p[["st", "pc", "ptype"]], on=["st", "pc"], how="left")
+    r = r[pd.to_numeric(r.ptype, errors="coerce") == 1].copy()
+    r["ratio"] = r.cost / r.mrp
+    r = r[r.groupby(["key", "mrpk"]).ratio.transform("median") <= max_ratio]
+    it = r.groupby(["key", "mrpk"]).agg(name=("name", "first"), mrp=("mrp", "max"), places=("st", "nunique"), value=("v", "sum"),
+                                         units=("units", "sum"), lines=("st", "size"), ratio=("ratio", "median")).reset_index()
+    it = it[it.places >= min_places].sort_values("value", ascending=False).head(top)
+    r = r.merge(it[["key", "mrpk"]], on=["key", "mrpk"])
+    shop, ware = r[r.st.isin(retail)].copy(), r[r.st.isin(wh)]
+    low = shop.sort_values("cost").groupby(["key", "mrpk"]).first()[["cost", "st", "sname", "grndate"]].rename(columns=lambda c: "low_" + c)
+    wlow = ware.sort_values("cost").groupby(["key", "mrpk"]).first()[["cost", "sname"]].rename(columns=lambda c: "wh_" + c)
+    it = it.join(low, on=["key", "mrpk"]).join(wlow, on=["key", "mrpk"])
+    shop = shop.join(low, on=["key", "mrpk"]).join(wlow, on=["key", "mrpk"])
+    shop["extra"] = ((shop.cost - shop.low_cost).clip(lower=0) * shop.units).fillna(0)
+    shop["wh_save"] = ((shop.cost - shop.wh_cost).clip(lower=0) * shop.units).fillna(0)
+    gs = shop.groupby(["key", "mrpk"])
+    it = it.set_index(["key", "mrpk"])
+    it["loss"] = gs.extra.sum()
+    it["wh_save"] = gs.wh_save.sum()
+    it["shop_units"] = gs.units.sum()
+    sv = shop.groupby(["key", "mrpk", "st"])[["v", "units"]].sum()
+    rates = (sv.v / sv.units).unstack("st")
+    for s_ in retail:
+        it[f"rate_{s_}"] = rates[s_] if s_ in rates else np.nan
+    it["low_disc_pct"] = (1 - it.low_cost / it.mrp) * 100
+    it = it.reset_index().fillna({"loss": 0, "wh_save": 0, "shop_units": 0}).sort_values("loss", ascending=False)
+    by = shop.groupby("st").agg(lines=("extra", "size"), items=("key", "nunique"), value=("v", "sum"), loss=("extra", "sum"),
+                                wh_save=("wh_save", "sum"), at_low=("extra", lambda x: int((x <= 0.005).sum()))).reset_index()
+    return {"items": it, "lines": shop, "stores": by}
+
+
+# ---------------------------------------------------------------- 5f. customer-specific items
+def customer_items(ctx, cb, totals, firsts=None, own_pattern=None, share=0.6, max_customers=3, min_value=100, new_days=365):
+    """Items a store keeps for one customer (new or special lines): in stock now (value >= min_value), one named
+    customer bought share+ of the item's sale quantity in the period (cb = data.regular_buyers with min_visits=1,
+    totals = data.item_sales), at most max_customers named buyers, and the customer either came back (2+ bills) or
+    the store first received the item within 30 days before the customer's first bill (brought in for them). Status: "Customer stopped" = not back for
+    twice their usual gap (60 days at least, or 60 days after a single bill) -> the stock turns non-moving;
+    "Watch" = still buying but the stock covers more than 3 of their usual purchases; else "In use".
+    New = first received at the store within new_days (firsts = data.first_purchase)."""
+    asof, p = ctx["asof"], ctx["p"]
+    if cb is None or not len(cb):
+        return {"rows": pd.DataFrame(), "stores": pd.DataFrame()}
+    r = cb[cb.st.isin(ctx["retail"])].copy()
+    r["cname"] = r.cname.fillna("").str.strip()
+    up = r.cname.str.upper().str.replace(r"^[^A-Z0-9]+", "", regex=True).str.strip(" .")
+    r = r[~(up.isin(_GENERIC) | up.str.contains(_GENERIC_RX) | (r.ck.str.startswith("N") & (up.str.len() < 3)))]
+    for pt in [x for x in (own_pattern, ctx.get("own"), ctx.get("sister")) if x is not None]:
+        rx = pt if hasattr(pt, "search") else re.compile(pt, re.I)
+        r = r[~r.cname.map(lambda n: bool(rx.search(re.sub(r"^[^A-Za-z0-9]+", "", n))))]
+    for c in ("visits", "qty", "amt"):
+        r[c] = pd.to_numeric(r[c], errors="coerce").fillna(0)
+    r = r.sort_values("qty", ascending=False)
+    n = r.groupby(["st", "pc"]).size().rename("buyers")
+    top = r.drop_duplicates(["st", "pc"]).set_index(["st", "pc"]).join(n)
+    top = top.join(totals.set_index(["st", "pc"])[["tot_qty", "tot_bills"]], how="left")
+    top["share"] = top.qty / top.tot_qty.where(top.tot_qty > 0)
+    top = top[(top.share >= share) & (top.buyers <= max_customers)].reset_index()
+    top = top.merge(p[["st", "pc", "name", "stock", "value", "last_sold", "l_any", "ptype"]], on=["st", "pc"], how="inner")
+    top = top[(top.stock > 0) & (top.value >= min_value)].copy()
+    if firsts is not None and len(firsts):
+        top = top.merge(firsts[["st", "pc", "first_in"]], on=["st", "pc"], how="left")
+    else:
+        top["first_in"] = pd.NaT
+    top["new"] = top.first_in >= asof - pd.Timedelta(days=new_days)
+    top["brought_in"] = (top.first_in >= top.first_visit - pd.Timedelta(days=30)) & (top.first_in <= top.first_visit + pd.Timedelta(days=3))
+    top = top[(top.visits >= 2) | top.brought_in].copy()
+    top["usual"] = np.ceil(top.qty / top.visits.clip(lower=1) - 1e-9)
+    top["gap"] = np.where(top.visits > 1, ((top.last_visit - top.first_visit).dt.days / (top.visits - 1).clip(lower=1)).clip(lower=1), np.nan)
+    top["since"] = (asof - top.last_visit).dt.days
+    limit = np.where(top.visits > 1, np.maximum(2 * top.gap.fillna(0), 60), 60)
+    top["covers"] = top.stock / top.usual.replace(0, np.nan)
+    top["status"] = np.select([top.since > limit, top.covers > 3], ["Customer stopped", "Watch: stock above 3 purchases"], "In use")
+    top = top.sort_values(["status", "value"], ascending=[True, False])
+    by = top.pivot_table(index="st", columns="status", values="value", aggfunc=["size", "sum"], fill_value=0)
+    return {"rows": top, "stores": by}
 
 
 # ---------------------------------------------------------------- 6. month comparison

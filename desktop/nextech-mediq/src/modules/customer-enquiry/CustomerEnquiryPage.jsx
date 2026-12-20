@@ -10,7 +10,7 @@ import { searchProducts } from '../../services/stockEnquiryService.js';
 import {
   assignEnquiryItem, checkEnquiryProduct, createEnquiry, enquiryPricing, enquiryReport, listEnquiries,
   enquiryMessageHistory, notifyEnquiryCustomer, sendEnquiryMessage, setEnquiryItemStatus, updateEnquiry,
-  enquiryTracking, orderEnquiry, orderEnquiryItem, searchEnquiryCustomers,
+  enquiryTracking, orderEnquiry, orderEnquiryItem, otherStoreEnquiries, searchEnquiryCustomers,
 } from '../../services/customerEnquiryService.js';
 import { legacySuppliers } from '../../services/legacyOrderService.js';
 import WebPanel from '../procurement-workspace/webPanel.jsx';
@@ -383,8 +383,8 @@ function DuplicateDialog({ matches, onConfirm, onCancel, busy }) {
   return (
     <div className="ce-modal" role="dialog" aria-modal="true">
       <div className="ce-modal__box">
-        <h3>⚠ Multiple entries found today</h3>
-        <p>The same customer name, mobile number or product was already entered today. Confirm this is a new entry for the customer.</p>
+        <h3>⚠ This customer already has entries</h3>
+        <p>The same customer name, mobile number or product was entered today, or this customer has an open enquiry / order at another store. Check it is not the same request, then confirm this is a new entry.</p>
         <div className="ce-dups">
           {matches.map((m) => (
             <div key={m.enquiry_id} className="ce-dup">
@@ -462,6 +462,7 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
   const custSeq = useRef(0);
   const [custField, setCustField] = useState('mobile');
   const [custHistory, setCustHistory] = useState([]);
+  const [custElsewhere, setCustElsewhere] = useState([]);
   // Save & process: the saved lines still needing a supplier, kept for the
   // website auto order while the form is already free for the next customer.
   const [processLines, setProcessLines] = useState(null);
@@ -661,6 +662,19 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
     return () => { live = false; };
   }, [customer.known, customer.mobile, tenantId, storeId]);
 
+  // Cross-check: the same customer's enquiries / orders at our other stores.
+  useEffect(() => {
+    const d = mobile10(customer.mobile);
+    if (d.length < 10) { setCustElsewhere([]); return undefined; }
+    let live = true;
+    const timer = setTimeout(() => {
+      otherStoreEnquiries(tenantId, d, storeId)
+        .then((rows) => { if (live) setCustElsewhere(rows); })
+        .catch(() => { if (live) setCustElsewhere([]); });
+    }, 300);
+    return () => { live = false; clearTimeout(timer); };
+  }, [customer.mobile, tenantId, storeId]);
+
   // Ask again: the product's current stock comes from the product search.
   const addAgain = async (h) => {
     const res = await searchProducts(tenantId, h.product_name).catch(() => null);
@@ -685,7 +699,7 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
 
   const resetForm = () => {
     setLines([]); setChecking(null); setSelected(null);
-    setCustomer(EMPTY_CUSTOMER); setTouched({}); setCustHistory([]);
+    setCustomer(EMPTY_CUSTOMER); setTouched({}); setCustHistory([]); setCustElsewhere([]);
   };
   const clearAll = () => {
     if (dirty && !window.confirm('Clear all products and customer details?')) return;
@@ -986,6 +1000,17 @@ function NewEnquiry({ auth, canAssign, onSaved, onViewList }) {
           )}
           {nameBad && <small className="ce-bad">Enter the customer’s name.</small>}
         </div>
+        {custElsewhere.length > 0 && (
+          <div className="ce-elsewhere" role="status" aria-label="At other stores">
+            <strong>⚠ Also at other stores:</strong>
+            {custElsewhere.slice(0, 6).map((e) => (
+              <span key={e.enquiry_id} className="ce-elsewhere__row">
+                {e.store_name || 'Another store'} · #{e.enquiry_no} · {when(e.created_at)} · {STATUS_LABEL[e.status] || e.status} —{' '}
+                {(e.items || []).map((i) => `${i.product_name} (${num(i.loose_qty)}, ${STATUS_LABEL[i.status] || i.status})`).join(' · ')}
+              </span>
+            ))}
+          </div>
+        )}
         {custHistory.length > 0 && (
           <div className="ce-asked" aria-label="Asked before">
             <span className="ce-muted">Asked before — click to add:</span>

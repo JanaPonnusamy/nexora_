@@ -10,6 +10,10 @@ Rules (owner 2026-11-27):
   * only a purchase manager (or admin) assigns a supplier to a line;
   * the same day, in ANY store of the tenant, a matching customer name /
     mobile / product raises a duplicate warning the user must confirm;
+  * the customer's open enquiries / orders at the tenant's OTHER stores (same
+    mobile, last 30 days) raise the same warning (owner 2026-12-20: cross-check
+    whether the customer already gave the order at another store); the new
+    enquiry form lists them as soon as the mobile is typed (/other-stores);
   * admins see the entire report.
 """
 from __future__ import annotations
@@ -174,9 +178,33 @@ def _load(cur, enquiry_ids):
 
 # ---- duplicate detection ------------------------------------------------------
 
-def find_duplicates(cur, tenant_id, customer_name, mobile, items, exclude_id=None):
+OPEN_STATUSES = ("OPEN", "RECEIVED", "NOTIFIED")
+
+
+def other_store_enquiries(cur, tenant_id, mobile, store_id=None, days=90, open_only=False):
+    """The customer's enquiries (same mobile) at the tenant's other stores in
+    the last `days` days, newest first; open_only = not yet closed."""
+    mob = clean_mobile(mobile)
+    if len(mob) < 10:
+        return []
+    sql = ("SELECT CAST(enquiry_id AS VARCHAR(36)) FROM dbo.customer_enquiry "
+           "WHERE tenant_id = TRY_CAST(? AS uniqueidentifier) AND mobile = ? AND status <> 'CANCELLED' "
+           "AND created_at >= DATEADD(day, -?, SYSDATETIME())")
+    params = [tenant_id, mob, int(days)]
+    if store_id:
+        sql += " AND (store_id IS NULL OR store_id <> TRY_CAST(? AS uniqueidentifier))"
+        params.append(str(store_id))
+    if open_only:
+        sql += f" AND status IN ({','.join('?' * len(OPEN_STATUSES))})"
+        params += list(OPEN_STATUSES)
+    ids = [r[0] for r in cur.execute(sql, *params).fetchall()]
+    return _load(cur, ids[:50])
+
+
+def find_duplicates(cur, tenant_id, customer_name, mobile, items, exclude_id=None, store_id=None):
     """Today's enquiries anywhere in the tenant sharing the customer name, the
-    mobile, or any product with this one. Each hit says what matched."""
+    mobile, or any product with this one, plus the customer's open enquiries at
+    the other stores (last 30 days). Each hit says what matched."""
     name = (customer_name or "").strip().lower()
     mob = clean_mobile(mobile)
     codes = {str(i.get("product_code")) for i in items if i.get("product_code")}
@@ -206,6 +234,15 @@ def find_duplicates(cur, tenant_id, customer_name, mobile, items, exclude_id=Non
             e["matched_on"] = matched
             e["matched_products"] = shared
             out.append(e)
+    seen = {e["enquiry_id"] for e in out} | {str(exclude_id or "")}
+    for e in other_store_enquiries(cur, tenant_id, mob, store_id, days=30, open_only=True) if store_id else []:
+        if e["enquiry_id"] in seen:
+            continue
+        shared = [i["product_name"] for i in e["items"]
+                  if (i.get("product_code") and str(i["product_code"]) in codes) or str(i["product_name"]).strip().lower() in names]
+        e["matched_on"] = ["mobile at another store"] + (["product"] if shared else [])
+        e["matched_products"] = shared
+        out.append(e)
     return out
 
 
@@ -243,10 +280,10 @@ def create_enquiry(body: dict, user: dict = Depends(get_current_user)):
     conn = _db()
     try:
         cur = conn.cursor()
-        dups = find_duplicates(cur, tenant_id, name, mobile, items)
+        store_id = str(body.get("store_id") or "") or None
+        dups = find_duplicates(cur, tenant_id, name, mobile, items, store_id=store_id)
         if dups and not body.get("confirm_duplicate"):
             return {"status": "duplicate", "matches": dups}
-        store_id = str(body.get("store_id") or "") or None
         store_name = str(body.get("store_name") or "")[:200]
         pos_code = str(body.get("pos_customer_code") or "").strip()[:30] or None
         # Every enquiry's customer is kept in our customer list (owner
@@ -623,6 +660,18 @@ def message_history(tenant_id: str, mobile: str, user: dict = Depends(get_curren
             "FROM dbo.customer_enquiry_message m LEFT JOIN dbo.customer_enquiry e ON e.enquiry_id = m.enquiry_id "
             "WHERE m.tenant_id = TRY_CAST(? AS uniqueidentifier) AND m.mobile = ? ORDER BY m.sent_at DESC", tenant_id, mob))
         return {"items": [_iso(r) for r in rows]}
+    finally:
+        conn.close()
+
+
+@router.get("/other-stores")
+def other_stores(tenant_id: str, mobile: str, store_id: str = "", days: int = 90, user: dict = Depends(get_current_user)):
+    """The customer's enquiries / orders at the tenant's other stores (same
+    mobile, last `days` days), for the cross-check on the new enquiry form."""
+    assert_tenant_access(user, tenant_id)
+    conn = _db()
+    try:
+        return {"items": other_store_enquiries(conn.cursor(), tenant_id, mobile, store_id or None, days=max(1, min(int(days), 365)))}
     finally:
         conn.close()
 

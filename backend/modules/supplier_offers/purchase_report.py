@@ -14,6 +14,9 @@ offer that was available?":
 Offers known = every supplier, not only one: free goods any store got from an outside supplier in the period
 ("Our purchase") plus the schemes on the supplier stock lists ("Supplier list": web portals / mail) and the
 supplier offer files ("Offer file") of the Supplier Offer List.
+The warehouse's own offers are never a benchmark (owner 2026-12-20): it buys big lots with big schemes, does not get
+them every time, and a store buying elsewhere while the warehouse is out of stock is no loss -- that scheme is an extra
+gain. Free goods a store got still count as an offer for the warehouse's lines.
 
 Batches of one item on one GRN are one line (8+0 and 2+1 on one bill = a 10+1 offer).
 Same item = same product key and MRP (rounded to 0.1). A supplier-list offer without an MRP needs our PTR within
@@ -105,7 +108,7 @@ def build(tenant_id, days=90):
 
     # ---- outside suppliers: compare each line with the best known offer for the same item
     out = period[~period.own].copy()
-    got = out[(out.free > 0) & (out.ratio <= 1)]
+    got = out[(out.free > 0) & (out.ratio <= 1) & (out.is_warehouse == 0)]
     cand = _candidates(out, got, _list_offers(tenant_id))
     cand = cand.merge(out[["line_id", "net_rate", "ratio"]], on="line_id")
     cand = cand[(cand.o_ratio > cand.ratio + 1e-9) & (cand.o_net < cand.net_rate - 0.005) & (cand.net_rate <= cand.o_net * GUARD)]

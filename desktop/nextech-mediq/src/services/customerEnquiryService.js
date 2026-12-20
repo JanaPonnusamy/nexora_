@@ -52,6 +52,11 @@ export function enquiryPricing(tenantId, storeId, items) {
   return apiPost('/api/customer-enquiry/pricing', { tenant_id: tenantId, store_id: storeId, items }).then((r) => r?.items || []);
 }
 
+// The customer's enquiries / orders at the tenant's other stores (same mobile), newest first.
+export function otherStoreEnquiries(tenantId, mobile, storeId) {
+  return apiGet(`/api/customer-enquiry/other-stores${qs({ tenant_id: tenantId, mobile, store_id: storeId })}`).then((r) => r?.items || []);
+}
+
 // WhatsApp messages sent to a customer's number (all their enquiries in the tenant).
 export function enquiryMessageHistory(tenantId, mobile) {
   return apiGet(`/api/customer-enquiry/history${qs({ tenant_id: tenantId, mobile })}`).then((r) => r?.items || []);

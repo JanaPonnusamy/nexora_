@@ -133,6 +133,32 @@ def regular_buyers(cur, tenant_id, asof: dt.date, days=180, min_visits=3, log=pr
     return df
 
 
+def item_sales(cur, tenant_id, asof: dt.date, days=365, log=print):
+    """Sale quantity and bills per store-item over the last `days` days, every bill (named or not), the same
+    series rules as regular_buyers. Read only."""
+    t = time.time()
+    a = asof.isoformat()
+    df = _df(cur, f"""SELECT s.store_code st, x.ProductCode pc, SUM(x.Quantity) tot_qty,
+               COUNT(DISTINCT CAST(x.Bnumber AS varchar(30)) + '|' + CONVERT(varchar(10), CAST(x.TransactionDate AS date), 120)) tot_bills
+        FROM sync.ProductSaleInformation x {J}
+        WHERE x.tenant_id = ? AND s.is_active = 1 AND x.TransactionDate > DATEADD(day, -{int(days)}, ?) AND x.TransactionDate < DATEADD(day, 1, ?)
+          AND x.TransactionValidity = 0 AND x.Quantity > 0 AND RTRIM(x.SeriesName) NOT IN ('SA', 'ER', 'SEA', 'R', 'N', 'PR', 'TO')
+        GROUP BY s.store_code, x.ProductCode""", tenant_id, a, a)
+    log(f"item sales {days} days: {len(df):,} store-items in {time.time() - t:.1f}s")
+    return df
+
+
+def first_purchase(cur, tenant_id, log=print):
+    """First goods-receipt date per store-item (any series), for "new item" checks. Read only."""
+    t = time.time()
+    df = _df(cur, f"""SELECT s.store_code st, x.ProductCode pc, MIN(CAST(x.grndate AS date)) first_in
+        FROM sync.PurchaseTrans x {J} WHERE x.tenant_id = ? AND s.is_active = 1 AND x.ProductCode IS NOT NULL
+        GROUP BY s.store_code, x.ProductCode""", tenant_id)
+    df["first_in"] = pd.to_datetime(df.first_in, errors="coerce")
+    log(f"first purchase dates: {len(df):,} store-items in {time.time() - t:.1f}s")
+    return df
+
+
 _SALE_SERIES = "'C','M','W','X','CR','D','R'"
 _ADJ_SERIES = "'SA','ER','SEA'"
 

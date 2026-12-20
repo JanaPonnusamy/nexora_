@@ -282,3 +282,32 @@ def test_category_regular_customers_and_discount_gap():
     assert list(um["bulk"].ck) == ["C13"] and list(um["lapsed"].ck) == ["NMEENA|DR X"]
     dg = engine.discount_gap(res["rate"].assign(pp=100.0))
     assert dg["items"].loss.sum() == pytest.approx(100.0) and dg["items"].iloc[0].best_disc == pytest.approx(30.0)
+
+
+def test_discount_kinds_generic_rates_and_customer_items():
+    d = lambda n: ASOF - pd.Timedelta(days=n)
+    row = lambda st, pc, sname, cost, mrp=100.0, pp=50.0, units=10: dict(
+        st=st, pc=pc, name="GEN TAB", key="GENTAB", mrpk=mrp, mrp=mrp, mon=d(5).to_period("M"), tier="WH" if st == "W" else "RT",
+        sname=sname, cost=cost, pp=pp, units=units, qty=units, free=0, v=cost * units, grn=1, grndate=d(5), entry_err=False, own=False)
+    rate = pd.DataFrame([row("A", 1, "SUP ONE", 30.0), row("B", 1, "SUP TWO", 25.0), row("A", 1, "SUP TWO PVT LTD", 28.0), row("W", 1, "SUP W", 20.0)])
+    best = rate[rate.tier == "RT"].sort_values("cost").iloc[0]
+    rate["b_cost"], rate["b_st"], rate["b_sname"] = best.cost, best.st, best.sname
+    rate["extra"] = ((rate.cost - rate.b_cost).clip(lower=0) * rate.units).where(rate.tier == "RT", 0)
+    rate["kind"] = ["Another store bought cheaper", "", "Same store, cheaper elsewhere", ""]
+    dg = engine.discount_gap(rate)
+    # SUP TWO PVT LTD = SUP TWO: one firm under two names counts as the same supplier
+    assert sorted(dg["lines"].why) == ["Another supplier gave more (another store)", "Same supplier, better rate on another bill"]
+    assert dg["lines"].extra.sum() == pytest.approx(80.0)
+    p = pd.DataFrame({"st": ["A", "B", "W"], "pc": [1, 1, 1], "ptype": [1, 1, 1]})
+    g = engine.generic_rates(rate, p, ["A", "B"], ["W"])
+    it = g["items"].iloc[0]
+    assert it.low_cost == 25.0 and it.low_st == "B" and it.wh_cost == 20.0
+    assert it.loss == pytest.approx(80.0) and it.wh_save == pytest.approx(100 + 50 + 80)
+    ctx = {"asof": ASOF, "retail": ["A"], "p": pd.DataFrame({"st": ["A", "A"], "pc": [1, 2], "name": ["RARE INJ", "DOLO"], "stock": [5, 50],
+                                                              "value": [900.0, 500.0], "last_sold": [d(100), d(1)], "l_any": [d(200), d(3)], "ptype": [1, 1]})}
+    cb = pd.DataFrame([("A", 1, "C1", "RAVI", "DR X", 3, 6, 600.0, d(220), d(130)), ("A", 2, "C2", "MEENA", "", 2, 4, 40.0, d(20), d(2))],
+                      columns=["st", "pc", "ck", "cname", "dname", "visits", "qty", "amt", "first_visit", "last_visit"])
+    tot = pd.DataFrame({"st": ["A", "A"], "pc": [1, 2], "tot_qty": [6, 400], "tot_bills": [3, 300]})
+    first = pd.DataFrame({"st": ["A", "A"], "pc": [1, 2], "first_in": [d(225), d(900)]})
+    ci = engine.customer_items(ctx, cb, tot, first)["rows"]
+    assert list(ci.pc) == [1] and ci.iloc[0].status == "Customer stopped" and ci.iloc[0].brought_in
