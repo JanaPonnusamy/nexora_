@@ -258,3 +258,27 @@ def test_stock_runs_and_nil_period():
     n = engine.nil_since(pd.DataFrame({"st": ["A"], "pc": [1]}), runs, d("2026-12-17"), d("2026-11-20"))
     assert n.nil_days.iloc[0] == 3 and not n.nil_more.iloc[0]
     assert engine.sup_short("R.P.P.AGENCIES") == "RPP" and engine.sup_short("SRI MURUGAN MEDICAL AGENCIES") == "Sri Murugan"
+
+
+def test_category_regular_customers_and_discount_gap():
+    assert engine.category("NAN PRO 2 500G", 1) == "Baby food"
+    assert engine.category("BANDAGE 10CM", 1) == "Surgical/devices"
+    assert engine.category("CHANDRIKA SOAP", 0) == "Non-pharma"
+    assert engine.category("DOLO 650", 1) == "Pharma"
+    res = engine.run_all(_frames(), {"own_supplier_pattern": "OUR WAREHOUSE"}, ASOF, log=lambda m: None)
+    ctx = res["ctx"]
+    cats = engine.categories(ctx, res["ageing"])
+    assert set(cats["by_store"].cat) == {"Pharma"}
+    d = lambda n: ASOF - pd.Timedelta(days=n)
+    rb = pd.DataFrame([
+        ("A", 1, "C11", "RAVI", "", 4, 240, 60, 60, 2400.0, d(70), d(10)),          # 60 every 20 days, A holds 0
+        ("A", 1, "NCASH|", "CASH", "", 9, 90, 10, 10, 900.0, d(80), d(5)),          # generic name
+        ("A", 1, "C12", "NATHAN MEDICALS S", "", 5, 50, 10, 10, 500.0, d(80), d(5)),  # own group
+        ("A", 2, "C13", "BIG HOSPITAL", "", 3, 900, 300, 300, 9000.0, d(60), d(4)),  # bulk buyer
+        ("A", 3, "NMEENA|DR X", "MEENA", "DR X", 5, 10, 2, 2, 300.0, d(170), d(120)),  # lapsed while at zero
+    ], columns=["st", "pc", "ck", "cname", "dname", "visits", "qty", "mx", "mn", "amt", "first_visit", "last_visit"])
+    um = engine.unmet_needs(dict(ctx, own=__import__("re").compile(r"^NATHAN MEDICALS?\b", 2)), rb)
+    assert list(um["rows"].ck) == ["C11"] and um["rows"].iloc[0].usual == 60 and um["rows"].iloc[0].gap == 20
+    assert list(um["bulk"].ck) == ["C13"] and list(um["lapsed"].ck) == ["NMEENA|DR X"]
+    dg = engine.discount_gap(res["rate"].assign(pp=100.0))
+    assert dg["items"].loss.sum() == pytest.approx(100.0) and dg["items"].iloc[0].best_disc == pytest.approx(30.0)

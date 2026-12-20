@@ -103,6 +103,36 @@ def low_margin_lines(cur, tenant_id, d_from, d_to, log=print):
     return df
 
 
+def regular_buyers(cur, tenant_id, asof: dt.date, days=180, min_visits=3, log=print):
+    """Customers who bought the same item at the same store on min_visits+ bills in the last `days` days: one row per
+    store + item + customer with visits, quantity per visit and first / last visit. Customer = the customer code when the
+    bill has one, else the name on the bill with the doctor's name. Bill lines are de-duplicated; returns, adjustments
+    and transfers are left out. Read only."""
+    t = time.time()
+    a = asof.isoformat()
+    df = _df(cur, f"""WITH l AS (
+            SELECT DISTINCT s.store_code st, x.ProductCode pc, h.BNumber bk, CAST(h.BillDate AS date) d,
+                   CASE WHEN LTRIM(RTRIM(ISNULL(CAST(h.CustomerCode AS varchar(30)), ''))) NOT IN ('', '0')
+                        THEN 'C' + LTRIM(RTRIM(CAST(h.CustomerCode AS varchar(30))))
+                        ELSE 'N' + UPPER(LTRIM(RTRIM(h.CustomerName))) + '|' + UPPER(LTRIM(RTRIM(ISNULL(h.Doctorname, '')))) END ck,
+                   LTRIM(RTRIM(h.CustomerName)) cname, LTRIM(RTRIM(ISNULL(h.Doctorname, ''))) dname,
+                   x.Batchcode bc, x.Quantity qty, x.Transactionamount amt
+            FROM sync.SaleInformation h JOIN dbo.stores s ON s.store_id = h.store_id
+            JOIN sync.ProductSaleInformation x ON x.tenant_id = h.tenant_id AND x.store_id = h.store_id
+                 AND x.Bnumber = h.BNumber AND CAST(x.TransactionDate AS date) = CAST(h.BillDate AS date)
+            WHERE h.tenant_id = ? AND s.is_active = 1 AND h.BillDate > DATEADD(day, -{int(days)}, ?) AND h.BillDate < DATEADD(day, 1, ?)
+              AND x.TransactionValidity = 0 AND x.Quantity > 0 AND LEN(LTRIM(RTRIM(ISNULL(h.CustomerName, '')))) >= 3
+              AND RTRIM(h.SeriesName) NOT IN ('SA', 'ER', 'SEA', 'R', 'N', 'PR', 'TO')),
+        b AS (SELECT st, pc, ck, bk, d, MAX(cname) cname, MAX(dname) dname, SUM(qty) qty, SUM(amt) amt FROM l GROUP BY st, pc, ck, bk, d)
+        SELECT st, pc, ck, MAX(cname) cname, MAX(dname) dname, COUNT(*) visits, SUM(qty) qty, MAX(qty) mx, MIN(qty) mn,
+               SUM(amt) amt, MIN(d) first_visit, MAX(d) last_visit
+        FROM b GROUP BY st, pc, ck HAVING COUNT(*) >= ?""", tenant_id, a, a, int(min_visits))
+    for c in ("first_visit", "last_visit"):
+        df[c] = pd.to_datetime(df[c], errors="coerce")
+    log(f"regular buyers ({min_visits}+ bills of an item in {days} days): {len(df):,} customer-items in {time.time() - t:.1f}s")
+    return df
+
+
 _SALE_SERIES = "'C','M','W','X','CR','D','R'"
 _ADJ_SERIES = "'SA','ER','SEA'"
 

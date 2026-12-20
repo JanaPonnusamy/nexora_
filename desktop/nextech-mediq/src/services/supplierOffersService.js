@@ -6,7 +6,11 @@
 //   GET  /missed   -> {items, summary, settings}   bought without the offer another purchase got
 //   POST /import/preview, /import (multipart)      supplier offer file (txt / csv / Excel)
 //   PUT  /settings (super admin)
+//   GET  /purchase-report, /purchase-report/export.xlsx (super admin)  Admin Reports > Offer Purchase Report
 import { apiGet, apiPost, apiPut, apiRequest } from '../api/client.js';
+import { getSession } from './sessionStore.js';
+import { resolveApiBaseUrl } from './settingsStore.js';
+import { hoRoutingHeaders } from './hoRouting.js';
 
 const SLOW_MS = 240000;
 
@@ -59,4 +63,27 @@ export function importOfferFile({ tenantId, supplierCode, supplierName, mapping,
 
 export function saveOfferSettings(tenantId, settings) {
   return apiPut(`/api/supplier-offers/settings${qs({ tenant_id: tenantId })}`, settings);
+}
+
+export function offerPurchaseReport(tenantId, days) {
+  return apiGet(`/api/supplier-offers/purchase-report${qs({ tenant_id: tenantId, days })}`, { timeoutMs: SLOW_MS });
+}
+
+export async function offerPurchaseReportExcel(tenantId, days) {
+  const token = getSession()?.token || '';
+  const base = String(resolveApiBaseUrl() || '').replace(/\/+$/, '');
+  const response = await fetch(`${base}/api/supplier-offers/purchase-report/export.xlsx${qs({ tenant_id: tenantId, days })}`, {
+    headers: { ...hoRoutingHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+  });
+  if (!response.ok) {
+    let message = `Request failed with status ${response.status}`;
+    try {
+      const data = await response.json();
+      message = data?.detail || data?.message || message;
+    } catch {
+      // body wasn't JSON
+    }
+    throw new Error(message);
+  }
+  return response.blob();
 }

@@ -324,6 +324,14 @@ export const NAV_GROUPS = [
         icon: 'reports',
         description: 'One run for a whole tenant: nil stock, dead & non-moving stock, rate difference and margin for every store, as one PDF + Excel. Run now or after the next sync of every store; daily auto-run optional. Super admin only.',
       },
+      {
+        id: 'offer-purchase-report',
+        label: 'Offer Purchase Report',
+        path: '/admin-reports/offer-purchase',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'reports',
+        description: 'Purchases made without an offer available from any supplier, offers one store got and another missed, and items the warehouse bought with an offer and sent to the stores. Loss per line, store, supplier and month; Excel. Super admin only.',
+      },
     ],
   },
   {

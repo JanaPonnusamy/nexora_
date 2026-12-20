@@ -64,3 +64,34 @@ def test_central_list_lot_sells_in_45_days_and_warehouse_items_left_out(monkeypa
     names = [i["product_name"] for i in out["items"]]
     assert names == ["FOLBACT 1.5GM INJ"]          # PAN 40 is handled by the warehouse
     assert round(out["items"][0]["gain"], 2) == round((175.78 - 143.85) * 85, 2)
+
+
+def test_purchase_report_missed_smaller_and_via_central(monkeypatch):
+    from modules.supplier_offers import purchase_report
+    lines = [_line("SMG", "COFSILS GINGER", "RAMANA", 75, 24, 20.56, 35.62, 10),        # offer
+             _line("SMA", "COFSILS GINGER", "RAMANA", 75, 0, 27.14, 35.62, 5),          # missed, other store
+             _line("SMF", "COFSILS GINGER", "RAMANA", 75, 5, 25.00, 35.62, 4),          # smaller offer
+             _line("SHP", "ZINCOVIT TAB", "SP MEDITECH", 50, 10, 67.45, 105, 30, wh=1),  # warehouse offer
+             _line("SMG", "ZINCOVIT TAB", "SHARADHA HOSPITAL PHARMACY", 20, 0, 70.0, 105, 3)]
+    _patch(monkeypatch, lines, [])
+    monkeypatch.setattr(repo, "settings", lambda t: {**repo.DEFAULTS, "own_supplier_pattern": "SHARADHA HOSPITAL"})
+    monkeypatch.setattr(purchase_report, "_list_offers", lambda t: pd.DataFrame())
+    rep = purchase_report.build("T", 90)
+    got = {(r["store_code"], r["status"]): r for r in rep["lines"]}
+    assert set(got) == {("SMA", "Missed offer"), ("SMF", "Smaller offer")}
+    assert round(got[("SMA", "Missed offer")]["loss"], 2) == round((27.14 - 20.56) * 75, 2)
+    assert rep["summary"]["central_offer"] == 1 and rep["central"][0]["store_code"] == "SMG"
+    assert rep["store_vs_store"][0]["stores_without"] == "SMA, SMF"
+    assert purchase_report.to_excel(rep, "T")[:2] == b"PK"
+
+
+def test_two_batches_on_one_grn_are_one_offer(monkeypatch):
+    from modules.supplier_offers import purchase_report
+    lines = [_line("SHP", "KETAFUNG Z PLUS 90ML", "MUTHU MEENA", 8, 0, 180.082, 248.79, 12, wh=1),
+             _line("SHP", "KETAFUNG Z PLUS 90ML", "MUTHU MEENA", 2, 1, 120.0547, 248.79, 12, wh=1),
+             _line("SHP", "KETAFUNG Z PLUS 90ML", "MUTHU MEENA", 10, 1, 163.7109, 248.79, 40, wh=1)]
+    lines[1]["line_id"] += "b"
+    _patch(monkeypatch, lines, [])
+    monkeypatch.setattr(purchase_report, "_list_offers", lambda t: pd.DataFrame())
+    rep = purchase_report.build("T", 90)
+    assert rep["lines"] == [] and rep["summary"]["with_offer"] == 2 and rep["summary"]["outside_lines"] == 2

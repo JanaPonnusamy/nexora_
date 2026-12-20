@@ -118,6 +118,13 @@ export const PAGE_GUIDES = {
       'Missed offers: purchases made without the offer another store got.'],
     ['Offers from our own purchases', 'Schemes on harvested supplier stock lists', 'Supplier offer files']
   ),
+  '/admin-reports/offer-purchase': G(
+    'Was each purchase bought with the offer that was available, from any supplier?',
+    ['Pick the tenant and the period.', 'Missed offers: lines bought without (or with a smaller) offer that was known, with the loss.',
+      'Store vs store: items one store got with an offer while another store bought without it.',
+      'Via central supply: items the warehouse bought with an offer and sent to the stores - counted as offer purchases.', 'Export Excel for the full lists.'],
+    ['Offers from our purchases, supplier stock lists and offer files', 'Loss by store, supplier and month', 'Super admin only']
+  ),
   '/supplier-stock-list': G(
     'A plain list of one supplier\'s current stock for your tenant.',
     ['Pick the supplier.', 'Search or sort the grid.', 'Export if needed.'],

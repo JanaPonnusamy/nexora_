@@ -6,12 +6,12 @@ import json
 import logging
 import re
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 
 from dependencies.auth import get_current_user
 from dependencies.store_scope import assert_tenant_access, has_unrestricted_scope, is_super_admin
-from modules.supplier_offers import file_import, repository, service
+from modules.supplier_offers import file_import, purchase_report, repository, service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/supplier-offers", tags=["Supplier Offers"])
@@ -32,14 +32,24 @@ def _writer(user):
         raise HTTPException(status_code=403, detail="Only a purchase manager or an admin can change the offer list.")
 
 
+def _value(v):
+    if hasattr(v, "isoformat"):
+        return v.isoformat()
+    if hasattr(v, "as_tuple"):          # Decimal
+        return float(v)
+    if hasattr(v, "item") and not isinstance(v, (str, bytes)):   # numpy scalar
+        return v.item()
+    return v
+
+
 def _clean(rows):
-    out = []
-    for r in rows:
-        d = {}
-        for k, v in r.items():
-            d[k] = v.isoformat() if hasattr(v, "isoformat") else (float(v) if hasattr(v, "as_tuple") else v)
-        out.append(d)
-    return out
+    return [{k: _value(v) for k, v in r.items()} for r in rows]
+
+
+def _report_reader(user, tenant_id):
+    assert_tenant_access(user, tenant_id)
+    if not is_super_admin(user):
+        raise HTTPException(status_code=403, detail="The Offer Purchase Report is for super admins.")
 
 
 @router.get("/offers")
@@ -143,3 +153,28 @@ def put_settings(tenant_id: str, body: Settings, user: dict = Depends(get_curren
         raise HTTPException(status_code=422, detail="Own-group supplier pattern is not a valid pattern.")
     repository.save_settings(tenant_id, values, _actor(user))
     return repository.settings(tenant_id)
+
+
+# ------------------------------------------------------------------ Admin Reports: Offer Purchase Report
+_REPORT_LISTS = ("lines", "store_vs_store", "central", "by_store", "by_supplier", "by_month", "by_source")
+
+
+@router.get("/purchase-report")
+def offer_purchase_report(tenant_id: str, days: int = Query(90, ge=7, le=365), user: dict = Depends(get_current_user)):
+    """Every purchase line of the period: bought with the known offer, with a smaller one, without it, or via central supply."""
+    _report_reader(user, tenant_id)
+    rep = purchase_report.build(tenant_id, days)
+    for k in _REPORT_LISTS:
+        rep[k] = _clean(rep[k])
+    rep["summary"] = _clean([rep["summary"]])[0] if rep["summary"] else {}
+    return rep
+
+
+@router.get("/purchase-report/export.xlsx")
+def offer_purchase_report_excel(tenant_id: str, days: int = Query(90, ge=7, le=365), user: dict = Depends(get_current_user)):
+    _report_reader(user, tenant_id)
+    rep = purchase_report.build(tenant_id, days)
+    code = repository.tenant_code(tenant_id) or "tenant"
+    content = purchase_report.to_excel(rep, code)
+    return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="Offer_Purchase_Report_{code}_{rep["since"]}_{days}d.xlsx"'})
