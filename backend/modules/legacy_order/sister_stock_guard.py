@@ -69,6 +69,23 @@ IF OBJECT_ID('dbo.SisterStockOverride', 'U') IS NULL
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SisterStockOverride_Store'
                AND object_id = OBJECT_ID('dbo.SisterStockOverride'))
     CREATE INDEX IX_SisterStockOverride_Store ON dbo.SisterStockOverride (StoreName, CreatedAt);
+IF OBJECT_ID('dbo.SisterStockRun', 'U') IS NULL
+    CREATE TABLE dbo.SisterStockRun (
+        RunId INT IDENTITY(1, 1) NOT NULL PRIMARY KEY,
+        StoreName NVARCHAR(100) NOT NULL,
+        OrderId BIGINT NULL,
+        Status VARCHAR(10) NOT NULL,
+        Lines INT NULL,
+        Transfers INT NULL,
+        Packs INT NULL,
+        StartedAt DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME(),
+        FinishedAt DATETIME2(0) NULL,
+        StartedBy NVARCHAR(128) NULL,
+        Error NVARCHAR(400) NULL
+    );
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SisterStockRun_Store'
+               AND object_id = OBJECT_ID('dbo.SisterStockRun'))
+    CREATE INDEX IX_SisterStockRun_Store ON dbo.SisterStockRun (StoreName, OrderId);
 """
 
 _schema_ready = False
@@ -287,29 +304,116 @@ def apply_to_order(store_name, tenant_id=None):
     return {"lines": lines, "transfers": transfers, "packs": packs}
 
 
-def after_order_generated(store_name):
-    """Hook for order_process after a new order is committed: runs in the
-    background (about a minute for a 1,300-line order) and never raises."""
+# ---- one pass per order (dbo.SisterStockRun) ------------------------------
+# The pass runs after an order is generated on an HO with this code, and once
+# per order when MediQ opens it (orders made on another HO, or before this
+# release). The screen reads the run to show what was moved.
+
+RUN_STALE_MINUTES = 15
+_running = set()
+_running_lock = threading.Lock()
+
+
+def _current_order_id(cur, store_name):
+    row = cur.execute("SELECT MAX(OrderId) FROM OrderManagement WHERE StoreName = ?", store_name).fetchone()
+    return int(row[0]) if row and row[0] is not None else None
+
+
+def _run_row(r):
+    if not r:
+        return None
+    return {"run_id": int(r.RunId), "order_id": int(r.OrderId) if r.OrderId is not None else None,
+            "status": r.Status, "lines": r.Lines, "transfers": r.Transfers, "packs": r.Packs,
+            "started_at": r.StartedAt.isoformat() if r.StartedAt else None,
+            "finished_at": r.FinishedAt.isoformat() if r.FinishedAt else None,
+            "started_by": r.StartedBy, "error": r.Error, "auto": r.StartedBy == ACTOR}
+
+
+def get_run(store_name):
+    """The latest pass on the store's current order (None = never checked)."""
+    ensure_schema()
+    with database.get_central_connection() as conn:
+        cur = conn.cursor()
+        order_id = _current_order_id(cur, store_name)
+        r = cur.execute("SELECT TOP 1 * FROM dbo.SisterStockRun WHERE StoreName = ? AND OrderId = ? ORDER BY RunId DESC",
+                        store_name, order_id).fetchone() if order_id is not None else None
+    out = _run_row(r) or {"status": None, "order_id": order_id}
+    out["enabled"] = ENABLED and not service.is_warehouse_store(store_name)
+    out["guard_days"], out["min_value"] = GUARD_DAYS, MIN_VALUE
+    return out
+
+
+def start_run(store_name, actor=None, once=True, tenant_id=None):
+    """Start the pass on the current order in the background. once: skip
+    when this order was already checked (or is being checked)."""
     if not ENABLED or service.is_warehouse_store(store_name):
-        return
-    tenant_id = database.active_tenant()
+        return get_run(store_name)
+    ensure_schema()
+    tenant_id = tenant_id or database.active_tenant()
+    with _running_lock:
+        if store_name in _running:
+            return get_run(store_name)
+        with database.get_central_connection() as conn:
+            cur = conn.cursor()
+            order_id = _current_order_id(cur, store_name)
+            if order_id is None:
+                return get_run(store_name)
+            if once and cur.execute(
+                "SELECT TOP 1 1 FROM dbo.SisterStockRun WHERE StoreName = ? AND OrderId = ? "
+                "AND (Status = 'DONE' OR (Status = 'RUNNING' AND StartedAt > DATEADD(minute, ?, SYSUTCDATETIME())))",
+                store_name, order_id, -RUN_STALE_MINUTES,
+            ).fetchone():
+                return get_run(store_name)
+            run_id = int(cur.execute(
+                "INSERT INTO dbo.SisterStockRun (StoreName, OrderId, Status, StartedBy) OUTPUT INSERTED.RunId "
+                "VALUES (?, ?, 'RUNNING', ?)", store_name, order_id, actor or ACTOR,
+            ).fetchone()[0])
+            conn.commit()
+        _running.add(store_name)
 
     def run():
         token = database.set_active_tenant(tenant_id)
         try:
             res = apply_to_order(store_name, tenant_id)
-            logger.info("[SISTER_STOCK] %s: %s", store_name, res)
+            logger.info("[SISTER_STOCK] %s order %s: %s", store_name, order_id, res)
+            with database.get_central_connection() as conn:
+                conn.cursor().execute(
+                    "UPDATE dbo.SisterStockRun SET Status = 'DONE', Lines = ?, Transfers = ?, Packs = ?, "
+                    "FinishedAt = SYSUTCDATETIME() WHERE RunId = ?", res["lines"], res["transfers"], res["packs"], run_id)
+                conn.commit()
             if res["lines"]:
                 try:
                     service._push_to_mirrors(store_name)
                 except Exception:  # noqa: BLE001
                     logger.exception("[SISTER_STOCK] mirror push failed for %s", store_name)
-        except Exception:  # noqa: BLE001 - must never break the order run
+        except Exception as exc:  # noqa: BLE001 - must never break the order run
             logger.exception("[SISTER_STOCK] transfer pass failed for %s", store_name)
+            try:
+                with database.get_central_connection() as conn:
+                    conn.cursor().execute(
+                        "UPDATE dbo.SisterStockRun SET Status = 'FAILED', Error = ?, FinishedAt = SYSUTCDATETIME() "
+                        "WHERE RunId = ?", str(exc)[:400], run_id)
+                    conn.commit()
+            except Exception:  # noqa: BLE001
+                logger.exception("[SISTER_STOCK] could not record the failed run")
         finally:
+            with _running_lock:
+                _running.discard(store_name)
             database.reset_active_tenant(token)
 
     threading.Thread(target=run, name=f"sister-stock-{store_name}", daemon=True).start()
+    return get_run(store_name)
+
+
+def after_order_generated(store_name):
+    """Hook for order_process after a new order is committed: the pass runs
+    in the background (about a minute for a 1,300-line order); never raises."""
+    if not ENABLED or service.is_warehouse_store(store_name):
+        return
+    try:
+        start_run(store_name, ACTOR, once=False)
+    except Exception:  # noqa: BLE001 - must never break the order run
+        logger.exception("[SISTER_STOCK] could not start the pass for %s", store_name)
 
 
 def list_overrides(store_name=None, days=30, limit=1000):

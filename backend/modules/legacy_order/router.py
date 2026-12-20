@@ -2445,13 +2445,21 @@ def sister_stock_transfer(store_name: str, product_code: int, current_user: dict
 
 
 @router.post("/orders/{store_name}/sister-stock/apply")
-def sister_stock_apply(store_name: str, current_user: dict = Depends(require_admin_or_store_pm)):
-    """Run the sister-stock pass on the store's current order now."""
+def sister_stock_apply(store_name: str, once: bool = Query(True),
+                       current_user: dict = Depends(require_admin_or_store_pm)):
+    """Start the sister-stock pass on the store's current order (background).
+    once=true (the screen opening an order): skip an order already checked."""
     try:
-        res = sister_stock_guard.apply_to_order(store_name)
-        if res["lines"]:
-            service._push_to_mirrors(store_name)
-        return res
+        return sister_stock_guard.start_run(store_name, _actor(current_user), once)
+    except database.LegacyDatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/orders/{store_name}/sister-stock/run")
+def sister_stock_run(store_name: str, current_user: dict = Depends(get_current_user)):
+    """The last sister-stock pass on the store's current order."""
+    try:
+        return sister_stock_guard.get_run(store_name)
     except database.LegacyDatabaseUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

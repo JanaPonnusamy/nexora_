@@ -50,7 +50,7 @@ import { OwBulkAssign } from './bulkAssign.jsx';
 import { roEnter, siteAvailable, siteCheckOne, siteKind, siteScript } from './siteCheck.js';
 import { WhatsAppSendDialog, storeWhatsAppAvailable } from './storeWhatsApp.jsx';
 import { SupplierWhatsAppDialog, useSupplierWhatsApp } from './supplierWhatsApp.jsx';
-import { transferBanner, useSisterStockGuard } from './sisterStock.jsx';
+import { SisterStockChip, transferBanner, useSisterStockGuard, useSisterStockRun } from './sisterStock.jsx';
 import { OrderIntelligence } from './OwIntelligencePanel.jsx';
 import { OwDocumentCard } from './OwDocumentCard.jsx';
 import { OrderCacheChip } from './orderCacheLocal.jsx';
@@ -773,6 +773,14 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const finalized = workflow?.status === 'FINALIZED';
   // Supplier-wise WhatsApp: saved targets + auto-send while assigning.
   const sisterGuard = useSisterStockGuard();
+  // The automatic sister-stock pass on this order (once per order on open).
+  const sisterRun = useSisterStockRun(store, (r) => {
+    transfers.reload();
+    if (r.lines) {
+      setReloadTick((n) => n + 1);
+      setBanner(`🤖 ${r.lines} line${r.lines === 1 ? '' : 's'} (${r.packs} packs) moved to store transfers — another store holds them unsold. See ⇄ Transfers.`);
+    }
+  });
   const supplierWa = useSupplierWhatsApp({
     store, exportKit, exportSettings,
     columnsFor: () => exportKit.columnDefs.filter((c) => c.required || exportSettings.columns[c.key]).map((c) => PW_EXPORT_KEY_MAP[c.key]).filter(Boolean),
@@ -2443,6 +2451,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
               ⇄ Transfers{transfers.openCount ? ` ${transfers.openCount}` : ''}
             </button>
           )}
+          <SisterStockChip run={sisterRun.run} onRerun={sisterRun.rerun} onOpen={() => { setXferOpen(true); setFastOpen(false); }} />
           <button type="button" className="ow-btn ow-btn-sm" aria-pressed={webOn} onClick={() => setWebOn((v) => !v)}
             title={webOn ? 'Back to supplier cards and product details' : 'Supplier websites beside the grid'}>🌐 Sites</button>
           {!webOn && (

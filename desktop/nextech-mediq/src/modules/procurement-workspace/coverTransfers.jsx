@@ -78,12 +78,17 @@ export function CoverCell({ line, disabled, busy, onToggle }) {
   );
 }
 
-/** Grid cell: open transfers covering the line. */
+// created_by of the transfers the sister-stock control makes by itself.
+const AUTO_BY = 'sister-stock-control';
+
+/** Grid cell: open transfers covering the line (🤖 = made automatically). */
 export function TransferCell({ transfers }) {
   if (!transfers?.length) return null;
+  const auto = transfers.some((t) => t.created_by === AUTO_BY);
   const text = transfers.map((t) => `${t.from_store_code} ${qty(t.packs)}`).join(' · ');
-  const title = transfers.map((t) => `#${t.transfer_id} · ${t.packs} packs from ${t.from_store_name || t.from_store_code} (${t.from_class || ''}) · ${when(t.created_at)}`).join('\n');
-  return <span className="pw-xfer" title={title}>⇄ {text}</span>;
+  const title = transfers.map((t) => `#${t.transfer_id} · ${t.packs} packs from ${t.from_store_name || t.from_store_code} (${t.from_class || ''}) · ${when(t.created_at)}`
+    + `${t.created_by === AUTO_BY ? ' · automatic' : t.created_by ? ` · by ${t.created_by}` : ''}${t.note ? `\n${t.note}` : ''}`).join('\n');
+  return <span className={`pw-xfer${auto ? ' pw-xfer--auto' : ''}`} title={title}>{auto ? '🤖' : '⇄'} {text}</span>;
 }
 
 /** Toolbar card: every fast-mover line of the order, switch and pin. */
@@ -196,7 +201,7 @@ export function TransfersCard({ store, transfers, onChanged, onClose, onError })
     <div className="pw-bulkcard pw-fastcard">
       <div className="pw-bulkcard-head">
         <b>⇄ Store transfers · into {store}</b>
-        <span>Order lines covered from another store&apos;s non-moving / surplus stock. They are never sent to suppliers.</span>
+        <span>Order lines covered from another store&apos;s non-moving / surplus stock — 🤖 = moved automatically (sister-stock control). They are never sent to suppliers.</span>
         <button type="button" className="wp-btn" aria-label="Close" onClick={onClose}>✕</button>
       </div>
       <div className="pw-fastcard-bar">
@@ -213,10 +218,12 @@ export function TransfersCard({ store, transfers, onChanged, onClose, onError })
                 <tr key={t.transfer_id}>
                   <td>{t.transfer_id}</td>
                   <td title={`#${t.to_product_code} · their code ${t.from_product_code}`}>{t.product_name}</td>
-                  <td title={t.from_class || ''}><b>{t.from_store_code}</b> <small>{t.from_class ? t.from_class.replace('_', ' ').toLowerCase() : ''}</small></td>
+                  <td title={t.note || t.from_class || ''}><b>{t.from_store_code}</b> <small>{t.from_class ? t.from_class.replace('_', ' ').toLowerCase() : ''}</small></td>
                   <td className="ow-num">{qty(t.packs)}</td>
                   <td className="ow-num">{qty(t.units)}</td>
-                  <td title={t.created_by || ''}>{when(t.created_at)}</td>
+                  <td title={t.created_by === AUTO_BY ? (t.note || 'Automatic') : (t.created_by || '')}>
+                    {t.created_by === AUTO_BY ? <span className="pw-xfer-auto">🤖 Auto</span> : null} {when(t.created_at)}
+                  </td>
                   <td>{t.status === 'OPEN' ? 'Open' : t.status === 'DONE' ? 'Sent' : 'Cancelled'}</td>
                   <td className="pw-fastcard-pins">
                     {t.status === 'OPEN' && (

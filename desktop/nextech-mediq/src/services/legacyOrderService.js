@@ -302,6 +302,16 @@ export function legacySisterTransfer(storeName, productCode) {
   return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/${productCode}/sister-transfer`, {});
 }
 
+// The sister-stock pass on the store's current order: start it (once per
+// order unless force) and read how the last one went.
+export function legacySisterStockApply(storeName, once = true) {
+  return apiPost(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/sister-stock/apply${qs({ once })}`, {});
+}
+
+export function legacySisterStockRun(storeName) {
+  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/sister-stock/run`);
+}
+
 export function legacySisterStockSummary(days = 30) {
   return apiGet(`/api/legacy-order/sister-stock/summary${qs({ days })}`);
 }
