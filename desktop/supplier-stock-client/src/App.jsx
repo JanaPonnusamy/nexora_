@@ -5250,7 +5250,16 @@ function NmwSalesReport({ session, settings }) {
     if ((force || !purchaseEntries[key]) && bill.bill_no) {
       setPurchaseEntries((prev) => ({ ...prev, [key]: { state: 'loading', data: null } }));
       api.getNmwPurchaseEntry(bill.bill_no, bill.bill_date, session, { tenantId })
-        .then((data) => setPurchaseEntries((prev) => ({ ...prev, [key]: { state: 'ok', data } })))
+        .then((data) => {
+          setPurchaseEntries((prev) => ({ ...prev, [key]: { state: 'ok', data } }));
+          // The list's status was read when it loaded; a GRN entered (or
+          // synced) since then shows here first -- carry it onto the row.
+          if (data?.purchase_status) {
+            setBills((prev) => prev.map((b) => (nmwBillKey(b) === key && b.purchase_status !== data.purchase_status
+              ? { ...b, purchase_status: data.purchase_status, purchase_entry_no: data.purchase_status === 'completed' ? data.entry_no ?? null : null }
+              : b)));
+          }
+        })
         .catch(() => setPurchaseEntries((prev) => ({ ...prev, [key]: { state: 'error', data: null } })));
     }
   }

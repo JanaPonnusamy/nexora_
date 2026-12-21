@@ -234,6 +234,13 @@ export default function WarehouseBillExportPage() {
       try {
         const data = await nmwSalesReportService.purchaseEntry(tenantId, bill.bill_no, bill.bill_date)
         setPurchaseEntries((prev) => ({ ...prev, [key]: { kind: 'loaded', data } }))
+        // The list's status was read when it loaded; a GRN entered (or synced)
+        // since then shows here first -- carry it onto the row.
+        if (data.purchase_status) {
+          setBills((prev) => prev.map((b) => (billKey(b) === key && b.purchase_status !== data.purchase_status
+            ? { ...b, purchase_status: data.purchase_status, purchase_entry_no: data.purchase_status === 'completed' ? data.entry_no ?? null : null }
+            : b)))
+        }
       } catch {
         // A failed lookup is a distinct state from "not found" -- the bill row
         // itself still shows whatever purchase_status the batched list query
