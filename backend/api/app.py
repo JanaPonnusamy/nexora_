@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from api import accept_guard
 from config.database import get_connection
 from config.security import decode_access_token, decode_setup_token
+from starlette.concurrency import run_in_threadpool
 
 # Before uvicorn opens :8000 - one client's failed connect must not close it.
 accept_guard.install()
@@ -27,6 +28,7 @@ mimetypes.add_type('font/woff', '.woff')
 mimetypes.add_type('font/woff2', '.woff2')
 
 from controllers.auth_controller import router as auth_router
+from modules.login_lock import router as login_lock
 from controllers.password_reset_controller import router as password_reset_router
 from controllers.tenant_controller import router as tenant_router
 from controllers.store_controller import router as store_router
@@ -413,11 +415,16 @@ async def require_auth(request: Request, call_next):
                 return _with_cors(JSONResponse(status_code=401, content={'detail': 'Not authenticated'}), request)
             token = header[7:].strip()
             try:
-                decode_access_token(token)
+                claims = decode_access_token(token)
             except jwt.ExpiredSignatureError:
                 return _with_cors(JSONResponse(status_code=401, content={'detail': 'Token expired'}), request)
             except jwt.InvalidTokenError:
                 return _with_cors(JSONResponse(status_code=401, content={'detail': 'Invalid token'}), request)
+            # A token of a user locked on this PC (modules/login_lock) stops
+            # working: the app drops back to its sign-in screen.
+            locks = await run_in_threadpool(login_lock.active_locks)
+            if locks and login_lock.match(claims.get('username'), request, locks):
+                return _with_cors(JSONResponse(status_code=401, content={'detail': login_lock.MESSAGE}), request)
     return await call_next(request)
 
 # AuditFailureMiddleware captures unhandled exceptions and HTTP 4xx/5xx failures
@@ -484,6 +491,7 @@ from modules.user_prefs.appearance import router as user_appearance_router
 app.include_router(user_appearance_router)
 from modules.wa_clients.router import router as wa_clients_router
 app.include_router(wa_clients_router)
+app.include_router(login_lock.router)
 from modules.customer_enquiry.router import router as customer_enquiry_router
 app.include_router(customer_enquiry_router)
 from modules.supplier_offers.router import router as supplier_offers_router

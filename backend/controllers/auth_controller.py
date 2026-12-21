@@ -12,6 +12,7 @@ from dependencies.auth import FULL_ACCESS_ROLES, get_current_user
 from repositories.user_repository import UserRepository
 from modules.audit.writer import record_audit, record_audit_strict
 from modules.audit.models import ActorRole, AuditStatus
+from modules.login_lock import router as login_lock
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 # Single active session per user: a login is blocked while another session is
@@ -45,6 +46,24 @@ def login(req: LoginRequest, request: Request):
             actor_override={"actor_name": req.username, "actor_email": req.username},
         )
         raise HTTPException(status_code=403, detail="Setup deploy user is restricted to setup provisioning only")
+
+    # A PC locked for this user (modules/login_lock): refused before the
+    # password is even checked, with a plain limit message.
+    lock = login_lock.match(req.username, request)
+    if lock:
+        record_audit(
+            ctx=request,
+            action="auth.login.denied",
+            category="auth",
+            target_type="user",
+            target_id=req.username,
+            target_label=req.username,
+            status=AuditStatus.FAILURE,
+            error_message=login_lock.MESSAGE,
+            reason=f"Login of '{req.username}' refused: PC {lock['hostname']} is locked for this user (lock {lock['lock_id']})",
+            actor_override={"actor_name": req.username, "actor_email": req.username},
+        )
+        raise HTTPException(status_code=403, detail=login_lock.MESSAGE)
 
     user = AuthService().login(req.username, req.password)
 
