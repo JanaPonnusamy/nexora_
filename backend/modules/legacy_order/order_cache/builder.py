@@ -229,7 +229,20 @@ def order_signature(central_cur, store_name):
     row = central_cur.execute(
         "SELECT COUNT(*), MAX(OrderId) FROM OrderManagement WHERE StoreName = ?", store_name
     ).fetchone()
-    return f"{row[0]}|{_json_value(row[1])}"
+    sig = f"{row[0]}|{_json_value(row[1])}"
+    # AI qty written into the order after it was generated (ai_order_qty,
+    # dbo.AiQtyApplied; owner 2026-12-21): the qtys changed, so every HO's file
+    # is rebuilt. Stores without it keep the plain signature.
+    try:
+        ai = central_cur.execute(
+            "SELECT CONVERT(varchar(30), MAX(AppliedAt), 126) FROM dbo.AiQtyApplied "
+            "WHERE StoreName = ? AND OrderId = ?", store_name, row[1]
+        ).fetchone()
+        if ai and ai[0]:
+            sig += f"|ai {ai[0]}"
+    except Exception:  # no AiQtyApplied table on this database
+        pass
+    return sig
 
 
 def _fetch_supplier_stock(central_cur, store_name):
