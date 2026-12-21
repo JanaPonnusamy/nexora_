@@ -143,6 +143,14 @@ export const NAV_GROUPS = [
         description: 'Free-goods offers from our purchases, supplier web portals and supplier offer files; central offer list (lot sells in 45 days) and offers a store missed.',
       },
       {
+        id: 'stock-analysis',
+        label: 'Stock Analysis',
+        path: '/procurement/stock-analysis',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'stockEnquiry',
+        description: 'Product list loaded from Excel; pick a product to see its stock, trend, batches, purchases and bills in every store. Instant Order Qty per row, exported with the list.',
+      },
+      {
         id: 'rate-analysis',
         label: 'Rate Analysis',
         path: '/supplier-intelligence/rate-analysis',

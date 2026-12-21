@@ -29,6 +29,7 @@ import { NmwHsnPage } from '../modules/nmw-hsn/NmwHsnPage.jsx';
 import { AiIntelligencePage } from '../modules/ai-intelligence/AiIntelligencePage.jsx';
 import { SupplierStockPage } from '../modules/supplier-stock/SupplierStockPage.jsx';
 import { SupplierStockList } from '../modules/supplier-stock/SupplierStockList.jsx';
+import { StockAnalysisPage } from '../modules/stock-analysis/StockAnalysisPage.jsx';
 import { SupplierOffersPage } from '../modules/supplier-offers/SupplierOffersPage.jsx';
 import { OfferPurchaseReportPage } from '../modules/supplier-offers/OfferPurchaseReportPage.jsx';
 import { SisterStockControlPage } from '../modules/sister-stock/SisterStockControlPage.jsx';
@@ -117,6 +118,7 @@ export function App() {
                 <Route path="procurement/order-entry-submit" element={web('pm-order-entry')} />
                 <Route path="procurement/order-gap-review" element={web('order-gap-review')} />
                 <Route path="procurement/supply-watch" element={<SupplyWatchPage />} />
+                <Route path="procurement/stock-analysis" element={<StockAnalysisPage />} />
                 <Route path="procurement/previous-order-comparison" element={web('previous-order-comparison')} />
                 <Route path="legacy-order" element={<LegacyOrderPage />} />
                 <Route path="legacy-order/workspace" element={web('order-entry')} />

@@ -6,7 +6,8 @@ from config.database import get_connection
 from modules.rate_analysis.repository import _load_codes, _rows, all_products, purchase_lines, tenant_stores
 
 __all__ = ["tenant_stores", "purchase_lines", "all_products", "warehouse_suppliers", "supplier_purchase_lines",
-           "stock_qty", "live_stock", "despatch_by_store", "monthly_sales_qty", "recent_sales", "month_to_date"]
+           "stock_qty", "live_stock", "despatch_by_store", "monthly_sales_qty", "recent_sales", "month_to_date",
+           "lookup_products"]
 
 
 def supplier_purchase_lines(tenant_id, store_ids, supplier_codes, date_from, date_to):
@@ -238,5 +239,37 @@ def month_to_date(tenant_id, pairs, date_from, date_to):
         for sid, q in cur.fetchall():
             out.setdefault(sid.upper(), {})["sale_qty"] = float(q or 0)
         return out
+    finally:
+        conn.close()
+
+
+def lookup_products(tenant_id, store_id, codes, names):
+    """One store's products for an Excel product list: by product code, and by
+    exact (trimmed, upper-case) name for rows that came without a code."""
+    codes = sorted({int(c) for c in codes})
+    names = sorted({str(n).strip().upper()[:200] for n in names if str(n or "").strip()})
+    if not codes and not names:
+        return []
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.fast_executemany = True
+        cur.execute("CREATE TABLE #lc (ProductCode INT PRIMARY KEY)")
+        if codes:
+            cur.executemany("INSERT INTO #lc VALUES (?)", [(c,) for c in codes])
+        cur.execute("CREATE TABLE #ln (name VARCHAR(200) COLLATE DATABASE_DEFAULT PRIMARY KEY)")
+        if names:
+            cur.executemany("INSERT INTO #ln VALUES (?)", [(n,) for n in names])
+        cur.execute(
+            """SELECT p.ProductCode AS product_code, RTRIM(p.ProductName) AS product_name,
+                      ISNULL(p.TotalStock, 0) AS total_stock, p.MRP AS mrp, p.PurchasePrice AS ptr,
+                      ISNULL(p.SaleUnit, 1) AS sale_unit, RTRIM(p.UnitDescription) AS unit_description,
+                      CAST(ISNULL(p.isActive, 1) AS INT) AS is_active
+                 FROM sync.Products p
+                WHERE p.tenant_id = ? AND p.store_id = ?
+                  AND (p.ProductCode IN (SELECT ProductCode FROM #lc)
+                       OR UPPER(LTRIM(RTRIM(p.ProductName))) IN (SELECT name FROM #ln))""",
+            tenant_id, store_id)
+        return _rows(cur)
     finally:
         conn.close()

@@ -1,6 +1,7 @@
-from typing import List
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 
 from dependencies.auth import get_current_user
 from dependencies.store_scope import assert_tenant_access
@@ -29,3 +30,17 @@ def product_detail(tenant_id: str = Query(...), store_id: str = Query(...), prod
                    current_user: dict = Depends(get_current_user)):
     assert_tenant_access(current_user, tenant_id)
     return service.product_detail(tenant_id, store_id, product_code, months, refresh)
+
+
+class ProductLookup(BaseModel):
+    tenant_id: str
+    store_id: str
+    items: List[Dict[str, Any]] = Field(default_factory=list, max_length=5000)
+
+
+@router.post("/lookup-products")
+def lookup_products(body: ProductLookup, current_user: dict = Depends(get_current_user)):
+    """Stock Analysis (MediQ > Procurement): resolve an Excel product list
+    against one store's products."""
+    assert_tenant_access(current_user, body.tenant_id)
+    return service.lookup_products(body.tenant_id, body.store_id, body.items)

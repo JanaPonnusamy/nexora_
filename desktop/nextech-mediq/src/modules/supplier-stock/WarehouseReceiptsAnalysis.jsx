@@ -192,7 +192,9 @@ export function ProductStoreDetails({ tenantId, item }) {
         <span>Stock: <b>{n(totalStock)}</b></span>
         <span>Last purchase: {dmy(lastGrn)}</span>
         <span>Near expiry: {nearExpiry}</span>
-        <span style={{ opacity: 0.8 }}>RG received <b>{n(item.received)}</b> · sent <b>{n(item.despatched)}</b> · cover <b>{item.cover_days ?? '-'}</b> d</span>
+        {item.received !== undefined ? (
+          <span style={{ opacity: 0.8 }}>RG received <b>{n(item.received)}</b> · sent <b>{n(item.despatched)}</b> · cover <b>{item.cover_days ?? '-'}</b> d</span>
+        ) : null}
         {item.flag ? <b style={{ color: '#fbbf24' }}>{item.flag}</b> : null}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: GRID, marginBottom: 4, fontSize: 11, fontWeight: 700, color: '#fff' }}>

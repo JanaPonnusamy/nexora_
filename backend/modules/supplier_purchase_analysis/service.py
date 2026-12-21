@@ -260,3 +260,33 @@ def _product_detail(tenant_id, wh_store_id, product_code, months):
                 "batches": batches, "purchases": purchases, "sales": sales}
 
     return run(tenant_id, wh_store_id, product_code, months)
+
+
+def lookup_products(tenant_id, store_id, items):
+    """Excel rows [{product_code?, product_name?}] -> the same rows with the
+    store's product (code, name, stock, MRP); a row nothing matches is kept
+    with product_code None. A name that fits several products takes the
+    active one with the most stock."""
+    if not tenant_id or not store_id:
+        raise HTTPException(status_code=400, detail="tenant_id and store_id are required")
+    codes, names = set(), set()
+    for it in items:
+        try:
+            codes.add(int(float(str(it.get("product_code") or "").strip())))
+        except ValueError:
+            if str(it.get("product_name") or "").strip():
+                names.add(str(it["product_name"]).strip().upper())
+    found = repo.lookup_products(tenant_id, store_id, codes, names)
+    by_code = {int(r["product_code"]): r for r in found}
+    by_name = {}
+    for r in sorted(found, key=lambda r: (r["is_active"], float(r["total_stock"] or 0))):
+        by_name[str(r["product_name"] or "").strip().upper()] = r
+    out = []
+    for it in items:
+        hit = None
+        try:
+            hit = by_code.get(int(float(str(it.get("product_code") or "").strip())))
+        except ValueError:
+            hit = by_name.get(str(it.get("product_name") or "").strip().upper())
+        out.append({**(hit or {"product_code": None}), "excel": it})
+    return {"items": out, "matched": sum(1 for r in out if r["product_code"] is not None)}
