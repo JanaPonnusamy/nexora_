@@ -3,7 +3,7 @@ import { EmptyState } from '../../components/states/EmptyState.jsx';
 import { LoadingState } from '../../components/states/LoadingState.jsx';
 import { ErrorState } from '../../components/states/ErrorState.jsx';
 
-export function SupplierList({ suppliers, status, error, search, onSearchChange, selectedCode, onSelect, onRetry }) {
+export function SupplierList({ suppliers, status, error, search, onSearchChange, selectedCode, onSelect, onPick, onRetry }) {
   return (
     <aside className="ntm-supplier-list">
       <input
@@ -34,6 +34,7 @@ export function SupplierList({ suppliers, status, error, search, onSearchChange,
                     type="button"
                     className={`ntm-supplier-list__item${isSelected ? ' is-selected' : ''}`}
                     onClick={() => onSelect(supplier)}
+                    onDoubleClick={() => onPick?.(supplier)}
                     aria-selected={isSelected}
                   >
                     <span className="ntm-supplier-list__name">{supplier.supplier_name || code}</span>

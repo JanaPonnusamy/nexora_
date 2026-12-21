@@ -111,6 +111,8 @@ export function SupplierStockPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [mailOpen, setMailOpen] = useState(false);
   const [importNotice, setImportNotice] = useState('');
+  // Bumped to remount the import card: a fresh supplier, no file, no mapping.
+  const [importKey, setImportKey] = useState(0);
 
   const warehouses = stores.filter((store) => String(store.tenant_id) === String(tenantId) && isWarehouseStore(store));
   const [warehouseId, setWarehouseId] = useState('');
@@ -252,7 +254,18 @@ export function SupplierStockPage() {
     setSelectedRow(null);
   }
 
+  // Double-click in the supplier list: open the import for that supplier with
+  // every field cleared (owner 2026-12-21: the last file path stayed behind).
+  function pickSupplierForImport(supplier) {
+    selectSupplier(supplier);
+    setMailOpen(false);
+    setImportOpen(true);
+    setImportKey((k) => k + 1);
+  }
+
   function handleImported(supplierCode, message) {
+    // A finished import closes the card; the next one starts empty.
+    setImportOpen(false);
     setImportNotice(message);
     loadSuppliers();
     if (storeId) {
@@ -342,7 +355,7 @@ export function SupplierStockPage() {
 
       {importOpen && tenantId && storeId ? (
         <SupplierStockImport
-          key={storeId}
+          key={`${storeId}:${importKey}`}
           tenantId={tenantId}
           storeId={storeId}
           storeName={storeName}
@@ -367,6 +380,7 @@ export function SupplierStockPage() {
             onSearchChange={setSupplierSearch}
             selectedCode={stockFilter ? null : selectedSupplier?.supplier_code}
             onSelect={selectSupplier}
+            onPick={pickSupplierForImport}
             onRetry={loadSuppliers}
           />
 
