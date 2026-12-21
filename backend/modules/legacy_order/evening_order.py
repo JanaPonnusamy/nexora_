@@ -9,8 +9,17 @@ so the backend that owns that OrderNMC runs it and no PC has to stay open.
 Two backends on the same OrderNMC can't both run it: each day's run is claimed
 with one conditional UPDATE on LastRunDate.
 
+Owner 2026-12-21: the scheduled run should read like a person ran it. Each
+day the stores go in a random order, it starts a few minutes after the set
+time and pauses a little between stores; each order is tagged as started from
+MediQ by whoever saved the schedule and is written as RunType "Manual". The
+job itself still carries trigger "evening" (fast rule, notices, skip logic,
+the super admin's warehouse run alert are unchanged).
+
 Env:
   LEGACY_EVENING_ORDER_DISABLED=1          don't start the loop (temp/test backends)
+  LEGACY_EVENING_ORDER_START_JITTER_MINUTES  random delay before the first store (default 10)
+  LEGACY_EVENING_ORDER_GAP_MINUTES         random pause between stores, "min-max" (default 1-4)
   LEGACY_EVENING_ORDER_CATCHUP_MINUTES     a backend that was down at the start
                                            time still runs within this window
                                            (default 180)
@@ -21,6 +30,7 @@ import datetime
 import json
 import logging
 import os
+import random
 import threading
 import time
 
@@ -244,6 +254,24 @@ def _save_summary(summary, finished):
         conn.commit()
 
 
+def start_jitter_seconds():
+    try:
+        minutes = float(os.getenv("LEGACY_EVENING_ORDER_START_JITTER_MINUTES", "10"))
+    except ValueError:
+        minutes = 10.0
+    return random.uniform(0, max(0.0, minutes) * 60)
+
+
+def gap_seconds():
+    raw = os.getenv("LEGACY_EVENING_ORDER_GAP_MINUTES", "1-4")
+    try:
+        lo, hi = (float(x) for x in raw.split("-", 1))
+    except ValueError:
+        lo, hi = 1.0, 4.0
+    lo, hi = max(0.0, min(lo, hi)), max(0.0, lo, hi)
+    return random.uniform(lo * 60, hi * 60)
+
+
 def target_stores(configured):
     """Active stores, limited to the configured list (None = all active stores
     of whichever tenant the active context already points at -- see
@@ -268,7 +296,7 @@ def _wait_for_job(job_id):
     return service.get_job(job_id)
 
 
-def run_stores(stores, trigger, since=None):
+def run_stores(stores, trigger, since=None, started_by=None):
     """Order Process for each store, one after another, with the store's saved
     Compare mode (NONE = the plain .73-style order). Both Order Process
     warnings are acknowledged (nobody is there to click them).
@@ -276,12 +304,24 @@ def run_stores(stores, trigger, since=None):
     default trigger="manual") at/after this time is skipped -- the operator
     already generated today's order for it by hand, so the schedule doesn't
     pile a second one on top. None (e.g. "Run now") never skips on this
-    basis."""
+    basis.
+    The timed run (trigger "schedule") reads like a manual one: random store
+    order, a random start delay and pauses between stores, each job tagged as
+    started from MediQ by started_by (see module docstring)."""
     from modules.legacy_order import rulebook_order, service
 
+    timed = trigger == "schedule"
+    if timed:
+        stores = random.sample(list(stores), len(stores))
     summary = {"trigger": trigger, "started_at": datetime.datetime.now().isoformat(timespec="seconds"),
                "stores": [], "finished_at": None}
-    for name in stores:
+    if timed:
+        summary["order"] = list(stores)
+        _save_summary(summary, finished=False)
+        time.sleep(start_jitter_seconds())
+    for i, name in enumerate(stores):
+        if timed and i:
+            time.sleep(gap_seconds())
         if since is not None and rulebook_order.ran_manually_today(name, since):
             summary["stores"].append({"store_name": name, "status": "skipped",
                                        "error": "Already run manually today; evening order skipped it."})
@@ -296,6 +336,8 @@ def run_stores(stores, trigger, since=None):
                 confirmed_stale_order=True, trigger="evening",
             )
             entry["job_id"] = job_id
+            if timed and started_by:
+                service.tag_job(job_id, started_by=started_by, source="mediq")
             job = _wait_for_job(job_id) or {}
             result = job.get("result") or {}
             entry.update(
@@ -314,11 +356,11 @@ def run_stores(stores, trigger, since=None):
     return summary
 
 
-def _run_guarded(stores, trigger, since=None):
+def _run_guarded(stores, trigger, since=None, started_by=None):
     if not _run_lock.acquire(blocking=False):
         return False
     try:
-        run_stores(stores, trigger, since=since)
+        run_stores(stores, trigger, since=since, started_by=started_by)
     except Exception:
         logger.exception("[EVENING_ORDER] run failed")
     finally:
@@ -356,7 +398,7 @@ def tick(now=None):
     stores = target_stores(sch["stores"])
     since = datetime.datetime.combine(now.date(), parse_run_at(sch["run_at"]))
     logger.info("[EVENING_ORDER] starting for %s", stores)
-    return _run_guarded(stores, "schedule", since=since)
+    return _run_guarded(stores, "schedule", since=since, started_by=sch["updated_by"])
 
 
 def _loop():

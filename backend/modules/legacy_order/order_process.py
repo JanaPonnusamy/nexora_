@@ -472,7 +472,9 @@ def update_order_header_details(source_cs, store_name, min_days, max_days,
         # future scheduled trigger value also maps to "Scheduled" via the
         # else branch, so a new automated trigger name never silently reads
         # as Manual).
-        run_type = "Manual" if trigger == "manual" else "Scheduled"
+        # Owner 2026-12-21: the evening order is kept like a manual order --
+        # written "Manual" too (see evening_order's module docstring).
+        run_type = "Manual" if trigger in ("manual", "evening") else "Scheduled"
         cur.execute(
             "INSERT INTO OrderHeaderDetails (StoreName, OrderId, OrderNo, OrderDateTime, "
             "LastSaleBillNo, LastBillDateTime, LastGRN, MinDays, MaxDays, RunType) "
