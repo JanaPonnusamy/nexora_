@@ -414,8 +414,10 @@ def send(store_name, job=None, force=False):
 
 CLAIM_LEASE_SECONDS = 300
 MAX_ATTEMPTS = 5
-# An image nobody could send within this is dropped: the order has moved on.
-PENDING_HOURS = 12
+# An image nobody could send within this is dropped: a late image reads like a
+# new order (owner 2026-12-21: the noon images reached every group at 17:14
+# once a WhatsApp came back).
+SEND_WITHIN_MINUTES = int(os.getenv("ORDER_NOTICE_SEND_WITHIN_MINUTES", "60"))
 _OUTBOX_SQL = """
 IF OBJECT_ID('dbo.OrderNoticeOutbox', 'U') IS NULL
     CREATE TABLE dbo.OrderNoticeOutbox (
@@ -476,7 +478,8 @@ def queue(store_name, order_id, targets, png, force=False):
         elif force:
             cur.execute(
                 "UPDATE dbo.OrderNoticeOutbox SET Status = 'PENDING', TargetsJson = ?, ImagePng = ?, Attempts = 0, "
-                "ClaimedBy = NULL, ClaimedAt = NULL, LastError = NULL WHERE StoreName = ? AND OrderId = ?",
+                "CreatedAt = SYSDATETIME(), ClaimedBy = NULL, ClaimedAt = NULL, LastError = NULL "
+                "WHERE StoreName = ? AND OrderId = ?",
                 json.dumps(targets or []), png, store_name, oid)
         conn.commit()
     return not exists or force
@@ -505,19 +508,27 @@ def _requeue_targets(store_name, order_id, targets, error):
         conn.commit()
 
 
+def _drop_late(cur):
+    cur.execute(
+        "UPDATE dbo.OrderNoticeOutbox SET Status = 'SKIPPED', LastError = ? "
+        "WHERE Status IN ('PENDING', 'CLAIMED') AND CreatedAt < DATEADD(minute, ?, SYSDATETIME())",
+        f"not sent within {SEND_WITHIN_MINUTES} min", -SEND_WITHIN_MINUTES)
+
+
 def pending(store_name):
     """The store's image waiting for a WhatsApp, or None: the newest one, not
     sent, not held by another PC (lease), tries left, still recent."""
     with database.get_central_connection() as conn:
         cur = conn.cursor()
         cur.execute(_OUTBOX_SQL)
+        _drop_late(cur)
         conn.commit()
         r = cur.execute(
             f"SELECT TOP 1 {_OUTBOX_COLS} FROM dbo.OrderNoticeOutbox "
-            "WHERE StoreName = ? AND Attempts < ? AND CreatedAt >= DATEADD(hour, ?, SYSDATETIME()) "
+            "WHERE StoreName = ? AND Attempts < ? "
             "AND (Status = 'PENDING' OR (Status = 'CLAIMED' AND ClaimedAt < DATEADD(second, ?, SYSDATETIME()))) "
             "ORDER BY OrderId DESC",
-            store_name, MAX_ATTEMPTS, -PENDING_HOURS, -CLAIM_LEASE_SECONDS).fetchone()
+            store_name, MAX_ATTEMPTS, -CLAIM_LEASE_SECONDS).fetchone()
     return _outbox_row(r) if r else None
 
 
@@ -528,10 +539,11 @@ def pending_any():
     with database.get_central_connection() as conn:
         cur = conn.cursor()
         cur.execute(_OUTBOX_SQL)
+        _drop_late(cur)
         conn.commit()
         r = cur.execute(
             f"SELECT TOP 1 {_OUTBOX_COLS} FROM dbo.OrderNoticeOutbox o "
-            "WHERE Attempts < ? AND CreatedAt >= CAST(CAST(SYSDATETIME() AS DATE) AS DATETIME2(0)) "
+            "WHERE Attempts < ? "
             "AND (Status = 'PENDING' OR (Status = 'CLAIMED' AND ClaimedAt < DATEADD(second, ?, SYSDATETIME()))) "
             "AND NOT EXISTS (SELECT 1 FROM dbo.OrderNoticeOutbox s WHERE s.StoreName = o.StoreName "
             "AND s.Status = 'SENT' AND s.SentAt >= CAST(CAST(SYSDATETIME() AS DATE) AS DATETIME2(0))) "
@@ -550,8 +562,9 @@ def claim(store_name, order_id, by):
         n = cur.execute(
             "UPDATE dbo.OrderNoticeOutbox SET Status = 'CLAIMED', ClaimedBy = ?, ClaimedAt = SYSDATETIME(), "
             "Attempts = Attempts + 1 WHERE StoreName = ? AND OrderId = ? AND Attempts < ? "
+            "AND CreatedAt >= DATEADD(minute, ?, SYSDATETIME()) "
             "AND (Status = 'PENDING' OR (Status = 'CLAIMED' AND ClaimedAt < DATEADD(second, ?, SYSDATETIME())))",
-            str(by or "")[:128], store_name, oid, MAX_ATTEMPTS, -CLAIM_LEASE_SECONDS).rowcount
+            str(by or "")[:128], store_name, oid, MAX_ATTEMPTS, -SEND_WITHIN_MINUTES, -CLAIM_LEASE_SECONDS).rowcount
         conn.commit()
         if not n:
             return None
