@@ -534,8 +534,10 @@ def pending(store_name):
 
 def pending_any():
     """Owner ruling 2026-12-03: order images go out only from the super admin's
-    WhatsApp, ONE image per store per day. The newest waiting image of any
-    store, created today, for a store that has not already had one sent today."""
+    WhatsApp. The newest waiting image of any store, once per order. Not capped
+    at one per store per day: that cap left every evening order's image PENDING
+    once the day order's had been sent (NMS/NMC/NMG/NMA 18-21 Dec). queue()
+    already drops an older waiting image when a newer order arrives."""
     with database.get_central_connection() as conn:
         cur = conn.cursor()
         cur.execute(_OUTBOX_SQL)
@@ -545,8 +547,6 @@ def pending_any():
             f"SELECT TOP 1 {_OUTBOX_COLS} FROM dbo.OrderNoticeOutbox o "
             "WHERE Attempts < ? "
             "AND (Status = 'PENDING' OR (Status = 'CLAIMED' AND ClaimedAt < DATEADD(second, ?, SYSDATETIME()))) "
-            "AND NOT EXISTS (SELECT 1 FROM dbo.OrderNoticeOutbox s WHERE s.StoreName = o.StoreName "
-            "AND s.Status = 'SENT' AND s.SentAt >= CAST(CAST(SYSDATETIME() AS DATE) AS DATETIME2(0))) "
             "ORDER BY OrderId DESC",
             MAX_ATTEMPTS, -CLAIM_LEASE_SECONDS).fetchone()
     return _outbox_row(r) if r else None
