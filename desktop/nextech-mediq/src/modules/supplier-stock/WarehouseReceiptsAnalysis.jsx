@@ -23,14 +23,14 @@ export const SA_THEME_CSS = `
   --sa-panel: var(--nx-surface-raised, #ffffff); --sa-text: var(--nx-text, #0f172a); --sa-muted: var(--nx-text-soft, #475569);
   --sa-th: var(--nx-table-header, #e2e8f0); --sa-rule: var(--nx-rule, #cbd5e1); --sa-chip: var(--nx-surface-sunk, #e0f2fe);
   --sa-stripe: rgba(15, 23, 42, 0.05); --sa-grid: rgba(15, 23, 42, 0.12);
-  --sa-sup: #b45309; --sa-prod: #0369a1; --sa-good: #15803d; --sa-bad: #b91c1c;
+  --sa-sup: #b45309; --sa-prod: #0369a1; --sa-good: #15803d; --sa-bad: #b91c1c; --sa-mid: #c2410c;
   --sa-bar-p: #1d4ed8; --sa-bar-s: #15803d; --sa-bar-k: #b91c1c;
   --sa-qty: #15803d; --sa-total: #b45309; --sa-rate: #0369a1; --sa-mrp: #7e22ce; --sa-supplier: #a16207; --sa-stock: #0f766e;
 }
 [data-bs-theme="dark"] {
   --sa-panel: #0f2a3a; --sa-text: #e6f1f5; --sa-muted: #cbd5e1; --sa-th: #12384d; --sa-rule: #1e5570; --sa-chip: #164e63;
   --sa-stripe: rgba(255, 255, 255, 0.045); --sa-grid: rgba(255, 255, 255, 0.09);
-  --sa-sup: #fbbf24; --sa-prod: #7dd3fc; --sa-good: #4ade80; --sa-bad: #f87171;
+  --sa-sup: #fbbf24; --sa-prod: #7dd3fc; --sa-good: #4ade80; --sa-bad: #f87171; --sa-mid: #fb923c;
   --sa-bar-p: #93c5fd; --sa-bar-s: #86efac; --sa-bar-k: #fca5a5;
   --sa-qty: #4ade80; --sa-total: #fbbf24; --sa-rate: #38bdf8; --sa-mrp: #c084fc; --sa-supplier: #facc15; --sa-stock: #2dd4bf;
 }`;
@@ -239,10 +239,16 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false, show
   const sales = by(dash.sales).slice(0, rows);
   const lastBuy = by(dash.purchases).find((p) => netCost(p) !== null);
   const lastCost = lastBuy ? netCost(lastBuy) : undefined;
+  // Against the best cost of every store (owner 2026-12-22): lowest green,
+  // up to 2% dearer orange, more red -- the cost and its supplier alike.
+  const costInk = (c) => {
+    if (c === null || c === undefined || !best) return undefined;
+    const over = (c - best.cost) / best.cost;
+    return over <= 0.005 ? 'var(--sa-good)' : over > 0.02 ? 'var(--sa-bad)' : 'var(--sa-mid)';
+  };
   const costCell = (c) => {
     if (c === null) return '-';
-    const over = best ? (c - best.cost) / best.cost : 0;
-    const colour = !best ? undefined : over <= 0.005 ? 'var(--sa-good)' : over > 0.02 ? 'var(--sa-bad)' : undefined;
+    const colour = costInk(c);
     return <b style={{ color: colour || COST_INK }} title={best ? `Best ${money(best.cost)} at ${best.store} (${best.supplier})` : undefined}>{money(c)}</b>;
   };
   const unit = store.unit_description || (store.sale_unit ? `${store.sale_unit}` : '-');
@@ -266,8 +272,8 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false, show
         {lastCost !== undefined ? (
           <div style={{ marginTop: 6, lineHeight: 1.5 }}>
             Last cost {costCell(lastCost)}
-            {best && lastCost > best.cost * 1.005 ? <span style={{ color: 'var(--sa-bad)' }}> +{(((lastCost - best.cost) / best.cost) * 100).toFixed(1)}% vs {best.store}</span> : null}
-            <div><span style={{ color: SUP_INK, fontWeight: 600 }}>{String(lastBuy.supplier || '').trim()}</span> <span style={{ opacity: 0.75 }}>· {dmy(lastBuy.grndate)}</span></div>
+            {best && lastCost > best.cost * 1.005 ? <span style={{ color: costInk(lastCost) }}> +{(((lastCost - best.cost) / best.cost) * 100).toFixed(1)}% vs {best.store}</span> : null}
+            <div><span style={{ color: costInk(lastCost) || SUP_INK, fontWeight: 600 }}>{String(lastBuy.supplier || '').trim()}</span> <span style={{ opacity: 0.75 }}>· {dmy(lastBuy.grndate)}</span></div>
           </div>
         ) : null}
       </div>
@@ -277,7 +283,7 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false, show
       <div style={{ padding: 6, ...(fill ? { minHeight: 0, overflow: 'hidden' } : null) }}>
         <Tbl empty="No purchases." head={['Qty', 'Free', 'Dis%', 'Cost', 'PTR', 'GRN Date', 'Supplier']}
           rows={purchases.map((p) => [n(p.qty), n(p.free), n(p.discount), costCell(netCost(p)), money(p.ptr), dmy(p.grndate),
-            <span title={String(p.supplier || '').trim()} style={{ display: 'block', textAlign: 'left', color: SUP_INK }}>{supShort(p.supplier)}</span>])} />
+            <span title={String(p.supplier || '').trim()} style={{ display: 'block', textAlign: 'left', color: costInk(netCost(p)) || SUP_INK, fontWeight: 600 }}>{supShort(p.supplier)}</span>])} />
       </div>
       {show.bills ? (
         <div style={{ padding: 6 }}>

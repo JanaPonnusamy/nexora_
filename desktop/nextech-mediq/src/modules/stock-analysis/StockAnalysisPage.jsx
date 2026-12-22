@@ -395,6 +395,7 @@ export function StockAnalysisPage() {
   // is loaded; the plans stay in memory for the open page.
   const [plans, setPlans] = useState({});
   const [engine, setEngine] = useState({ busy: false, error: '' });
+  const [aiTick, setAiTick] = useState(0); // > 0: asked again, skip the server's 10-min cache
   useEffect(() => {
     const codes = [...new Set((list?.rows || []).filter((r) => r.product_code != null).map((r) => r.product_code))];
     setPlans({});
@@ -405,7 +406,8 @@ export function StockAnalysisPage() {
       try {
         for (let k = 0; k < codes.length && !stop; k += ENGINE_CHUNK) {
           const res = await apiPost('/api/supplier-purchase-analysis/qty-plan',
-            { tenant_id: tenantId, store_id: storeId, product_codes: codes.slice(k, k + ENGINE_CHUNK) }, { timeoutMs: 240000 });
+            { tenant_id: tenantId, store_id: storeId, product_codes: codes.slice(k, k + ENGINE_CHUNK), refresh: aiTick > 0 },
+            { timeoutMs: 240000 });
           if (!stop) setPlans((cur) => ({ ...cur, ...(res.plans || {}) }));
         }
         if (!stop) setEngine({ busy: false, error: '' });
@@ -415,7 +417,7 @@ export function StockAnalysisPage() {
     })();
     return () => { stop = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tenantId, storeId, list?.loadedAt]);
+  }, [tenantId, storeId, list?.loadedAt, aiTick]);
 
   // AI mode: the AI qty goes into every Order box not checked yet.
   function applyEngineQty() {
@@ -654,6 +656,10 @@ export function StockAnalysisPage() {
         <button type="button" className="ntm-button" disabled={!list?.rows?.length || engine.busy || !Object.keys(plans).length}
           title="Fill every unchecked Order box with the AI qty" onClick={applyEngineQty}>
           {engine.busy ? 'AI working…' : 'AI mode'}
+        </button>
+        <button type="button" className="ntm-button" disabled={!list?.rows?.length || engine.busy}
+          title="Work the AI qty out again from the latest stock and sales" onClick={() => setAiTick((t) => t + 1)}>
+          ↻ AI
         </button>
         <button type="button" className="ntm-button" disabled={!list?.rows?.length} onClick={() => exportList(list, storeCode, plans)}>
           Export
