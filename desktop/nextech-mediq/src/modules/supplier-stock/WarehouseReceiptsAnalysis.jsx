@@ -120,7 +120,9 @@ function lastMonths(count = 4) {
   return out;
 }
 
-function Trend({ rows, count = 4, wide = false }) {
+// fit: fill the cell's height exactly (Stock Analysis store rows), so the
+// month names at the bottom are never cut off.
+function Trend({ rows, count = 4, wide = false, fit = false }) {
   // The monthly roll-up has no row for a month with no movement: show every
   // one of the last 4 months, carrying the previous month's stock forward.
   const sorted = [...rows].sort((a, b) => String(a.month).localeCompare(String(b.month)));
@@ -166,7 +168,7 @@ function Trend({ rows, count = 4, wide = false }) {
     return `${new Date(Number(y), Number(mm) - 1, 1).toLocaleString('en-US', { month: 'short' })} ${String(y).slice(2)}`;
   };
   return (
-    <div ref={boxRef} style={{ width: '100%', height: wide ? '100%' : 108, minHeight: 90 }}>
+    <div ref={boxRef} style={{ width: '100%', height: wide || fit ? '100%' : 108, minHeight: fit ? 0 : 90, overflow: 'hidden' }}>
     <svg width={W} height={H + 16} viewBox={`0 0 ${W} ${H + 16}`} role="img" aria-label={`${count}-month stock, purchase and sale`} style={{ display: 'block' }}>
       <defs>
         {data[0]?.b.map((x) => (
@@ -245,7 +247,7 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false, show
   };
   const unit = store.unit_description || (store.sale_unit ? `${store.sale_unit}` : '-');
   return (
-    <div style={{ ...panel, display: 'grid', gridTemplateColumns: gridOf(show), borderLeft: `3px solid ${color}`, marginBottom: fill ? 0 : 6, minHeight: fill ? 0 : 112, ...(fill ? { flex: '1 1 0', minHeight: 0, overflow: 'hidden' } : null) }}>
+    <div style={{ ...panel, display: 'grid', gridTemplateColumns: gridOf(show), borderLeft: `3px solid ${color}`, marginBottom: fill ? 0 : 6, minHeight: fill ? 0 : 112, ...(fill ? { flex: '1 1 0', minHeight: 0, overflow: 'hidden', gridTemplateRows: 'minmax(0, 1fr)' } : null) }}>
       <div style={{ writingMode: 'vertical-rl', textOrientation: 'upright', letterSpacing: 2, fontWeight: 700, color, textAlign: 'center', padding: '4px 0' }}>
         {store.store_code}
       </div>
@@ -269,8 +271,10 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false, show
           </div>
         ) : null}
       </div>
-      <div style={{ padding: 6, minHeight: 0 }}><Trend rows={liveMv} count={months} wide={!show.bills && !show.batches} /></div>
-      <div style={{ padding: 6 }}>
+      <div style={{ padding: 6, minHeight: 0, ...(fill ? { height: '100%', boxSizing: 'border-box', overflow: 'hidden' } : null) }}>
+        <Trend rows={liveMv} count={months} wide={!show.bills && !show.batches} fit={fill} />
+      </div>
+      <div style={{ padding: 6, ...(fill ? { minHeight: 0, overflow: 'hidden' } : null) }}>
         <Tbl empty="No purchases." head={['Qty', 'Free', 'Dis%', 'Cost', 'PTR', 'GRN Date', 'Supplier']}
           rows={purchases.map((p) => [n(p.qty), n(p.free), n(p.discount), costCell(netCost(p)), money(p.ptr), dmy(p.grndate),
             <span title={String(p.supplier || '').trim()} style={{ display: 'block', textAlign: 'left', color: SUP_INK }}>{supShort(p.supplier)}</span>])} />

@@ -21,16 +21,22 @@ matched product's stock and its last 90 days of sale bills, then:
   need       target - stock, never negative
 
 Ordering for the warehouse -- this screen's own rule (owner 2026-12-22: "here
-we order for NMW, ACEFLAM-P needs stock"; "NMW has only a few days of sale
-history, it stocks for all stores, use a separate rule only for this
-screen"): the warehouse's own sales are not used. Every selling store is
-covered for the warehouse cover days (its Order defaults' max days, NMW 30)
-from its own sales; the order is the stores' total shortfall less the
-warehouse stock, rounded up to whole packs. Slow movers still keep one
-biggest bill and non-moving stores get nothing. For a retail source the
-store covers are fast/regular/slow and the stores' total need is the order. Every figure is in
-the stores' stock units (sync.Products.TotalStock), the pack is the source
-product's SaleUnit."""
+we order for NMW, ACEFLAM-P needs stock"; "NMW stocks for all stores, use a
+separate rule only for this screen"; "NMW no sales is not non-moving, we
+introduce new products to NMW"): every selling store is covered for the
+warehouse cover days (its Order defaults' max days, NMW 30) from its own
+sales, and the warehouse keeps the same days of its own despatches (D + TO
+bills) when it has any. The order is the larger of the two less the
+warehouse stock. A product the warehouse has not sold yet is new to it, not
+non-moving. Slow movers still keep one biggest bill and non-moving stores
+get nothing. For a retail source the store covers are fast/regular/slow and
+the stores' total need is the order.
+
+Units (owner: "AI qty must be in strip packing"): each store counts stock and
+sales in its own SaleUnit (a store selling loose tablets has SaleUnit 10 and
+counts tablets; NMW mostly has SaleUnit 1 and counts strips), so qty_plan
+turns every figure into packs (figure / SaleUnit) before planning. The order
+is in whole packs, like the order lists."""
 
 import math
 import threading
@@ -55,6 +61,7 @@ LABELS = {
     "SLOW": "Slow mover",
     "NON_MOVING": "Non-moving",
     "NO_SALE": "No sale",
+    "NEW": "New · no sale yet",
 }
 _RANK = {"FAST": 4, "REGULAR": 3, "SLOW": 2, "NON_MOVING": 1, "NO_SALE": 0}
 
@@ -126,24 +133,43 @@ def plan_product(stores, wh_stock, pack, cover=None, wh=None):
                      "cover_days": days, "target": round(target, 1), "need": round(need, 1)})
     wh_row = None
     if wh is not None:
-        wh_row = {"store_code": wh.get("store_code") or "WH", "stock": max(0.0, float(wh.get("stock") or 0)),
-                  "cover_days": cover["warehouse"]}
+        # The warehouse's own despatches: its cover days of them. No sale
+        # yet means new to the warehouse, never non-moving.
+        wstock = max(0.0, float(wh.get("stock") or 0))
+        b30, b90 = int(wh.get("bills30") or 0), int(wh.get("bills90") or 0)
+        wcls = store_class(b30, b90, 0) if b90 else "NEW"
+        wrate = daily_rate(float(wh.get("s30") or 0), float(wh.get("s90") or 0), b30, b90,
+                           float(wh.get("maxbill90") or 0))
+        wtarget = wrate * cover["warehouse"] if wcls != "NEW" else 0.0
+        wh_row = {"store_code": wh.get("store_code") or "WH", "stock": wstock, "class": wcls,
+                  "rate": round(wrate, 2), "cover_days": cover["warehouse"], "target": round(wtarget, 1),
+                  "days_left": round(wstock / wrate, 1) if wrate > 0 else None}
     wh = wh_row["stock"] if wh_row else max(0.0, float(wh_stock or 0))
-    demand = total_need
+    demand = max(total_need, wh_row["target"]) if wh_row else total_need
     to_buy = max(0.0, demand - wh)
-    order = math.ceil(to_buy / pack - 1e-9) * pack if to_buy > 0 else 0.0
+    # whole packs; a sliver over (under 5% of a pack) is not a pack more
+    order = math.ceil(to_buy / pack - 0.05) * pack if to_buy > 0.05 * pack else 0.0
     if wh_row:
         wh_row["need"] = round(to_buy, 1)
     best = max(rows, key=lambda r: _RANK[r["class"]], default=None)
     overall = best["class"] if best else "NO_SALE"
+    if wh_row and wcls in _RANK and _RANK[wcls] > _RANK[overall]:
+        overall = wcls
     moving = [r for r in rows if r["class"] in ("FAST", "REGULAR", "SLOW")]
-    if not moving:
-        overall = "NON_MOVING" if any(r["class"] == "NON_MOVING" for r in rows) or wh > 0 else "NO_SALE"
+    if not moving and not (wh_row and wh_row["rate"] > 0):
+        if any(r["class"] == "NON_MOVING" for r in rows):
+            overall = "NON_MOVING"
+        elif wh_row:
+            overall = "NEW"
+        else:
+            overall = "NON_MOVING" if wh > 0 else "NO_SALE"
     flags = []
     if nil_risk:
         flags.append("NIL_RISK")
     if demand > 0 and wh >= demand:
         flags.append("WAREHOUSE_COVERS")
+    if overall == "NEW":
+        flags.append("NEW")
     label = LABELS[overall]
     if nil_risk:
         label = f"{label} · nil risk"
@@ -154,7 +180,7 @@ def plan_product(stores, wh_stock, pack, cover=None, wh=None):
         "stores": rows, "warehouse": wh_row, "wh_stock": wh, "total_need": round(total_need, 1),
         "demand": round(demand, 1),
         "order_qty": order, "order_packs": int(round(order / pack)) if order else 0,
-        "analysis": _analysis(rows, wh, total_need, order, pack, nil_risk, overall, wh_row),
+        "analysis": _analysis(rows, wh, total_need, order, pack, nil_risk, overall, wh_row, demand),
     }
 
 
@@ -162,18 +188,27 @@ def _f(v):
     return f"{v:,.0f}" if abs(v - round(v)) < 0.05 else f"{v:,.1f}"
 
 
-def _analysis(rows, wh, total_need, order, pack, nil_risk, overall, wh_row=None):
+def _analysis(rows, wh, total_need, order, pack, nil_risk, overall, wh_row=None, demand=None):
+    demand = total_need if demand is None else demand
     moving = sorted((r for r in rows if r["rate"] > 0), key=lambda r: -r["rate"])
     parts = []
-    if not moving:
+    if overall == "NEW":
+        return (f"No sale yet at {wh_row['store_code']} or any store: new product"
+                f"{f', {_f(wh)} in stock' if wh else ''}. No sale history to order from.")
+    if not moving and not (wh_row and wh_row["rate"] > 0):
         held = sum(r["stock"] for r in rows) + wh
         return (f"No sale in 90 days in any store{f' ({_f(held)} in stock)' if held else ''}: "
                 "not ordered. Clear or return the stock before buying again.")
     day = sum(r["rate"] for r in moving)
-    parts.append(f"Sells ~{_f(day)} a day across {len(moving)} store{'s' if len(moving) != 1 else ''} "
-                 f"({', '.join(f'{r['store_code']} {_f(r['rate'])}' for r in moving[:4])}).")
+    if moving:
+        parts.append(f"Stores sell ~{_f(day)} a day ({', '.join(f'{r['store_code']} {_f(r['rate'])}' for r in moving[:5])}).")
     if wh_row:
         parts.append(f"{wh_row['store_code']} stocks every store for {wh_row['cover_days']} days.")
+        if wh_row["rate"] > 0:
+            parts.append(f"{wh_row['store_code']} sends out ~{_f(wh_row['rate'])} a day: "
+                         f"{wh_row['cover_days']}-day stock {_f(wh_row['target'])}.")
+        else:
+            parts.append(f"New to {wh_row['store_code']} (no despatch yet): from store sales.")
     if nil_risk:
         low = [r for r in rows if r["store_code"] in nil_risk]
         parts.append("Nil risk: " + ", ".join(
@@ -188,10 +223,12 @@ def _analysis(rows, wh, total_need, order, pack, nil_risk, overall, wh_row=None)
             f"{r['store_code']} {_f(r['need'])} ({r['cover_days']} d)" for r in needs) + f" = {_f(total_need)}.")
     else:
         parts.append("Every store already holds its cover.")
-    if wh > 0 and total_need > 0:
+    if wh_row and wh_row["target"] > total_need:
+        parts.append(f"Needed: {_f(wh_row['target'])} (its own despatch stock).")
+    if wh > 0 and demand > 0:
         name = wh_row["store_code"] if wh_row else "Warehouse"
-        parts.append(f"{name} stock {_f(wh)} goes first"
-                     f"{': it covers the need, send it to the stores' if wh >= total_need else ''}.")
+        parts.append(f"{name} holds {_f(wh)}"
+                     f"{': it covers the need' + ('' if wh_row else ', send it to the stores') if wh >= demand else ''}.")
     if order > 0:
         packs = order / pack
         parts.append(f"Order {_f(order)}" + (f" ({_f(packs)} × {_f(pack)})" if pack > 1 else "") + ".")
@@ -296,31 +333,33 @@ def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
         rows = []
         if not src_is_wh:
             rows.append({"store_code": next((s["store_code"] for s in stores if s["store_id"].upper() == src), "SRC"),
-                         "product_code": c, **{k: own.get(k) for k in ("stock", "s30", "s90", "bills30", "bills90",
-                                                                         "maxbill90", "last_sale")}})
+                         "product_code": c, "sale_unit": own.get("sale_unit") or 1.0,
+                         **{k: own.get(k) for k in ("stock", "s30", "s90", "bills30", "bills90", "maxbill90", "last_sale")}})
         for s in retail:
             m = (matches.get(c) or {}).get(s["store_id"].upper())
             if not m:
                 continue
             f = figs.get((s["store_id"].upper(), int(m["product_code"])), {})
             rows.append({"store_code": s["store_code"], "product_code": int(m["product_code"]),
-                         "match": m.get("method"),
+                         "match": m.get("method"), "sale_unit": f.get("sale_unit") or 1.0,
                          **{k: f.get(k) for k in ("stock", "s30", "s90", "bills30", "bills90", "maxbill90", "last_sale")}})
         for r in rows:
             for k in ("stock", "s30", "s90", "maxbill90"):
-                r[k] = float(r.get(k) or 0)
+                r[k] = float(r.get(k) or 0) / r["sale_unit"]
             for k in ("bills30", "bills90"):
                 r[k] = int(r.get(k) or 0)
         wh = None
         if src_is_wh:
+            su = own.get("sale_unit") or 1.0
             wh = {"store_code": next((s["store_code"] for s in stores if s["store_id"].upper() == src), "WH"),
-                  "product_code": c, **{k: own.get(k) or 0 for k in ("stock", "s30", "s90", "bills30", "bills90",
-                                                                      "maxbill90")}, "last_sale": own.get("last_sale")}
-        units = [figs.get((s_id, pc), {}).get("sale_unit", 1) for s_id, pc in
-                 [(s["store_id"].upper(), int(((matches.get(c) or {}).get(s["store_id"].upper()) or {}).get("product_code") or 0))
-                  for s in retail]]
-        pack = own.get("sale_unit", 1) if (own.get("sale_unit") or 1) > 1 else max([u for u in units if u] + [1])
-        plan = plan_product(rows, 0, pack, cover, wh)
+                  "product_code": c, **{k: float(own.get(k) or 0) / su for k in ("stock", "s30", "s90", "maxbill90")},
+                  "bills30": own.get("bills30") or 0, "bills90": own.get("bills90") or 0,
+                  "last_sale": own.get("last_sale")}
+        # Figures are in packs now; units a pack is shown with the order.
+        units = [r["sale_unit"] for r in rows if r["sale_unit"] > 1]
+        per_pack = own.get("sale_unit", 1) if (own.get("sale_unit") or 1) > 1 else max(units + [1])
+        plan = plan_product(rows, 0, 1, cover, wh)
+        plan["units_per_pack"] = per_pack
         plan["cover"] = cover
         result[str(c)] = plan
     with _lock:

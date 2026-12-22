@@ -119,6 +119,16 @@ function shortLabel(label) {
 }
 const NAME_WIDTH = 170;
 const PREFETCH_WORKERS = 3;
+// List filters beside Search, like the Procurement grid's (owner 2026-12-22).
+const LABEL_FILTERS = [
+  ['all', 'AI label: all'], ['FAST', 'Fast mover'], ['REGULAR', 'Regular'], ['SLOW', 'Slow mover'],
+  ['NIL', 'Nil risk'], ['NEW', 'New · no sale yet'], ['NON_MOVING', 'Non-moving'], ['NO_SALE', 'No sale'],
+];
+const SHOW_FILTERS = [
+  ['all', 'Show: all rows'], ['unchecked', 'Not checked'], ['checked', 'Checked'], ['ordered', 'Order > 0'],
+  ['ai_more', 'AI qty above Order'], ['ai_less', 'AI qty below Order'], ['ai_zero', 'AI 0, Order > 0'],
+];
+const supplierHead = (list) => pickHead(list?.heads || [], ['lowestsupplier', 'supplier']);
 
 function cellText(v) {
   if (v === null || v === undefined) return '';
@@ -292,6 +302,9 @@ export function StockAnalysisPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const [supFilter, setSupFilter] = useState('');
+  const [labelFilter, setLabelFilter] = useState('all');
+  const [showFilter, setShowFilter] = useState('all');
   const [selected, setSelected] = useState(-1);
   const [width, setWidth] = useState(savedWidth);
   const fileRef = useRef(null);
@@ -435,10 +448,40 @@ export function StockAnalysisPage() {
 
   const cols = useMemo(() => orderedCols(list).filter((c) => !(list?.hidden || []).includes(c.key)), [list]);
   const needle = search.trim().toLowerCase();
+  const supHead = supplierHead(list);
+  const supOf = (r) => String(r.excel.extra?.[supHead] ?? '').trim();
+  const supOptions = useMemo(() => {
+    const count = new Map();
+    for (const r of list?.rows || []) { const s = supHead ? supOf(r) : ''; if (s) count.set(s, (count.get(s) || 0) + 1); }
+    return [...count.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list, supHead]);
+  useEffect(() => { if (supFilter && !supOptions.some(([s]) => s === supFilter)) setSupFilter(''); }, [supOptions, supFilter]);
   const shown = useMemo(() => (list?.rows || [])
     .map((r, i) => ({ r, i }))
     .filter(({ r }) => !needle || String(r.product_name || r.excel.product_name || '').toLowerCase().includes(needle)
-      || String(r.product_code ?? r.excel.product_code ?? '').startsWith(needle)), [list, needle]);
+      || String(r.product_code ?? r.excel.product_code ?? '').startsWith(needle))
+    .filter(({ r }) => !supFilter || supOf(r) === supFilter)
+    .filter(({ r }) => {
+      if (labelFilter === 'all') return true;
+      const pl = plans[r.product_code];
+      if (!pl) return false;
+      return labelFilter === 'NIL' ? (pl.flags || []).includes('NIL_RISK') : pl.class === labelFilter;
+    })
+    .filter(({ r }) => {
+      if (showFilter === 'all') return true;
+      if (showFilter === 'checked') return !!r.checked;
+      if (showFilter === 'unchecked') return !r.checked;
+      const q = Number(r.qty) || 0;
+      if (showFilter === 'ordered') return q > 0;
+      const ai = plans[r.product_code]?.order_qty;
+      if (ai === undefined || ai === null) return false;
+      if (showFilter === 'ai_more') return ai > q;
+      if (showFilter === 'ai_less') return ai < q;
+      return showFilter === 'ai_zero' && ai === 0 && q > 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }), [list, needle, supFilter, supHead, labelFilter, showFilter, plans]);
+  const filtering = !!(needle || supFilter || labelFilter !== 'all' || showFilter !== 'all');
   const current = list?.rows?.[selected];
   const unmatched = (list?.rows || []).filter((r) => r.product_code == null).length;
   const ordered = (list?.rows || []).filter((r) => Number(r.qty) > 0).length;
@@ -447,6 +490,13 @@ export function StockAnalysisPage() {
     const rows = list.rows.slice();
     rows[i] = { ...rows[i], qty: value.replace(/[^0-9.]/g, '') };
     keep({ ...list, rows });
+  }
+
+  // One row's Order box takes its AI qty (owner: "edit mode also allow assign
+  // AI qty"): click the AI Qty cell, press A in the box, or the AI line's button.
+  function useAiQty(i) {
+    const pl = plans[list?.rows?.[i]?.product_code];
+    if (pl) setQty(i, String(pl.order_qty));
   }
 
   // Checked = the buyer confirmed the row's qty (Enter in the box, or the
@@ -531,7 +581,7 @@ export function StockAnalysisPage() {
   return (
     <PageLayout
       title="Stock Analysis"
-      description={list ? `${list.fileName}${list.sheets?.length > 1 ? ` (${list.sheet})` : ''} · ${list.rows.length} products · ${unmatched} not found in ${storeCode} · ${ordered} with an order qty${ready.total ? ` · details ready ${ready.done}/${ready.total}` : ''}${engine.busy ? ' · AI working…' : Object.keys(plans).length ? ` · AI: ${Object.values(plans).filter((p) => p.order_qty > 0).length} to order` : ''} · ${list.rows.filter((r) => r.checked).length} checked${saved.error ? ` · ${saved.error}` : saved.at ? ` · saved to Excel ${saved.at.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : list.filePath ? '' : ' · Excel save needs the desktop app'}` : 'Load a product list from Excel, then pick a product to see it in every store.'}
+      description={list ? `${list.fileName}${list.sheets?.length > 1 ? ` (${list.sheet})` : ''} · ${list.rows.length} products${filtering ? ` (${shown.length} shown)` : ''} · ${unmatched} not found in ${storeCode} · ${ordered} with an order qty${ready.total ? ` · details ready ${ready.done}/${ready.total}` : ''}${engine.busy ? ' · AI working…' : Object.keys(plans).length ? ` · AI: ${Object.values(plans).filter((p) => p.order_qty > 0).length} to order` : ''} · ${list.rows.filter((r) => r.checked).length} checked${saved.error ? ` · ${saved.error}` : saved.at ? ` · saved to Excel ${saved.at.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : list.filePath ? '' : ' · Excel save needs the desktop app'}` : 'Load a product list from Excel, then pick a product to see it in every store.'}
       dense
     >
       <div className="ntm-supplier-stock__toolbar">
@@ -557,6 +607,36 @@ export function StockAnalysisPage() {
           Search
           <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Product name or code…" autoComplete="off" disabled={!list} />
         </label>
+        {list ? (
+          <>
+            <label>
+              Supplier
+              <select value={supFilter} onChange={(e) => setSupFilter(e.target.value)} disabled={!supOptions.length} style={{ maxWidth: 220 }}
+                title={supHead ? `From the file's ${supHead} column` : 'The file has no supplier column'}>
+                <option value="">All suppliers</option>
+                {supOptions.map(([s, k]) => <option key={s} value={s}>{s} ({k})</option>)}
+              </select>
+            </label>
+            <label>
+              AI label
+              <select value={labelFilter} onChange={(e) => setLabelFilter(e.target.value)} disabled={!Object.keys(plans).length}>
+                {LABEL_FILTERS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+              </select>
+            </label>
+            <label>
+              Show
+              <select value={showFilter} onChange={(e) => setShowFilter(e.target.value)}>
+                {SHOW_FILTERS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+              </select>
+            </label>
+            {filtering ? (
+              <button type="button" className="ntm-button" style={{ alignSelf: 'flex-end' }}
+                title="Clear search and filters" onClick={() => { setSearch(''); setSupFilter(''); setLabelFilter('all'); setShowFilter('all'); }}>
+                {shown.length} of {list.rows.length} · Clear filters
+              </button>
+            ) : null}
+          </>
+        ) : null}
         {list ? (
           <details style={{ position: 'relative', alignSelf: 'flex-end' }}>
             <summary className="ntm-button" style={{ listStyle: 'none' }}>Columns</summary>
@@ -647,14 +727,22 @@ export function StockAnalysisPage() {
                             return (
                               <td key="qty" className="ow-num">
                                 <input className="ow-qty" type="text" inputMode="decimal" value={r.qty ?? ''} onChange={(e) => setQty(i, e.target.value)}
+                                  onKeyDown={(e) => { if (e.key === 'a' || e.key === 'A') { e.preventDefault(); useAiQty(i); } }}
                                   onFocus={(e) => { setSelected(i); e.target.select(); }} style={{ width: 48, color: INK.qty, fontWeight: 700 }}
+                                  title="Order qty in packs (strips). Press A for the AI qty, Enter to check the row."
                                   aria-label={`Order qty for ${name}`} />
                               </td>
                             );
                           }
                           if (c.key === 'engine') {
                             const pl = plans[r.product_code];
-                            return <td key="engine" className="ow-num" title={pl?.analysis} style={{ color: INK.engine, fontWeight: 700 }}>{missing ? '-' : pl ? n(pl.order_qty) : '…'}</td>;
+                            return (
+                              <td key="engine" className="ow-num" title={pl ? `Click: Order = ${n(pl.order_qty)} packs\n${pl.analysis}` : undefined}
+                                style={{ color: INK.engine, fontWeight: 700, cursor: pl ? 'copy' : undefined }}
+                                onClick={pl ? (e) => { e.stopPropagation(); setSelected(i); useAiQty(i); } : undefined}>
+                                {missing ? '-' : pl ? n(pl.order_qty) : '…'}
+                              </td>
+                            );
                           }
                           if (c.key === 'class') {
                             return <td key="class">{missing ? '-' : <EngineChip plan={plans[r.product_code]} small />}</td>;
@@ -681,7 +769,8 @@ export function StockAnalysisPage() {
                 </div>
                 {/* one line under the store rows (owner: it wasted space on top) */}
                 <div style={{ flex: '0 0 auto' }}>
-                  <EngineCard plan={plans[current.product_code]} loading={engine.busy} error={engine.error} />
+                  <EngineCard plan={plans[current.product_code]} loading={engine.busy} error={engine.error}
+                    qty={current.qty} onUse={() => useAiQty(selected)} />
                 </div>
               </>
             ) : (

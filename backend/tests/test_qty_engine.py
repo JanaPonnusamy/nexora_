@@ -65,3 +65,19 @@ def test_warehouse_order_is_the_store_shortfall():
     wh = {"store_code": "NMW", "stock": 0, "s30": 0, "s90": 0, "bills30": 0, "bills90": 0, "maxbill90": 0}
     plan = Q.plan_product([store("NMS", 2, 30, 90, 10, 30, 3)], 0, 10, None, wh)
     assert plan["order_qty"] == 30  # 1 a day x 30 - 2 = 28 -> 3 packs
+
+
+def test_warehouse_keeps_its_own_despatch_cover():
+    # ACEFLAM-P (in strips): stores are stocked, NMW sends ~4.7 a day and
+    # holds 99 -> 30 days = 141 -> order 42 (owner: "ACEFLAM-P still 0").
+    stores = [store("NMG", 14.4, 18.7, 54, 21, 67, 3)]
+    wh = {"store_code": "NMW", "stock": 99, "s30": 141, "s90": 300, "bills30": 20, "bills90": 40, "maxbill90": 10}
+    plan = Q.plan_product(stores, 0, 1, {"warehouse": 30}, wh)
+    assert plan["order_qty"] == 42 and plan["class"] == "FAST"
+
+
+def test_no_sale_at_the_warehouse_is_new_not_non_moving():
+    wh = {"store_code": "NMW", "stock": 20, "s30": 0, "s90": 0, "bills30": 0, "bills90": 0, "maxbill90": 0}
+    plan = Q.plan_product([], 0, 1, {"warehouse": 30}, wh)
+    assert plan["class"] == "NEW" and plan["order_qty"] == 0 and "NEW" in plan["flags"]
+    assert "new product" in plan["analysis"]

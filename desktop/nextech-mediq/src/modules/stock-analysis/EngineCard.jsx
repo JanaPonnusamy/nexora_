@@ -5,7 +5,7 @@ import React from 'react';
 
 const CLASS_INK = {
   FAST: 'var(--sa-good)', REGULAR: 'var(--sa-rate)', SLOW: 'var(--sa-total)',
-  NON_MOVING: 'var(--sa-bad)', NO_SALE: 'var(--sa-muted)',
+  NON_MOVING: 'var(--sa-bad)', NO_SALE: 'var(--sa-muted)', NEW: 'var(--sa-supplier)',
 };
 const fmt = (v, d = 1) => (v === null || v === undefined ? '-' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: d }));
 
@@ -23,7 +23,9 @@ export function EngineChip({ plan, small = false }) {
   );
 }
 
-export function EngineCard({ plan, loading, error }) {
+// AI qty is in packs (strips), like the order lists; units_per_pack is shown
+// beside it. onUse puts it into the row's Order box.
+export function EngineCard({ plan, loading, error, qty, onUse }) {
   const box = { background: 'var(--sa-panel)', color: 'var(--sa-text)', border: '1px solid var(--sa-rule)', borderRadius: 8,
     padding: '8px 12px', marginBottom: 6, fontSize: 12 };
   if (error) return <div style={box} role="alert">AI qty: {error}</div>;
@@ -34,8 +36,15 @@ export function EngineCard({ plan, loading, error }) {
     <div style={{ ...box, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
       <b style={{ fontSize: 12, letterSpacing: 0.3 }}>AI QTY</b>
       <EngineChip plan={plan} />
-      <span>Order <b style={{ fontSize: 16, color: 'var(--sa-qty)' }}>{fmt(plan.order_qty, 0)}</b>
-        {plan.pack > 1 && plan.order_qty ? <span style={{ color: 'var(--sa-muted)' }}> ({fmt(plan.order_packs, 0)} × {fmt(plan.pack, 0)})</span> : null}</span>
+      <span>Order <b style={{ fontSize: 16, color: 'var(--sa-qty)' }}>{fmt(plan.order_qty, 0)}</b> packs
+        {plan.units_per_pack > 1 && plan.order_qty ? <span style={{ color: 'var(--sa-muted)' }}> (× {fmt(plan.units_per_pack, 0)} = {fmt(plan.order_qty * plan.units_per_pack, 0)})</span> : null}</span>
+      {onUse ? (
+        <button type="button" className="ntm-button" style={{ padding: '2px 10px', fontSize: 12 }}
+          disabled={Number(qty) === Number(plan.order_qty) && qty !== '' && qty != null}
+          title="Put the AI qty into this row's Order box (or press A in the box)" onClick={onUse}>
+          Use AI qty
+        </button>
+      ) : null}
       <span style={{ flex: 1, minWidth: 260, lineHeight: 1.5 }}>{plan.analysis}</span>
     </div>
   );
