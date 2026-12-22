@@ -493,6 +493,7 @@ export function StockAnalysisPage() {
   function updateRow(i, patch) {
     setList((cur) => {
       if (!cur?.rows?.[i]) return cur;
+      if (Object.keys(patch).every((k) => cur.rows[i][k] === patch[k])) return cur;
       const rows = cur.rows.slice();
       rows[i] = { ...rows[i], ...patch };
       const next = { ...cur, rows };
@@ -522,6 +523,17 @@ export function StockAnalysisPage() {
   function setChecked(i, value) {
     updateRow(i, { checked: value });
   }
+
+  // Moving on from a row checks it, qty changed or not (owner 2026-12-22):
+  // the buyer has seen it. Arrow keys, Enter and clicking another row all count.
+  const prevSel = useRef(-1);
+  useEffect(() => { prevSel.current = -1; }, [storeId, list?.loadedAt]);
+  useEffect(() => {
+    const p = prevSel.current;
+    prevSel.current = selected;
+    if (p >= 0 && selected >= 0 && p !== selected) setChecked(p, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected]);
 
   // Every change is written into the Excel file SAVE_DELAY_MS after the last
   // edit. After an app restart the workbook is read again from its path.
