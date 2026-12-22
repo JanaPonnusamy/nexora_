@@ -30,6 +30,11 @@ const netCost = (p) => {
   if (!q || !r) return null;
   return (r * (1 - (Number(p.discount) || 0) / 100) * q) / (q + (Number(p.free) || 0));
 };
+// At least half of a supplier's name, never under 12 characters.
+const supShort = (name) => {
+  const s = String(name || '').trim();
+  return s.slice(0, Math.max(12, Math.ceil(s.length / 2)));
+};
 const money = (v) => (v === null || v === undefined ? '-' : Number(v).toFixed(2));
 const ageDays = (v) => {
   if (!v) return null;
@@ -37,7 +42,8 @@ const ageDays = (v) => {
   return Number.isNaN(t) ? null : Math.max(0, Math.round((Date.now() - t) / 86400000));
 };
 
-const GRID = '26px minmax(150px,0.9fr) minmax(170px,0.9fr) minmax(165px,0.8fr) minmax(300px,1.4fr) minmax(220px,1fr)';
+// Store | product | trend | purchase | billing | batches (batches last, owner 2026-12-22).
+const GRID = '26px minmax(170px,0.9fr) minmax(150px,0.7fr) minmax(380px,1.7fr) minmax(210px,1fr) minmax(165px,0.7fr)';
 const SECTION = {
   product: '#334155', trend: '#334155', batches: '#a16207', purchase: '#0e7490', billing: '#b91c1c',
 };
@@ -126,7 +132,8 @@ function StoreRow({ store, color, sent, dash, rows = 6, best }) {
   })();
   const purchases = by(dash.purchases).slice(0, rows);
   const sales = by(dash.sales).slice(0, rows);
-  const lastCost = purchases.map(netCost).find((c) => c !== null);
+  const lastBuy = by(dash.purchases).find((p) => netCost(p) !== null);
+  const lastCost = lastBuy ? netCost(lastBuy) : undefined;
   const costCell = (c) => {
     if (c === null) return '-';
     const over = best ? (c - best.cost) / best.cost : 0;
@@ -152,25 +159,26 @@ function StoreRow({ store, color, sent, dash, rows = 6, best }) {
         </div>
         {sent ? <div style={{ marginTop: 6, opacity: 0.85 }}>Sent from NMW <b>{n(sent.sent)}</b> · period sales <b>{n(sent.sales)}</b></div> : null}
         {lastCost !== undefined ? (
-          <div style={{ marginTop: 6 }}>
+          <div style={{ marginTop: 6, lineHeight: 1.5 }}>
             Last cost {costCell(lastCost)}
             {best && lastCost > best.cost * 1.005 ? <span style={{ color: '#f87171' }}> +{(((lastCost - best.cost) / best.cost) * 100).toFixed(1)}% vs {best.store}</span> : null}
+            <div style={{ opacity: 0.85 }}>{String(lastBuy.supplier || '').trim()} · {dmy(lastBuy.grndate)}</div>
           </div>
         ) : null}
       </div>
       <div style={{ padding: 6 }}><Trend rows={liveMv} /></div>
       <div style={{ padding: 6 }}>
-        <Tbl empty="No batches." head={['Exp', 'Stk', 'MRP', 'P.Age', 'S.Age']}
-          rows={batches.map((b) => [mon(b.expirydate), n(b.stock), n(b.mrp), n(ageDays(b.grndate)), n(ageDays(b.lastsaledate))])} />
-      </div>
-      <div style={{ padding: 6 }}>
-        <Tbl empty="No purchases." head={['Qty', 'Free', 'Rate', 'Dis%', 'Net cost', 'GRN Date', 'Sup']}
-          rows={purchases.map((p) => [n(p.qty), n(p.free), money(p.ptr), n(p.discount), costCell(netCost(p)), dmy(p.grndate),
-            <span title={String(p.supplier || '').trim()}>{String(p.supplier || '').trim().slice(0, 3).toUpperCase()}</span>])} />
+        <Tbl empty="No purchases." head={['Qty', 'Free', 'Dis%', 'Cost', 'PTR', 'GRN Date', 'Supplier']}
+          rows={purchases.map((p) => [n(p.qty), n(p.free), n(p.discount), costCell(netCost(p)), money(p.ptr), dmy(p.grndate),
+            <span title={String(p.supplier || '').trim()} style={{ display: 'block', textAlign: 'left' }}>{supShort(p.supplier)}</span>])} />
       </div>
       <div style={{ padding: 6 }}>
         <Tbl empty="No bills." head={['Qty', 'Dis%', 'Date', 'Bill No', 'MRP']}
           rows={sales.map((s) => [n(s.qty), n(s.discount), dmy(s.bill_date), s.bill_no, n(s.mrp)])} />
+      </div>
+      <div style={{ padding: 6 }}>
+        <Tbl empty="No batches." head={['Exp', 'Stk', 'MRP', 'P.Age', 'S.Age']}
+          rows={batches.map((b) => [mon(b.expirydate), n(b.stock), n(b.mrp), n(ageDays(b.grndate)), n(ageDays(b.lastsaledate))])} />
       </div>
     </div>
   );
@@ -221,7 +229,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
   const nearExpiry = (dash?.batches || []).filter((b) => b.expirydate && new Date(b.expirydate).getTime() < soon && Number(b.stock) > 0).length;
 
   return (
-    <div style={{ padding: '6px 2px', minWidth: 1050 }}>
+    <div style={{ padding: '6px 2px', minWidth: 1100 }}>
       <div style={{ ...panel, padding: '8px 12px', marginBottom: 6, display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline' }}>
         <b style={{ fontSize: 15 }}>{item.product}</b>
         <span style={{ opacity: 0.8 }}>Code: {item.product_code}</span>
@@ -240,9 +248,9 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
         <div />
         <div style={{ background: SECTION.product, padding: '3px 8px' }}>PRODUCT <span style={{ float: 'right' }}>Unit &nbsp; Stock</span></div>
         <div style={{ background: SECTION.trend, padding: '3px 8px' }}>SALES TREND</div>
-        <div style={{ background: SECTION.batches, padding: '3px 8px' }}>BATCHES</div>
         <div style={{ background: SECTION.purchase, padding: '3px 8px' }}>PURCHASE HISTORY</div>
         <div style={{ background: SECTION.billing, padding: '3px 8px' }}>BILLING HISTORY</div>
+        <div style={{ background: SECTION.batches, padding: '3px 8px' }}>BATCHES</div>
       </div>
       {busy ? <p>Loading product details…</p> : null}
       {error ? <div role="alert" style={{ color: 'var(--ntm-error)' }}>{error}</div> : null}
@@ -251,7 +259,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
           rows={compact ? 4 : 6} best={best} />
       )) : null}
       <div style={{ fontSize: 11, opacity: 0.7 }}>
-        Chart: <span style={{ color: '#3b82f6' }}>■</span> purchase <span style={{ color: '#22c55e' }}>■</span> sale + transfer out <span style={{ color: '#ef4444' }}>■</span> stock (month-end; this month live). P.Age / S.Age = days since purchase / last sale. Net cost = rate less discount, spread over free qty; green = best of the stores' latest purchases, red = over 2% dearer.
+        Chart: <span style={{ color: '#3b82f6' }}>■</span> purchase <span style={{ color: '#22c55e' }}>■</span> sale + transfer out <span style={{ color: '#ef4444' }}>■</span> stock (month-end; this month live). P.Age / S.Age = days since purchase / last sale. Cost = PTR less discount, spread over free qty; green = best of the stores' latest purchases, red = over 2% dearer.
       </div>
     </div>
   );

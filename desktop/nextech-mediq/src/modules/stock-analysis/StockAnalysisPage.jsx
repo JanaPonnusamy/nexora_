@@ -6,8 +6,9 @@
 //
 // Codes in the file are the chosen store's product codes; a row without a
 // code is matched by exact product name. Every other column of the sheet is
-// shown as it is; columns after Instant Order Qty can be dragged into any
-// order or hidden. The list, typed quantities and column layout are kept per
+// shown as it is, after the Product column, in this default order: Packing,
+// Instant Order Qty (the edit box), the file's order qty, Low Rate, Supplier,
+// then the rest; any of them can be dragged into another order or hidden. The list, typed quantities and column layout are kept per
 // store in this PC's browser storage until Clear.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ExcelJS from 'exceljs';
@@ -17,7 +18,7 @@ import { apiPost } from '../../api/client.js';
 import { EmptyState } from '../../components/states/EmptyState.jsx';
 import { ProductStoreDetails } from '../supplier-stock/WarehouseReceiptsAnalysis.jsx';
 
-const SAVE_KEY = 'mediq.stockAnalysis.v2';
+const SAVE_KEY = 'mediq.stockAnalysis.v3';
 const WIDTH_KEY = 'mediq.stockAnalysis.listWidth';
 const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
 const n = (v) => (v === null || v === undefined || v === '' ? '-' : inr.format(Number(v)));
@@ -25,8 +26,18 @@ const n = (v) => (v === null || v === undefined || v === '' ? '-' : inr.format(N
 const norm = (h) => String(h || '').toLowerCase().replace(/[^a-z]/g, '');
 const CODE_HEADS = ['productcode', 'pcode', 'code', 'prodcode', 'itemcode'];
 const NAME_HEADS = ['productname', 'pname', 'product', 'name', 'itemname', 'item', 'description'];
-const QTY_HEADS = ['instantorderqty', 'instantqty', 'orderqty', 'qty', 'quantity', 'order'];
-const BASE_COLS = [{ key: 'stock', label: 'Stock' }, { key: 'mrp', label: 'MRP' }];
+// Only our own exported column refills the edit box; the file's order qty
+// stays a column of its own beside it.
+const QTY_HEADS = ['instantorderqty', 'instantqty'];
+const BASE_COLS = [{ key: 'qty', label: 'Instant Order Qty' }, { key: 'stock', label: 'Stock' }, { key: 'mrp', label: 'MRP' }];
+// Default layout after Product (owner 2026-12-22).
+const LEAD = [
+  (h) => h.includes('pack'),
+  'qty',
+  (h) => h.includes('order') || h.includes('qty'),
+  (h) => h.includes('lowrate') || h.includes('rate'),
+  (h) => h.includes('supplier') || h === 'sup',
+];
 
 function cellText(v) {
   if (v === null || v === undefined) return '';
@@ -122,9 +133,19 @@ function savedWidth() {
 function allCols(list) {
   return [...BASE_COLS, ...(list?.heads || []).map((h) => ({ key: `x:${h}`, label: h }))];
 }
-// The grid's movable columns in the user's order; new ones go to the end.
+function defaultOrder(cols) {
+  const excel = cols.filter((c) => c.key.startsWith('x:'));
+  const taken = new Set();
+  const lead = [];
+  for (const m of LEAD) {
+    const c = m === 'qty' ? cols.find((x) => x.key === 'qty') : excel.find((x) => !taken.has(x.key) && m(norm(x.label)));
+    if (c) { taken.add(c.key); lead.push(c); }
+  }
+  return [...lead, ...excel.filter((c) => !taken.has(c.key)), ...cols.filter((c) => !c.key.startsWith('x:') && !taken.has(c.key))];
+}
+// The grid's columns after Product in the user's order; new ones go to the end.
 function orderedCols(list) {
-  const cols = allCols(list);
+  const cols = defaultOrder(allCols(list));
   const order = list?.colOrder || [];
   return [...order.map((k) => cols.find((c) => c.key === k)).filter(Boolean), ...cols.filter((c) => !order.includes(c.key))];
 }
@@ -139,12 +160,12 @@ async function exportList(list, storeCode) {
   const cols = orderedCols(list).filter((c) => !(list.hidden || []).includes(c.key));
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Stock Analysis');
-  const heads = ['Product Code', 'Product Name', 'Instant Order Qty', ...cols.map((c) => c.label.trim())];
+  const heads = ['Product Code', 'Product Name', ...cols.map((c) => c.label.trim())];
   ws.addRow(heads).font = { bold: true };
   list.rows.forEach((r) => ws.addRow([
     r.product_code ?? r.excel.product_code, r.product_name || r.excel.product_name,
-    r.qty === '' || r.qty === undefined ? null : Number(r.qty),
     ...cols.map((c) => {
+      if (c.key === 'qty') return r.qty === '' || r.qty === undefined ? null : Number(r.qty);
       if (c.key === 'stock') return r.product_code == null ? null : Number(r.total_stock || 0);
       if (c.key === 'mrp') return r.mrp ?? null;
       return r.excel.extra?.[c.key.slice(2)] ?? '';
@@ -362,7 +383,7 @@ export function StockAnalysisPage() {
       {!tenantId ? (
         <EmptyState title="Select a tenant" description="Choose a tenant in the header." />
       ) : !list ? (
-        <EmptyState title="No product list" description="Load an Excel file with a Product Code or Product Name column. A Qty column, if present, fills Instant Order Qty." />
+        <EmptyState title="No product list" description="Load an Excel file with a Product Code or Product Name column. Columns start as Packing, Instant Order Qty, Order Qty, Low Rate, Supplier, then the rest." />
       ) : (
         <div style={{ display: 'flex', minHeight: 0, flex: 1, height: 'calc(100vh - 190px)' }}>
           <div ref={gridRef} onKeyDown={onGridKey} tabIndex={0} style={{ flex: `0 0 ${width}px`, overflow: 'auto', outline: 'none' }}>
@@ -370,9 +391,9 @@ export function StockAnalysisPage() {
               <thead>
                 <tr>
                   <th style={{ ...th, textAlign: 'left', cursor: 'default', minWidth: 200 }}>Product</th>
-                  <th style={{ ...th, cursor: 'default' }} title="Quantity to order now; saved on this PC and included in Export">Instant Order Qty</th>
                   {cols.map((c) => (
-                    <th key={c.key} style={{ ...th, cursor: 'grab' }} draggable title="Drag to move this column"
+                    <th key={c.key} style={{ ...th, cursor: 'grab', color: c.key === 'qty' ? '#16a34a' : undefined }} draggable
+                      title={c.key === 'qty' ? 'Quantity to order now; saved on this PC and included in Export. Drag to move.' : 'Drag to move this column'}
                       onDragStart={() => { dragCol.current = c.key; }} onDragOver={(e) => e.preventDefault()} onDrop={() => dropCol(c.key)}>
                       {c.label}
                     </th>
@@ -390,11 +411,12 @@ export function StockAnalysisPage() {
                         {r.product_code == null ? <b style={{ color: '#f59e0b', marginLeft: 6 }}>not found in {storeCode}</b> : null}
                       </div>
                     </td>
-                    <td style={td}>
-                      <input type="text" inputMode="decimal" value={r.qty ?? ''} onChange={(e) => setQty(i, e.target.value)}
-                        onFocus={() => setSelected(i)} style={{ width: 64, textAlign: 'right' }} aria-label={`Instant order qty for ${r.product_name || r.excel.product_name}`} />
-                    </td>
-                    {cols.map((c) => <td key={c.key} style={td}>{cellValue(r, c.key)}</td>)}
+                    {cols.map((c) => (c.key === 'qty' ? (
+                      <td key="qty" style={td}>
+                        <input type="text" inputMode="decimal" value={r.qty ?? ''} onChange={(e) => setQty(i, e.target.value)}
+                          onFocus={() => setSelected(i)} style={{ width: 64, textAlign: 'right' }} aria-label={`Instant order qty for ${r.product_name || r.excel.product_name}`} />
+                      </td>
+                    ) : <td key={c.key} style={td}>{cellValue(r, c.key)}</td>))}
                   </tr>
                 ))}
               </tbody>
