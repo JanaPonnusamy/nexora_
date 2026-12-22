@@ -75,6 +75,18 @@ const netCost = (p) => {
   if (!q || !r) return null;
   return (r * (1 - (Number(p.discount) || 0) / 100) * q) / (q + (Number(p.free) || 0));
 };
+// The words every store name starts with ("NATHAN MEDICALS"): a supplier
+// named so is the chain's own warehouse or branch, not a rate to compare.
+function internalPrefix(stores) {
+  const words = (stores || []).map((s) => String(s.store_name || '').toUpperCase().split(/\s+/).filter(Boolean)).filter((w) => w.length);
+  if (!words.length) return '';
+  const common = [];
+  for (let i = 0; i < Math.min(...words.map((w) => w.length)); i += 1) {
+    if (new Set(words.map((w) => w[i])).size !== 1) break;
+    common.push(words[0][i]);
+  }
+  return common.join(' ');
+}
 // At least half of a supplier's name, never under 12 characters.
 const supShort = (name) => {
   const s = String(name || '').trim();
@@ -339,13 +351,19 @@ export function ProductStoreDetails({ tenantId, item, compact = false, headerTar
   const ordered = useMemo(() => [...all].sort((a, b) => (a.store_code === 'NMW' ? -1 : b.store_code === 'NMW' ? 1 : 0)), [all]);
   const shown = compact ? ordered.filter((s) => s.store_match_status !== 'unresolved') : ordered;
   const notMatched = compact ? ordered.filter((s) => s.store_match_status === 'unresolved').map((s) => s.store_code) : [];
-  // Best landed cost among each store's latest purchase.
+  // Lowest landed cost of any purchase in the history shown (owner
+  // 2026-12-22: "cross check the purchase history lowest rate"), the chain's
+  // own warehouse/branches as supplier left out (their names share a prefix).
   const best = useMemo(() => {
+    const own = internalPrefix(all);
     let b = null;
-    for (const s of all) {
-      const p = (dash?.purchases || []).find((x) => x.store_id === s.store_id && netCost(x) !== null);
-      const c = p ? netCost(p) : null;
-      if (c !== null && (!b || c < b.cost)) b = { cost: c, store: s.store_code, supplier: String(p.supplier || '').trim(), date: p.grndate };
+    for (const p of dash?.purchases || []) {
+      const sup = String(p.supplier || '').trim();
+      if (own && sup.toUpperCase().startsWith(own)) continue;
+      const c = netCost(p);
+      if (c !== null && (!b || c < b.cost)) {
+        b = { cost: c, store: all.find((s) => s.store_id === p.store_id)?.store_code || p.store_code, supplier: sup, date: p.grndate };
+      }
     }
     return b;
   }, [all, dash]);
@@ -364,7 +382,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false, headerTar
         <span>Stock: <b>{n(totalStock)}</b></span>
         <span>Last purchase: {dmy(lastGrn)}</span>
         <span>Near expiry: {nearExpiry}</span>
-        {best ? <span>Best cost: <b style={{ color: 'var(--sa-good)' }}>{money(best.cost)}</b> at {best.store} · <span style={{ color: SUP_INK }}>{best.supplier}</span> · {dmy(best.date)}</span> : null}
+        {best ? <span>Lowest bought: <b style={{ color: 'var(--sa-good)' }}>{money(best.cost)}</b> at {best.store} · <span style={{ color: SUP_INK }}>{best.supplier}</span> · {dmy(best.date)}</span> : null}
         {notMatched.length ? <span style={{ opacity: 0.7 }}>Not in {notMatched.join(', ')}</span> : null}
         {item.received !== undefined ? (
           <span style={{ opacity: 0.8 }}>RG received <b>{n(item.received)}</b> · sent <b>{n(item.despatched)}</b> · cover <b>{item.cover_days ?? '-'}</b> d</span>
@@ -406,7 +424,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false, headerTar
         )) : null}
       </div>
       <div style={{ fontSize: 11, color: 'var(--sa-muted)' }}>
-        Chart: <span style={{ color: '#3b82f6' }}>■</span> purchase <span style={{ color: '#22c55e' }}>■</span> sale + transfer out <span style={{ color: '#ef4444' }}>■</span> stock (month-end; this month live). P.Age / S.Age = days since purchase / last sale. Cost = PTR less discount, spread over free qty; green = best of the stores' latest purchases, red = over 2% dearer.
+        Chart: <span style={{ color: '#3b82f6' }}>■</span> purchase <span style={{ color: '#22c55e' }}>■</span> sale + transfer out <span style={{ color: '#ef4444' }}>■</span> stock (month-end; this month live). P.Age / S.Age = days since purchase / last sale. Cost = PTR less discount, spread over free qty; green = the lowest bought (own warehouse/branches left out), orange = up to 2% dearer, red = more.
       </div>
     </div>
   );

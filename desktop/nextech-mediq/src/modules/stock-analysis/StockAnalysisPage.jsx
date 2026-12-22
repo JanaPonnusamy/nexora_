@@ -39,6 +39,7 @@ const BASE_COLS = [
   { key: 'qty', label: 'Instant Order Qty' },
   { key: 'engine', label: 'AI Qty' },
   { key: 'class', label: 'AI Label' },
+  { key: 'hist', label: 'History Low' },
   { key: 'stock', label: 'Stock' },
   { key: 'mrp', label: 'MRP' },
 ];
@@ -53,6 +54,7 @@ const LEAD = [
   'engine',
   'class',
   ['lowestrate', 'lowrate', 'rate'],
+  'hist',
   'mrp',
   ['lowestsupplier', 'supplier'],
 ];
@@ -62,6 +64,7 @@ function inkOf(c) {
   if (c.key === 'qty') return INK.qty;
   if (c.key === 'engine') return INK.engine;
   if (c.key === 'mrp') return INK.mrp;
+  if (c.key === 'hist') return INK.rate;
   if (c.key === 'stock') return INK.stock;
   const h = norm(c.label);
   if (h.includes('supplier')) return INK.supplier;
@@ -86,6 +89,7 @@ const colWidth = (c) => {
   if (c.key === 'qty') return 58;
   if (c.key === 'engine') return 60;
   if (c.key === 'class') return 104;
+  if (c.key === 'hist') return 66;
   if (c.key === 'stock' || c.key === 'mrp') return 52;
   const h = norm(c.label);
   if (h.includes('supplier')) return 170;
@@ -115,6 +119,7 @@ function shortLabel(label) {
   if (h === 'ailabel') return 'AI Label';
   if (h === 'lowestrate') return 'Low Rate';
   if (h === 'lowestsupplier') return 'Low Supplier';
+  if (h === 'historylow') return 'Hist Low';
   return String(label).replace(/\s*\(.*\)\s*$/, '').trim() || label;
 }
 const NAME_WIDTH = 170;
@@ -126,9 +131,20 @@ const LABEL_FILTERS = [
 ];
 const SHOW_FILTERS = [
   ['all', 'Show: all rows'], ['unchecked', 'Not checked'], ['checked', 'Checked'], ['ordered', 'Order > 0'],
-  ['ai_more', 'AI qty above Order'], ['ai_less', 'AI qty below Order'], ['ai_zero', 'AI 0, Order > 0'],
+  ['rate_high', 'Low Rate above history'], ['ai_more', 'AI qty above Order'], ['ai_less', 'AI qty below Order'], ['ai_zero', 'AI 0, Order > 0'],
 ];
 const supplierHead = (list) => pickHead(list?.heads || [], ['lowestsupplier', 'supplier']);
+const rateHead = (list) => pickHead(list?.heads || [], ['lowestrate', 'lowrate']);
+// The file's low rate against the lowest rate bought in 6 months (owner
+// 2026-12-22: "cross check the purchase history lowest rate"): at or under it
+// green, up to 2% over orange, more red.
+function rateCheck(rate, hist) {
+  const v = Number(String(rate ?? '').replace(/,/g, ''));
+  if (!hist || !(v > 0) || !(hist.cost > 0)) return null;
+  const over = (v - hist.cost) / hist.cost;
+  return { over, ink: over <= 0.005 ? 'var(--sa-good)' : over > 0.02 ? 'var(--sa-bad)' : 'var(--sa-mid)' };
+}
+const histText = (h) => (h ? `Lowest bought in 6 months: ${h.cost} from ${h.supplier} at ${h.store_code} on ${h.date}` : 'No supplier purchase in 6 months');
 
 function cellText(v) {
   if (v === null || v === undefined) return '';
@@ -247,8 +263,15 @@ function defaultOrder(cols) {
 // The grid's columns after Product in the user's order; new ones go to the end.
 function orderedCols(list) {
   const cols = defaultOrder(allCols(list));
-  const order = list?.colOrder || [];
-  return [...order.map((k) => cols.find((c) => c.key === k)).filter(Boolean), ...cols.filter((c) => !order.includes(c.key))];
+  const order = (list?.colOrder || []).filter((k) => cols.some((c) => c.key === k));
+  if (!order.length) return cols;
+  const out = order.map((k) => cols.find((c) => c.key === k));
+  cols.forEach((c, i) => {
+    if (order.includes(c.key)) return;
+    const after = i > 0 ? out.findIndex((x) => x.key === cols[i - 1].key) : -1;
+    out.splice(after + 1, 0, c);
+  });
+  return out;
 }
 function cellValue(r, key) {
   if (key === 'stock') return r.product_code == null ? '-' : n(r.total_stock);
@@ -271,6 +294,7 @@ async function exportList(list, storeCode, plans = {}) {
       if (c.key === 'mrp') return r.mrp ?? null;
       if (c.key === 'engine') return plans[r.product_code]?.order_qty ?? null;
       if (c.key === 'class') return plans[r.product_code]?.label ?? '';
+      if (c.key === 'hist') return plans[r.product_code]?.hist_low?.cost ?? null;
       return r.excel.extra?.[c.key.slice(2)] ?? '';
     }),
   ]));
@@ -451,6 +475,7 @@ export function StockAnalysisPage() {
   const cols = useMemo(() => orderedCols(list).filter((c) => !(list?.hidden || []).includes(c.key)), [list]);
   const needle = search.trim().toLowerCase();
   const supHead = supplierHead(list);
+  const rHead = rateHead(list);
   const supOf = (r) => String(r.excel.extra?.[supHead] ?? '').trim();
   const supOptions = useMemo(() => {
     const count = new Map();
@@ -474,6 +499,10 @@ export function StockAnalysisPage() {
       if (showFilter === 'all') return true;
       if (showFilter === 'checked') return !!r.checked;
       if (showFilter === 'unchecked') return !r.checked;
+      if (showFilter === 'rate_high') {
+        const chk = rateCheck(r.excel.extra?.[rHead], plans[r.product_code]?.hist_low);
+        return !!chk && chk.over > 0.005;
+      }
       const q = Number(r.qty) || 0;
       if (showFilter === 'ordered') return q > 0;
       const ai = plans[r.product_code]?.order_qty;
@@ -482,7 +511,7 @@ export function StockAnalysisPage() {
       if (showFilter === 'ai_less') return ai < q;
       return showFilter === 'ai_zero' && ai === 0 && q > 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }), [list, needle, supFilter, supHead, labelFilter, showFilter, plans]);
+    }), [list, needle, supFilter, supHead, rHead, labelFilter, showFilter, plans]);
   const filtering = !!(needle || supFilter || labelFilter !== 'all' || showFilter !== 'all');
   const current = list?.rows?.[selected];
   const unmatched = (list?.rows || []).filter((r) => r.product_code == null).length;
@@ -779,8 +808,26 @@ export function StockAnalysisPage() {
                           if (c.key === 'class') {
                             return <td key="class">{missing ? '-' : <EngineChip plan={plans[r.product_code]} small />}</td>;
                           }
+                          if (c.key === 'hist') {
+                            const h = plans[r.product_code]?.hist_low;
+                            return (
+                              <td key="hist" className="ow-num" title={histText(h)} style={{ color: INK.rate, fontWeight: 600 }}>
+                                {missing ? '-' : plans[r.product_code] ? (h ? n(h.cost) : '-') : '…'}
+                              </td>
+                            );
+                          }
                           const text = norm(c.label).includes('supplier');
                           const v = cellValue(r, c.key);
+                          if (rHead && c.key === `x:${rHead}`) {
+                            const h = plans[r.product_code]?.hist_low;
+                            const chk = rateCheck(v, h);
+                            return (
+                              <td key={c.key} className="ow-num" style={{ color: chk?.ink || inkOf(c), fontWeight: 700 }}
+                                title={chk ? `${v} is ${chk.over > 0 ? `${(chk.over * 100).toFixed(1)}% above` : 'at or below'} the lowest bought.\n${histText(h)}` : String(v)}>
+                                {v}{chk && chk.over > 0.02 ? ' ▲' : ''}
+                              </td>
+                            );
+                          }
                           return <td key={c.key} className={text ? undefined : 'ow-num'} title={String(v)} style={{ color: inkOf(c), fontWeight: inkOf(c) ? 600 : undefined }}>{v}</td>;
                         })}
                       </tr>

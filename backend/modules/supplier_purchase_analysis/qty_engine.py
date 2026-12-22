@@ -46,7 +46,13 @@ rounded to a box step (10 below 50, 50 below 300, then 100) -- up for a fast
 mover, to the nearest step otherwise. When the warehouse's usual purchase lot
 (the most common of its last purchases, 10 or more) is close, that lot's
 multiple is taken instead: up to 25% more for a fast mover, within 15%
-either way for the rest."""
+either way for the rest.
+
+Lowest rate in history (owner 2026-12-22: "why this rate here, cross check
+the purchase history lowest rate, for all products"): each plan carries
+hist_low, the lowest landed cost (PTR less discount, spread over free qty)
+of any supplier purchase (IV) in HIST_DAYS across the source and every
+matched store -- the chain's own warehouse/branches as supplier left out."""
 
 import math
 import threading
@@ -67,6 +73,7 @@ PLAN_TTL = 10 * 60
 BOX_MIN = 10                 # below this the order is kept as it is
 LOT_FAST_UP = 0.25           # a fast mover may go up to the purchase lot by this much
 LOT_NEAR = 0.15              # others snap to the purchase lot within this
+HIST_DAYS = 180
 
 LABELS = {
     "FAST": "Fast mover",
@@ -277,6 +284,7 @@ def _stores(tenant_id):
         cur = conn.cursor()
         cur.execute(
             """SELECT CAST(store_id AS VARCHAR(36)) AS store_id, RTRIM(store_code) AS store_code,
+                      RTRIM(ISNULL(store_name, '')) AS store_name,
                       CAST(ISNULL(is_warehouse, 0) AS INT) AS is_warehouse
                  FROM dbo.stores WHERE tenant_id = ? AND ISNULL(is_active, 1) = 1
                 ORDER BY ISNULL(store_order, 999), store_code""", tenant_id)
@@ -354,6 +362,41 @@ def _lots(tenant_id, store_id, codes, today):
     return out
 
 
+def _hist_low(tenant_id, pairs, today, internal_prefix):
+    """{(STORE_ID, code): {cost, ptr, supplier, date}}: the lowest landed cost
+    of a supplier purchase in HIST_DAYS for each pair."""
+    from modules.rate_analysis.service import net_rate
+    pairs = sorted({(str(sid), int(c)) for sid, c in pairs})
+    if not pairs:
+        return {}
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        _load_codes(cur, pairs)
+        cur.execute(
+            """SELECT CAST(t.store_id AS VARCHAR(36)), t.ProductCode, t.purchaseprice, ISNULL(t.ProductDiscPercent, 0),
+                      t.stockreceived, ISNULL(t.FreeQty, 0), t.grndate,
+                      RTRIM(COALESCE(sp.suppliername, CAST(t.SupplierCode AS VARCHAR(50))))
+                 FROM #rc r
+                 JOIN sync.PurchaseTrans t ON t.store_id = r.store_id AND t.ProductCode = r.ProductCode
+                 LEFT JOIN sync.Suppliers sp ON sp.store_id = t.store_id AND sp.suppliercode = t.SupplierCode
+                WHERE t.tenant_id = ? AND t.InvoiceSeries = 'IV' AND t.grndate >= ?
+                  AND t.purchaseprice > 0 AND t.stockreceived > 0""",
+            tenant_id, today - timedelta(days=HIST_DAYS))
+        out = {}
+        for sid, code, ptr, disc, qty, free, grn, sup in cur.fetchall():
+            if internal_prefix and (sup or "").upper().startswith(internal_prefix):
+                continue
+            cost = net_rate(ptr, disc, qty, free)
+            key = (sid.upper(), int(code))
+            if key not in out or cost < out[key]["cost"]:
+                out[key] = {"cost": round(cost, 2), "ptr": float(ptr), "supplier": sup,
+                            "date": grn.strftime("%Y-%m-%d") if grn else None}
+    finally:
+        conn.close()
+    return out
+
+
 def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
     """{code: plan} for the source store's product codes."""
     codes = sorted({int(c) for c in codes if str(c).strip()})
@@ -390,6 +433,12 @@ def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
         lots = _lots(tenant_id, source_store_id, codes, date.today()) if src_is_wh else {}
     except Exception:
         lots = {}
+    try:
+        from modules.rate_analysis.service import _internal_prefix
+        lows = _hist_low(tenant_id, pairs, date.today(), _internal_prefix(stores))
+    except Exception:
+        lows = {}
+    code_of = {s["store_id"].upper(): s["store_code"] for s in stores}
     result = {}
     for c in codes:
         own = figs.get((src, c), {})
@@ -424,6 +473,13 @@ def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
         plan = plan_product(rows, 0, 1, cover, wh)
         plan["units_per_pack"] = per_pack
         plan["need_qty"] = plan["order_qty"]
+        hist = None
+        keys = [(src, c)] + [(sid, int(m["product_code"])) for sid, m in (matches.get(c) or {}).items()]
+        for k in keys:
+            h = lows.get(k)
+            if h and (hist is None or h["cost"] < hist["cost"]):
+                hist = {**h, "store_code": code_of.get(k[0], "?")}
+        plan["hist_low"] = hist
         if src_is_wh and plan["order_qty"] > 0:
             lot = lots.get(c)
             plan["lot"] = lot
