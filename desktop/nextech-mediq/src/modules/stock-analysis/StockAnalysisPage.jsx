@@ -21,7 +21,7 @@ import { ProductStoreDetails, loadProductDetail, productDetailCached } from '../
 import '../procurement-workspace/procurementWorkspace.css';
 
 const SAVE_KEY = 'mediq.stockAnalysis.v3';
-const WIDTH_KEY = 'mediq.stockAnalysis.listWidth';
+const WIDTH_KEY = 'mediq.stockAnalysis.listWidth2';
 const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
 const n = (v) => (v === null || v === undefined || v === '' ? '-' : inr.format(Number(v)));
 
@@ -52,17 +52,27 @@ const pickHead = (labels, words) => {
 // The edit box starts at the file's order qty when that is a plain number
 // (owner: "input box default value = TOTAL ORDER QTY").
 const qtyOf = (v) => (/^\d+(\.\d+)?$/.test(String(v ?? '').trim()) ? String(v).trim() : '');
+// Narrow columns so Product, Pack, the box, Total qty, Low rate and Low
+// supplier fit the list without scrolling (owner 2026-12-22).
 const colWidth = (c) => {
-  if (c.key === 'qty') return 74;
-  if (c.key === 'stock' || c.key === 'mrp') return 62;
+  if (c.key === 'qty') return 64;
+  if (c.key === 'stock' || c.key === 'mrp') return 56;
   const h = norm(c.label);
-  if (h.includes('supplier')) return 170;
-  if (h.includes('pack')) return 52;
-  if (h.includes('rate')) return 66;
-  if (h.includes('qty') || h.includes('order')) return 82;
-  return Math.min(110, Math.max(58, c.label.length * 7));
+  if (h.includes('supplier')) return 150;
+  if (h.includes('pack')) return 44;
+  if (h.includes('rate')) return 60;
+  if (h.includes('qty') || h.includes('order')) return 66;
+  return Math.min(100, Math.max(56, shortLabel(c.label).length * 7));
 };
-const NAME_WIDTH = 250;
+// Short header text; the full name is the header's tooltip.
+function shortLabel(label) {
+  const h = norm(label);
+  if (h.startsWith('totalorderqty')) return 'Total Qty';
+  if (h === 'lowestrate') return 'Low Rate';
+  if (h === 'lowestsupplier') return 'Low Supplier';
+  return String(label).replace(/\s*\(.*\)\s*$/, '').trim() || label;
+}
+const NAME_WIDTH = 210;
 const PREFETCH_WORKERS = 3;
 
 function cellText(v) {
@@ -153,7 +163,7 @@ function save(all) {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(all)); } catch { /* storage full or blocked: the list still works this session */ }
 }
 function savedWidth() {
-  try { return Number(localStorage.getItem(WIDTH_KEY)) || 620; } catch { return 620; }
+  try { return Number(localStorage.getItem(WIDTH_KEY)) || 680; } catch { return 680; }
 }
 
 function allCols(list) {
@@ -238,7 +248,18 @@ export function StockAnalysisPage() {
   const dragCol = useRef(null);
 
   useEffect(() => {
-    setList(storeId ? loadSaved()[storeId] || null : null);
+    let saved = storeId ? loadSaved()[storeId] || null : null;
+    if (saved && !saved.qtyFilled) {
+      const head = pickHead(saved.heads || [], LEAD[2]);
+      saved = {
+        ...saved, qtyFilled: true,
+        rows: saved.rows.map((r) => (r.qty === '' || r.qty == null ? { ...r, qty: head ? qtyOf(r.excel?.extra?.[head]) : '' } : r)),
+      };
+      const all = loadSaved();
+      all[storeId] = saved;
+      save(all);
+    }
+    setList(saved);
     setSelected(-1);
     setError('');
   }, [storeId]);
@@ -265,7 +286,7 @@ export function StockAnalysisPage() {
     // A layout belongs to its sheet: another sheet starts from the default.
     const same = prev && prev.fileName === fileName && prev.sheet === sheet;
     keep({
-      fileName, sheets: book.sheets, sheet, heads, rows,
+      fileName, sheets: book.sheets, sheet, heads, rows, qtyFilled: true,
       colOrder: same ? prev.colOrder || [] : [], hidden: same ? prev.hidden || [] : [], loadedAt: new Date().toISOString(),
     });
     setSelected(rows.findIndex((r) => r.product_code != null));
@@ -460,9 +481,9 @@ export function StockAnalysisPage() {
                       return (
                         <th key={c.key} className={text ? undefined : 'ow-num'} draggable
                           style={{ cursor: 'grab', color: c.key === 'qty' ? 'var(--nx-success-ink, #15803d)' : undefined }}
-                          title={c.key === 'qty' ? "Quantity to order now: starts at the file's order qty, saved on this PC and included in Export. Drag to move." : `${c.label} - drag to move`}
+                          title={c.key === 'qty' ? "Quantity to order now: starts at the file's total order qty, saved on this PC and included in Export. Drag to move." : `${c.label} - drag to move`}
                           onDragStart={() => { dragCol.current = c.key; }} onDragOver={(e) => e.preventDefault()} onDrop={() => dropCol(c.key)}>
-                          {c.key === 'qty' ? 'Order Qty' : c.label}
+                          {c.key === 'qty' ? 'Order Qty' : shortLabel(c.label)}
                         </th>
                       );
                     })}
