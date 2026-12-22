@@ -3,7 +3,7 @@
 // product/stock, a 4-month trend chart, batches, purchase history and billing
 // history. Data = /supplier-stock-analysis/products/{code}/dashboard (all
 // stores, mapped), plus the warehouse "sent" figures from the RG analysis row.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { apiGet } from '../../api/client.js';
 
 const TIMEOUT = 240000;
@@ -114,27 +114,54 @@ function Trend({ rows, count = 4, wide = false }) {
   });
   rows = filled;
   const bars = (r) => [
-    { v: (r.purchase_qty || 0) + (r.transfer_in_qty || 0), c: '#3b82f6', t: 'Purchase' },
-    { v: (r.sale_qty || 0) + (r.transfer_out_qty || 0), c: '#22c55e', t: 'Sale + transfer out' },
-    { v: r.stock || 0, c: '#ef4444', t: 'Stock' },
+    { v: (r.purchase_qty || 0) + (r.transfer_in_qty || 0), c: '#3b82f6', hi: '#93c5fd', k: 'p', t: 'Purchase' },
+    { v: (r.sale_qty || 0) + (r.transfer_out_qty || 0), c: '#16a34a', hi: '#86efac', k: 's', t: 'Sale + transfer out' },
+    { v: r.stock || 0, c: '#dc2626', hi: '#fca5a5', k: 'k', t: 'Stock' },
   ];
   const data = months.map((m) => ({ m, b: bars(rows.find((r) => r.month === m) || {}) }));
   const max = Math.max(1, ...data.flatMap((d) => d.b.map((x) => x.v)));
-  const W = wide ? 560 : 250; const H = 92; const gw = W / data.length; const bw = Math.min(wide ? 24 : 14, (gw - 8) / 3);
+  // Glossy bars (owner 2026-12-22: "more modern, shine"): a light-to-deep
+  // gradient, a soft glow, rounded tops, faint guide lines and month names.
+  const uid = useId().replace(/:/g, '');
+  const W = wide ? 560 : 250; const H = 92; const gw = W / data.length; const bw = Math.min(wide ? 24 : 14, (gw - 10) / 3);
+  const monthName = (m) => {
+    const [y, mm] = String(m).split('-');
+    return `${new Date(Number(y), Number(mm) - 1, 1).toLocaleString('en-US', { month: 'short' })} ${String(y).slice(2)}`;
+  };
   return (
     <svg width="100%" height={wide ? '100%' : undefined} viewBox={`0 0 ${W} ${H + 16}`} role="img" aria-label={`${count}-month stock, purchase and sale`}>
+      <defs>
+        {data[0]?.b.map((x) => (
+          <linearGradient key={x.k} id={`${uid}${x.k}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={x.hi} />
+            <stop offset="55%" stopColor={x.c} />
+            <stop offset="100%" stopColor={x.c} stopOpacity="0.55" />
+          </linearGradient>
+        ))}
+        <filter id={`${uid}glow`} x="-30%" y="-30%" width="160%" height="160%">
+          <feGaussianBlur stdDeviation="1.6" result="b" />
+          <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+        </filter>
+      </defs>
+      {[0.25, 0.5, 0.75, 1].map((f) => (
+        <line key={f} x1="0" x2={W} y1={H - f * (H - 12)} y2={H - f * (H - 12)} stroke="#ffffff" strokeOpacity="0.07" strokeDasharray="2 3" />
+      ))}
+      <line x1="0" x2={W} y1={H} y2={H} stroke="#94a3b8" strokeOpacity="0.35" />
       {data.map((d, i) => (
         <g key={d.m} transform={`translate(${i * gw + (gw - bw * 3) / 2},0)`}>
           {d.b.map((x, j) => {
             const h = Math.max(x.v ? 2 : 0, (x.v / max) * (H - 12));
             return (
               <g key={x.t}>
-                <rect x={j * bw} y={H - h} width={bw - 1} height={h} fill={x.c}><title>{`${d.m} ${x.t}: ${n(x.v)}`}</title></rect>
-                {x.v ? <text x={j * bw + bw / 2} y={H - h - 2} fontSize="8" textAnchor="middle" fill="#e6f1f5">{n(x.v)}</text> : null}
+                <rect x={j * bw + 0.5} y={H - h} width={bw - 2} height={h} rx={Math.min(3, (bw - 2) / 2)}
+                  fill={`url(#${uid}${x.k})`} filter={`url(#${uid}glow)`}>
+                  <title>{`${monthName(d.m)} ${x.t}: ${n(x.v)}`}</title>
+                </rect>
+                {x.v ? <text x={j * bw + bw / 2} y={H - h - 2.5} fontSize={wide ? 7.5 : 7} fontWeight="600" textAnchor="middle" fill={x.hi}>{n(x.v)}</text> : null}
               </g>
             );
           })}
-          <text x={(bw * 3) / 2} y={H + 11} fontSize="8" textAnchor="middle" fill="#94a3b8">{d.m}</text>
+          <text x={(bw * 3) / 2} y={H + 11} fontSize="8" fontWeight="600" textAnchor="middle" fill="#cbd5e1">{monthName(d.m)}</text>
         </g>
       ))}
     </svg>

@@ -21,7 +21,7 @@ import { ProductStoreDetails, loadProductDetail, productDetailCached } from '../
 import '../procurement-workspace/procurementWorkspace.css';
 
 const SAVE_KEY = 'mediq.stockAnalysis.v3';
-const WIDTH_KEY = 'mediq.stockAnalysis.listWidth3';
+const WIDTH_KEY = 'mediq.stockAnalysis.listWidth4';
 const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
 const n = (v) => (v === null || v === undefined || v === '' ? '-' : inr.format(Number(v)));
 
@@ -69,15 +69,27 @@ const qtyOf = (v) => (/^\d+(\.\d+)?$/.test(String(v ?? '').trim()) ? String(v).t
 // Narrow columns so Product, Pack, the box, Total qty, Low rate and Low
 // supplier fit the list without scrolling (owner 2026-12-22).
 const colWidth = (c) => {
-  if (c.key === 'qty') return 64;
-  if (c.key === 'stock' || c.key === 'mrp') return 56;
+  if (c.key === 'qty') return 58;
+  if (c.key === 'stock' || c.key === 'mrp') return 52;
   const h = norm(c.label);
-  if (h.includes('supplier')) return 190;
-  if (h.includes('pack')) return 44;
-  if (h.includes('rate')) return 60;
-  if (h.includes('qty') || h.includes('order')) return 66;
-  return Math.min(100, Math.max(56, shortLabel(c.label).length * 7));
+  if (h.includes('supplier')) return 170;
+  if (h.includes('pack')) return 40;
+  if (h.includes('rate')) return 56;
+  if (h.includes('qty') || h.includes('order')) return 58;
+  return Math.min(90, Math.max(52, shortLabel(c.label).length * 6.5));
 };
+const SNO_WIDTH = 40;
+// The list starts wide enough to show every column up to the supplier.
+function defaultListWidth(cols) {
+  let w = SNO_WIDTH + NAME_WIDTH + 24;
+  for (const c of cols) {
+    w += colWidth(c);
+    if (norm(c.label).includes('supplier')) break;
+  }
+  return Math.round(w);
+}
+// Tighter cells than the Procurement grid's 8px, so more columns fit.
+const GRID_CSS = '.ow-screen table.sa-grid > tbody > tr > td, .ow-screen table.sa-grid > thead > tr > th { padding: 1px 5px !important; }';
 // Short header text; the full name is the header's tooltip.
 function shortLabel(label) {
   const h = norm(label);
@@ -86,7 +98,7 @@ function shortLabel(label) {
   if (h === 'lowestsupplier') return 'Low Supplier';
   return String(label).replace(/\s*\(.*\)\s*$/, '').trim() || label;
 }
-const NAME_WIDTH = 190;
+const NAME_WIDTH = 170;
 const PREFETCH_WORKERS = 3;
 
 function cellText(v) {
@@ -177,7 +189,7 @@ function save(all) {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(all)); } catch { /* storage full or blocked: the list still works this session */ }
 }
 function savedWidth() {
-  try { return Number(localStorage.getItem(WIDTH_KEY)) || 760; } catch { return 760; }
+  try { return Number(localStorage.getItem(WIDTH_KEY)) || 0; } catch { return 0; }
 }
 
 function allCols(list) {
@@ -389,7 +401,7 @@ export function StockAnalysisPage() {
   function startResize(e) {
     e.preventDefault();
     const x0 = e.clientX;
-    const w0 = width;
+    const w0 = width || defaultListWidth(cols);
     let w = w0;
     const onMove = (ev) => { w = Math.min(1400, Math.max(320, w0 + ev.clientX - x0)); setWidth(w); };
     const onUp = () => {
@@ -479,11 +491,13 @@ export function StockAnalysisPage() {
         <EmptyState title="No product list" description="Load an Excel file with a Product Code or Product Name column. Columns start as Packing, Instant Order Qty, Order Qty, Low Rate, Supplier, then the rest." />
       ) : (
         <div style={{ display: 'flex', minHeight: 0, flex: 1, height: 'calc(100vh - 190px)' }}>
-          <div className="ow-screen" style={{ flex: `0 0 ${width}px`, minWidth: 0 }}>
+          <style>{GRID_CSS}</style>
+          <div className="ow-screen" style={{ flex: `0 0 ${width || defaultListWidth(cols)}px`, minWidth: 0 }}>
             <div className="ow-grid" ref={gridRef} onKeyDown={onGridKey} tabIndex={0} style={{ outline: 'none' }}>
-              <table className="ow-fixed">
+              <table className="ow-fixed sa-grid"
+                style={{ tableLayout: 'fixed', width: `${SNO_WIDTH + NAME_WIDTH + cols.reduce((t, c) => t + colWidth(c), 0)}px` }}>
                 <colgroup>
-                  <col style={{ width: '44px' }} />
+                  <col style={{ width: `${SNO_WIDTH}px` }} />
                   <col style={{ width: `${NAME_WIDTH}px` }} />
                   {cols.map((c) => <col key={c.key} style={{ width: `${colWidth(c)}px` }} />)}
                 </colgroup>
@@ -522,7 +536,7 @@ export function StockAnalysisPage() {
                             return (
                               <td key="qty" className="ow-num">
                                 <input className="ow-qty" type="text" inputMode="decimal" value={r.qty ?? ''} onChange={(e) => setQty(i, e.target.value)}
-                                  onFocus={(e) => { setSelected(i); e.target.select(); }} style={{ width: 56, color: INK.qty, fontWeight: 700 }}
+                                  onFocus={(e) => { setSelected(i); e.target.select(); }} style={{ width: 48, color: INK.qty, fontWeight: 700 }}
                                   aria-label={`Order qty for ${name}`} />
                               </td>
                             );
