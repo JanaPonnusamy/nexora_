@@ -296,6 +296,7 @@ export function StockAnalysisPage() {
   const [width, setWidth] = useState(savedWidth);
   const fileRef = useRef(null);
   const bookRef = useRef(null); // { file, book } of the file opened this session
+  const [headerEl, setHeaderEl] = useState(null);
   const gridRef = useRef(null);
   const dragCol = useRef(null);
 
@@ -588,7 +589,10 @@ export function StockAnalysisPage() {
       ) : !list ? (
         <EmptyState title="No product list" description="Load an Excel file with a Product Code or Product Name column. Columns start as Packing, Instant Order Qty, Order Qty, Low Rate, Supplier, then the rest." />
       ) : (
-        <div style={{ display: 'flex', minHeight: 0, flex: 1, height: 'calc(100vh - 190px)' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, height: 'calc(100vh - 190px)', minHeight: 0 }}>
+        {/* the picked product's bar, full width above the list (owner 2026-12-22) */}
+        <div ref={setHeaderEl} style={{ flex: '0 0 auto' }} />
+        <div style={{ display: 'flex', minHeight: 0, flex: 1 }}>
           <style>{GRID_CSS + SA_THEME_CSS}</style>
           <div className="ow-screen" style={{ flex: `0 0 ${width || defaultListWidth(cols)}px`, minWidth: 0 }}>
             <div className="ow-grid" ref={gridRef} onKeyDown={onGridKey} tabIndex={0} style={{ outline: 'none' }}>
@@ -668,11 +672,11 @@ export function StockAnalysisPage() {
           </div>
           <div role="separator" aria-orientation="vertical" title="Drag to resize" onMouseDown={startResize}
             style={{ flex: '0 0 6px', cursor: 'col-resize', background: 'var(--ntm-border, #cbd5e1)', margin: '0 4px', borderRadius: 3 }} />
-          <div style={{ flex: 1, minWidth: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
+          <div style={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', display: 'flex', flexDirection: 'column' }}>
             {current && current.product_code != null ? (
               <>
-                <div style={{ flex: '1 1 auto', minHeight: 420 }}>
-                  <ProductStoreDetails tenantId={tenantId} compact
+                <div style={{ flex: '1 1 auto', minHeight: 0 }}>
+                  <ProductStoreDetails tenantId={tenantId} compact headerTarget={headerEl}
                     item={{ product: current.product_name, product_code: current.product_code, wh_store_id: storeId }} />
                 </div>
                 {/* one line under the store rows (owner: it wasted space on top) */}
@@ -684,6 +688,7 @@ export function StockAnalysisPage() {
               <EmptyState title="Pick a product" description={current ? `This row was not found in ${storeCode}.` : 'Select a product on the left (arrow keys move).'} />
             )}
           </div>
+        </div>
         </div>
       )}
     </PageLayout>

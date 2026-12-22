@@ -4,6 +4,7 @@
 // history. Data = /supplier-stock-analysis/products/{code}/dashboard (all
 // stores, mapped), plus the warehouse "sent" figures from the RG analysis row.
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { apiGet } from '../../api/client.js';
 
 const TIMEOUT = 240000;
@@ -244,7 +245,7 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false, show
   };
   const unit = store.unit_description || (store.sale_unit ? `${store.sale_unit}` : '-');
   return (
-    <div style={{ ...panel, display: 'grid', gridTemplateColumns: gridOf(show), borderLeft: `3px solid ${color}`, marginBottom: fill ? 0 : 6, minHeight: 112, ...(fill ? { flex: '1 0 auto' } : null) }}>
+    <div style={{ ...panel, display: 'grid', gridTemplateColumns: gridOf(show), borderLeft: `3px solid ${color}`, marginBottom: fill ? 0 : 6, minHeight: fill ? 0 : 112, ...(fill ? { flex: '1 1 0', minHeight: 0, overflow: 'hidden' } : null) }}>
       <div style={{ writingMode: 'vertical-rl', textOrientation: 'upright', letterSpacing: 2, fontWeight: 700, color, textAlign: 'center', padding: '4px 0' }}>
         {store.store_code}
       </div>
@@ -293,7 +294,9 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false, show
 // One RG product across every store. `item` is a /supplier-purchase-analysis row.
 // compact (Stock Analysis): fewer history lines and no rows for stores the
 // product was not matched in, so every store fits on one screen.
-export function ProductStoreDetails({ tenantId, item, compact = false }) {
+// headerTarget: a DOM node outside the panel for the product bar (Stock
+// Analysis puts it above the list so the store rows need no scrolling).
+export function ProductStoreDetails({ tenantId, item, compact = false, headerTarget = null }) {
   const [dash, setDash] = useState(null);
   // Stock Analysis hides billing and batches by default (owner 2026-12-22);
   // the choice is kept on this PC. Supplier Stock always shows everything.
@@ -343,9 +346,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
   const soon = Date.now() + 180 * 86400000;
   const nearExpiry = (dash?.batches || []).filter((b) => b.expirydate && new Date(b.expirydate).getTime() < soon && Number(b.stock) > 0).length;
 
-  return (
-    <div style={{ padding: '6px 2px', color: 'var(--sa-text)', minWidth: compact && !show.bills && !show.batches ? 960 : 1150, ...(compact ? { height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box' } : null) }}>
-      <style>{SA_THEME_CSS}</style>
+  const productBar = (
       <div style={{ ...panel, padding: '8px 12px', marginBottom: 6, display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline' }}>
         <b style={{ fontSize: 15, color: PROD_INK }}>{item.product}</b>
         <span style={{ opacity: 0.8 }}>Code: {item.product_code}</span>
@@ -371,6 +372,12 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
           </span>
         ) : null}
       </div>
+  );
+
+  return (
+    <div style={{ padding: '6px 2px', color: 'var(--sa-text)', minWidth: compact && !show.bills && !show.batches ? 960 : 1150, ...(compact ? { height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box' } : null) }}>
+      <style>{SA_THEME_CSS}</style>
+      {headerTarget ? createPortal(productBar, headerTarget) : productBar}
       <div style={{ display: 'grid', gridTemplateColumns: gridOf(show), marginBottom: 4, fontSize: 11, fontWeight: 700, color: '#fff' }}>
         <div />
         <div style={{ background: SECTION.product, padding: '3px 8px' }}>PRODUCT <span style={{ float: 'right' }}>Unit &nbsp; Stock</span></div>
@@ -382,7 +389,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
       {busy ? <p>Loading product details…</p> : null}
       {error ? <div role="alert" style={{ color: 'var(--ntm-error)' }}>{error}</div> : null}
       {/* compact: the store rows share the panel's height, as tall as the list beside it */}
-      <div style={compact ? { flex: '1 0 auto', display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 } : undefined}>
+      <div style={compact ? { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 } : undefined}>
         {dash ? shown.map((s, i) => (
           <StoreRow key={s.store_id} store={s} color={STORE_COLORS[i % STORE_COLORS.length]} sent={item.stores?.[s.store_code]} dash={dash}
             rows={compact ? (shown.length > 5 ? 4 : 5) : 6} best={best} fill={compact} show={show} months={months} />
