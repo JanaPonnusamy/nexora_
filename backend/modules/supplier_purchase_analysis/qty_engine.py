@@ -1,0 +1,332 @@
+"""Order qty engine for MediQ Stock Analysis (owner 2026-12-22: "add one
+engine for qty: it must match store sales, a non-moving product is not
+ordered and a fast-moving one never goes nil; show a label, an analysis and
+an order qty suggestion").
+
+For each product of the loaded list (the source store's codes, normally the
+warehouse buying for every store) the engine reads, per retail store, the
+matched product's stock and its last 90 days of sale bills, then:
+
+  class      by distinct sale bills (bulk-proof, unlike quantity):
+               FAST     >= FAST_BILLS_30 bills in 30 days
+               REGULAR  >= REGULAR_BILLS_90 bills in 90 days
+               SLOW     at least one bill in 90 days
+               NON_MOVING  no sale in 90 days, stock in hand -> never ordered
+               NO_SALE     no sale in 90 days, no stock      -> never ordered
+  rate       units a day: the faster of the 30- and 90-day sales, with one
+             outsize bill (over BULK_TIMES the average bill) left out
+  target     FAST: rate x fast days (never below FAST_MIN_DAYS of stock --
+             a fast mover must not go nil); REGULAR: rate x regular days;
+             SLOW: one biggest bill, at most the 90-day sales
+  need       target - stock, never negative
+
+Ordering for the warehouse -- this screen's own rule (owner 2026-12-22: "here
+we order for NMW, ACEFLAM-P needs stock"; "NMW has only a few days of sale
+history, it stocks for all stores, use a separate rule only for this
+screen"): the warehouse's own sales are not used. Every selling store is
+covered for the warehouse cover days (its Order defaults' max days, NMW 30)
+from its own sales; the order is the stores' total shortfall less the
+warehouse stock, rounded up to whole packs. Slow movers still keep one
+biggest bill and non-moving stores get nothing. For a retail source the
+store covers are fast/regular/slow and the stores' total need is the order. Every figure is in
+the stores' stock units (sync.Products.TotalStock), the pack is the source
+product's SaleUnit."""
+
+import math
+import threading
+from datetime import date, timedelta
+from time import monotonic
+
+from config.database import get_connection
+from modules.rate_analysis.repository import _load_codes, _rows
+from modules.supplier_purchase_analysis import matching
+
+FAST_BILLS_30 = 15
+REGULAR_BILLS_90 = 6
+BULK_TIMES = 3.0
+FAST_MIN_DAYS = 4.0          # below this a fast mover is at nil risk
+NIL_RISK_DAYS = 3.0          # any FAST/REGULAR store below this is flagged
+DEFAULT_COVER = {"fast": 10, "regular": 15, "slow": 30, "warehouse": 30}
+PLAN_TTL = 10 * 60
+
+LABELS = {
+    "FAST": "Fast mover",
+    "REGULAR": "Regular",
+    "SLOW": "Slow mover",
+    "NON_MOVING": "Non-moving",
+    "NO_SALE": "No sale",
+}
+_RANK = {"FAST": 4, "REGULAR": 3, "SLOW": 2, "NON_MOVING": 1, "NO_SALE": 0}
+
+_cache = {}
+_lock = threading.Lock()
+
+
+# ---- the rules (pure) ------------------------------------------------------------
+
+def store_class(bills30, bills90, stock):
+    if bills30 >= FAST_BILLS_30:
+        return "FAST"
+    if bills90 >= REGULAR_BILLS_90:
+        return "REGULAR"
+    if bills90 > 0:
+        return "SLOW"
+    return "NON_MOVING" if stock > 0 else "NO_SALE"
+
+
+def daily_rate(s30, s90, bills30, bills90, maxbill90):
+    """Units a day, with one outsize (bulk) bill left out of both windows."""
+    if bills90 <= 0:
+        return 0.0
+    avg = s90 / bills90
+    bulk = bills90 >= 3 and maxbill90 > BULK_TIMES * avg
+    s90n = s90 - maxbill90 if bulk else s90
+    # The biggest bill may be older than 30 days: only take it off s30 when
+    # it cannot be explained by the 30-day bills alone.
+    s30n = s30 - maxbill90 if bulk and s30 >= maxbill90 and bills30 >= 2 else s30
+    return max(s30n / 30.0, s90n / 90.0, 0.0)
+
+
+def store_need(cls, rate, stock, maxbill90, s90, cover, for_warehouse=False):
+    """(target units, need units, cover days used) for one store."""
+    if cls in ("NON_MOVING", "NO_SALE"):
+        return 0.0, 0.0, 0
+    if for_warehouse and cls in ("FAST", "REGULAR"):
+        days = cover["warehouse"]
+        target = rate * days
+    elif cls == "FAST":
+        days = max(cover["fast"], FAST_MIN_DAYS)
+        target = rate * days
+    elif cls == "REGULAR":
+        days = cover["regular"]
+        target = rate * days
+    else:
+        days = cover["slow"]
+        target = min(max(rate * days, maxbill90), max(s90, 1.0))
+    return target, max(0.0, target - stock), days
+
+
+def plan_product(stores, wh_stock, pack, cover=None, wh=None):
+    """stores: [{store_code, stock, s30, s90, bills30, bills90, maxbill90,
+    last_sale}] for the retail stores; wh: the same figures for the warehouse
+    the order is for (None for a retail source). Returns the product's plan."""
+    cover = {**DEFAULT_COVER, **(cover or {})}
+    pack = max(1.0, float(pack or 1))
+    rows, total_need, nil_risk = [], 0.0, []
+    for s in stores:
+        stock = max(0.0, float(s.get("stock") or 0))
+        cls = store_class(s["bills30"], s["bills90"], stock)
+        rate = daily_rate(s["s30"], s["s90"], s["bills30"], s["bills90"], s["maxbill90"])
+        target, need, days = store_need(cls, rate, stock, s["maxbill90"], s["s90"], cover, wh is not None)
+        days_left = round(stock / rate, 1) if rate > 0 else None
+        if cls in ("FAST", "REGULAR") and days_left is not None and days_left < NIL_RISK_DAYS:
+            nil_risk.append(s["store_code"])
+        total_need += need
+        rows.append({**s, "class": cls, "label": LABELS[cls], "rate": round(rate, 2), "days_left": days_left,
+                     "cover_days": days, "target": round(target, 1), "need": round(need, 1)})
+    wh_row = None
+    if wh is not None:
+        wh_row = {"store_code": wh.get("store_code") or "WH", "stock": max(0.0, float(wh.get("stock") or 0)),
+                  "cover_days": cover["warehouse"]}
+    wh = wh_row["stock"] if wh_row else max(0.0, float(wh_stock or 0))
+    demand = total_need
+    to_buy = max(0.0, demand - wh)
+    order = math.ceil(to_buy / pack - 1e-9) * pack if to_buy > 0 else 0.0
+    if wh_row:
+        wh_row["need"] = round(to_buy, 1)
+    best = max(rows, key=lambda r: _RANK[r["class"]], default=None)
+    overall = best["class"] if best else "NO_SALE"
+    moving = [r for r in rows if r["class"] in ("FAST", "REGULAR", "SLOW")]
+    if not moving:
+        overall = "NON_MOVING" if any(r["class"] == "NON_MOVING" for r in rows) or wh > 0 else "NO_SALE"
+    flags = []
+    if nil_risk:
+        flags.append("NIL_RISK")
+    if demand > 0 and wh >= demand:
+        flags.append("WAREHOUSE_COVERS")
+    label = LABELS[overall]
+    if nil_risk:
+        label = f"{label} · nil risk"
+    elif "WAREHOUSE_COVERS" in flags:
+        label = f"{label} · warehouse covers"
+    return {
+        "class": overall, "label": label, "flags": flags, "pack": pack,
+        "stores": rows, "warehouse": wh_row, "wh_stock": wh, "total_need": round(total_need, 1),
+        "demand": round(demand, 1),
+        "order_qty": order, "order_packs": int(round(order / pack)) if order else 0,
+        "analysis": _analysis(rows, wh, total_need, order, pack, nil_risk, overall, wh_row),
+    }
+
+
+def _f(v):
+    return f"{v:,.0f}" if abs(v - round(v)) < 0.05 else f"{v:,.1f}"
+
+
+def _analysis(rows, wh, total_need, order, pack, nil_risk, overall, wh_row=None):
+    moving = sorted((r for r in rows if r["rate"] > 0), key=lambda r: -r["rate"])
+    parts = []
+    if not moving:
+        held = sum(r["stock"] for r in rows) + wh
+        return (f"No sale in 90 days in any store{f' ({_f(held)} in stock)' if held else ''}: "
+                "not ordered. Clear or return the stock before buying again.")
+    day = sum(r["rate"] for r in moving)
+    parts.append(f"Sells ~{_f(day)} a day across {len(moving)} store{'s' if len(moving) != 1 else ''} "
+                 f"({', '.join(f'{r['store_code']} {_f(r['rate'])}' for r in moving[:4])}).")
+    if wh_row:
+        parts.append(f"{wh_row['store_code']} stocks every store for {wh_row['cover_days']} days.")
+    if nil_risk:
+        low = [r for r in rows if r["store_code"] in nil_risk]
+        parts.append("Nil risk: " + ", ".join(
+            f"{r['store_code']} {_f(r['stock'])} left (~{_f(r['days_left'])} d)" for r in low) + ".")
+    idle = [r["store_code"] for r in rows if r["class"] == "NON_MOVING"]
+    if idle:
+        parts.append(f"Not moving at {', '.join(idle)}: nothing for them"
+                     f"{' (shift that stock to a selling store)' if moving else ''}.")
+    needs = [r for r in rows if r["need"] > 0]
+    if needs:
+        parts.append("Stores need " + ", ".join(
+            f"{r['store_code']} {_f(r['need'])} ({r['cover_days']} d)" for r in needs) + f" = {_f(total_need)}.")
+    else:
+        parts.append("Every store already holds its cover.")
+    if wh > 0 and total_need > 0:
+        name = wh_row["store_code"] if wh_row else "Warehouse"
+        parts.append(f"{name} stock {_f(wh)} goes first"
+                     f"{': it covers the need, send it to the stores' if wh >= total_need else ''}.")
+    if order > 0:
+        packs = order / pack
+        parts.append(f"Order {_f(order)}" + (f" ({_f(packs)} × {_f(pack)})" if pack > 1 else "") + ".")
+    else:
+        parts.append("No order now.")
+    return " ".join(parts)
+
+
+# ---- data -----------------------------------------------------------------------
+
+def _stores(tenant_id):
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT CAST(store_id AS VARCHAR(36)) AS store_id, RTRIM(store_code) AS store_code,
+                      CAST(ISNULL(is_warehouse, 0) AS INT) AS is_warehouse
+                 FROM dbo.stores WHERE tenant_id = ? AND ISNULL(is_active, 1) = 1
+                ORDER BY ISNULL(store_order, 999), store_code""", tenant_id)
+        return _rows(cur)
+    finally:
+        conn.close()
+
+
+def _figures(tenant_id, pairs, today):
+    """{(STORE_ID, code): {stock, sale_unit, s30, s90, bills30, bills90,
+    maxbill90, last_sale}} for (store_id, code) pairs."""
+    pairs = sorted({(str(s), int(c)) for s, c in pairs})
+    out = {(s.upper(), c): {"stock": 0.0, "sale_unit": 1.0, "s30": 0.0, "s90": 0.0, "bills30": 0,
+                            "bills90": 0, "maxbill90": 0.0, "last_sale": None} for s, c in pairs}
+    if not pairs:
+        return out
+    d90 = today - timedelta(days=90)
+    d30 = today - timedelta(days=30)
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        _load_codes(cur, pairs)
+        cur.execute(
+            """SELECT CAST(r.store_id AS VARCHAR(36)), r.ProductCode, ISNULL(p.TotalStock, 0), ISNULL(p.SaleUnit, 1)
+                 FROM #rc r LEFT JOIN sync.Products p ON p.store_id = r.store_id AND p.ProductCode = r.ProductCode""")
+        for sid, code, stock, su in cur.fetchall():
+            row = out[(sid.upper(), int(code))]
+            row["stock"], row["sale_unit"] = float(stock or 0), float(su or 1) or 1.0
+        cur.execute(
+            """WITH b AS (
+                 SELECT x.store_id, x.ProductCode, x.BillNumber, MAX(x.TransactionDate) AS d, SUM(x.Quantity) AS q
+                   FROM #rc r
+                   JOIN sync.ProductSaleInformation x
+                     ON x.tenant_id = ? AND x.store_id = r.store_id AND x.ProductCode = r.ProductCode
+                  WHERE ISNULL(x.TransactionValidity, 0) = 0 AND x.TransactionDate >= ?
+                  GROUP BY x.store_id, x.ProductCode, x.BillNumber)
+               SELECT CAST(store_id AS VARCHAR(36)), ProductCode,
+                      SUM(CASE WHEN d >= ? THEN q ELSE 0 END), SUM(q),
+                      SUM(CASE WHEN d >= ? THEN 1 ELSE 0 END), COUNT(*), MAX(q), MAX(d)
+                 FROM b WHERE q > 0 GROUP BY store_id, ProductCode""",
+            tenant_id, d90, d30, d30)
+        for sid, code, s30, s90, b30, b90, mx, last in cur.fetchall():
+            row = out[(sid.upper(), int(code))]
+            row.update(s30=float(s30 or 0), s90=float(s90 or 0), bills30=int(b30 or 0), bills90=int(b90 or 0),
+                       maxbill90=float(mx or 0), last_sale=last.strftime("%Y-%m-%d") if last else None)
+    finally:
+        conn.close()
+    return out
+
+
+def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
+    """{code: plan} for the source store's product codes."""
+    codes = sorted({int(c) for c in codes if str(c).strip()})
+    cover_in = cover
+    cover = {**DEFAULT_COVER, **{k: int(v) for k, v in (cover or {}).items() if k in DEFAULT_COVER and v}}
+    key = (str(tenant_id).upper(), str(source_store_id).upper(), tuple(codes), tuple(sorted(cover.items())))
+    if not refresh:
+        with _lock:
+            hit = _cache.get(key)
+        if hit and hit[0] > monotonic():
+            return hit[1]
+    stores = _stores(tenant_id)
+    src = str(source_store_id).upper()
+    if "warehouse" not in {k for k in (cover_in or {})}:
+        # The warehouse cover is its own Order defaults' max days (NMW 30).
+        try:
+            from modules.legacy_order import rulebook_order
+            code = next((s["store_code"] for s in stores if s["store_id"].upper() == src), None)
+            days = rulebook_order.get_order_defaults(code).get("max_days") if code else None
+            if days:
+                cover["warehouse"] = int(days)
+        except Exception:
+            pass
+    retail = [s for s in stores if not s["is_warehouse"] and s["store_id"].upper() != src]
+    warehouses = [s for s in stores if s["is_warehouse"]]
+    matches = matching.resolve_many(tenant_id, source_store_id, codes, [s["store_id"] for s in retail])
+    pairs = [(source_store_id, c) for c in codes]
+    for c in codes:
+        for sid, m in (matches.get(c) or {}).items():
+            pairs.append((sid, m["product_code"]))
+    figs = _figures(tenant_id, pairs, date.today())
+    src_is_wh = any(w["store_id"].upper() == src for w in warehouses)
+    result = {}
+    for c in codes:
+        own = figs.get((src, c), {})
+        rows = []
+        if not src_is_wh:
+            rows.append({"store_code": next((s["store_code"] for s in stores if s["store_id"].upper() == src), "SRC"),
+                         "product_code": c, **{k: own.get(k) for k in ("stock", "s30", "s90", "bills30", "bills90",
+                                                                         "maxbill90", "last_sale")}})
+        for s in retail:
+            m = (matches.get(c) or {}).get(s["store_id"].upper())
+            if not m:
+                continue
+            f = figs.get((s["store_id"].upper(), int(m["product_code"])), {})
+            rows.append({"store_code": s["store_code"], "product_code": int(m["product_code"]),
+                         "match": m.get("method"),
+                         **{k: f.get(k) for k in ("stock", "s30", "s90", "bills30", "bills90", "maxbill90", "last_sale")}})
+        for r in rows:
+            for k in ("stock", "s30", "s90", "maxbill90"):
+                r[k] = float(r.get(k) or 0)
+            for k in ("bills30", "bills90"):
+                r[k] = int(r.get(k) or 0)
+        wh = None
+        if src_is_wh:
+            wh = {"store_code": next((s["store_code"] for s in stores if s["store_id"].upper() == src), "WH"),
+                  "product_code": c, **{k: own.get(k) or 0 for k in ("stock", "s30", "s90", "bills30", "bills90",
+                                                                      "maxbill90")}, "last_sale": own.get("last_sale")}
+        units = [figs.get((s_id, pc), {}).get("sale_unit", 1) for s_id, pc in
+                 [(s["store_id"].upper(), int(((matches.get(c) or {}).get(s["store_id"].upper()) or {}).get("product_code") or 0))
+                  for s in retail]]
+        pack = own.get("sale_unit", 1) if (own.get("sale_unit") or 1) > 1 else max([u for u in units if u] + [1])
+        plan = plan_product(rows, 0, pack, cover, wh)
+        plan["cover"] = cover
+        result[str(c)] = plan
+    with _lock:
+        _cache[key] = (monotonic() + PLAN_TTL, result)
+        if len(_cache) > 50:
+            now = monotonic()
+            for k in [k for k, (exp, _) in _cache.items() if exp <= now]:
+                _cache.pop(k, None)
+    return result

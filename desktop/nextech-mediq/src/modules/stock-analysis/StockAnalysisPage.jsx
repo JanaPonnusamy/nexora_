@@ -16,7 +16,9 @@ import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { apiPost } from '../../api/client.js';
 import { EmptyState } from '../../components/states/EmptyState.jsx';
-import { ProductStoreDetails, loadProductDetail, productDetailCached } from '../supplier-stock/WarehouseReceiptsAnalysis.jsx';
+import { ProductStoreDetails, SA_THEME_CSS, loadProductDetail, productDetailCached } from '../supplier-stock/WarehouseReceiptsAnalysis.jsx';
+import { EngineCard, EngineChip } from './EngineCard.jsx';
+import { CHECK_MARK, SYNC_KEYS, canWriteBack, reopenWorkbook, writeBack } from './excelSync.js';
 // The Procurement grid's look (.ow-screen / .ow-fixed / .ow-qty).
 import '../procurement-workspace/procurementWorkspace.css';
 
@@ -30,8 +32,17 @@ const CODE_HEADS = ['productcode', 'pcode', 'code', 'prodcode', 'itemcode'];
 const NAME_HEADS = ['productname', 'pname', 'product', 'name', 'itemname', 'item', 'description'];
 // Only our own exported column refills the edit box; the file's order qty
 // stays a column of its own beside it.
-const QTY_HEADS = ['instantorderqty', 'instantqty'];
-const BASE_COLS = [{ key: 'qty', label: 'Instant Order Qty' }, { key: 'stock', label: 'Stock' }, { key: 'mrp', label: 'MRP' }];
+const QTY_HEADS = ['mediqorderqty', 'instantorderqty', 'instantqty'];
+const CHECK_HEADS = ['mediqchecked'];
+const SAVE_DELAY_MS = 1500;
+const BASE_COLS = [
+  { key: 'qty', label: 'Instant Order Qty' },
+  { key: 'engine', label: 'AI Qty' },
+  { key: 'class', label: 'AI Label' },
+  { key: 'stock', label: 'Stock' },
+  { key: 'mrp', label: 'MRP' },
+];
+const ENGINE_CHUNK = 300;
 // Default layout after Product (owner 2026-12-22): Packing, the edit box,
 // the file's (total) order qty, Low Rate, Supplier, then the rest. Each slot
 // takes the first column matching its most specific word.
@@ -39,14 +50,17 @@ const LEAD = [
   ['pack'],
   'qty',
   ['totalorderqty', 'orderqty', 'order', 'qty'],
+  'engine',
+  'class',
   ['lowestrate', 'lowrate', 'rate'],
   'mrp',
   ['lowestsupplier', 'supplier'],
 ];
 // One colour per kind of figure so the row reads across (owner 2026-12-22).
-const INK = { qty: '#16a34a', total: '#d97706', rate: '#0ea5e9', mrp: '#a855f7', supplier: '#ca8a04', stock: '#14b8a6' };
+const INK = { engine: 'var(--sa-prod)', qty: 'var(--sa-qty)', total: 'var(--sa-total)', rate: 'var(--sa-rate)', mrp: 'var(--sa-mrp)', supplier: 'var(--sa-supplier)', stock: 'var(--sa-stock)' };
 function inkOf(c) {
   if (c.key === 'qty') return INK.qty;
+  if (c.key === 'engine') return INK.engine;
   if (c.key === 'mrp') return INK.mrp;
   if (c.key === 'stock') return INK.stock;
   const h = norm(c.label);
@@ -70,18 +84,21 @@ const qtyOf = (v) => (/^\d+(\.\d+)?$/.test(String(v ?? '').trim()) ? String(v).t
 // supplier fit the list without scrolling (owner 2026-12-22).
 const colWidth = (c) => {
   if (c.key === 'qty') return 58;
+  if (c.key === 'engine') return 60;
+  if (c.key === 'class') return 104;
   if (c.key === 'stock' || c.key === 'mrp') return 52;
   const h = norm(c.label);
   if (h.includes('supplier')) return 170;
   if (h.includes('pack')) return 40;
-  if (h.includes('rate')) return 56;
+  if (h.includes('rate')) return 62;
   if (h.includes('qty') || h.includes('order')) return 58;
   return Math.min(90, Math.max(52, shortLabel(c.label).length * 6.5));
 };
 const SNO_WIDTH = 40;
+const TICK_WIDTH = 28;
 // The list starts wide enough to show every column up to the supplier.
 function defaultListWidth(cols) {
-  let w = SNO_WIDTH + NAME_WIDTH + 24;
+  let w = SNO_WIDTH + TICK_WIDTH + NAME_WIDTH + 24;
   for (const c of cols) {
     w += colWidth(c);
     if (norm(c.label).includes('supplier')) break;
@@ -93,7 +110,9 @@ const GRID_CSS = '.ow-screen table.sa-grid > tbody > tr > td, .ow-screen table.s
 // Short header text; the full name is the header's tooltip.
 function shortLabel(label) {
   const h = norm(label);
-  if (h.startsWith('totalorderqty')) return 'Total Qty';
+  if (h.startsWith('totalorderqty')) return 'Total';
+  if (h === 'aiqty') return 'AI Qty';
+  if (h === 'ailabel') return 'AI Label';
   if (h === 'lowestrate') return 'Low Rate';
   if (h === 'lowestsupplier') return 'Low Supplier';
   return String(label).replace(/\s*\(.*\)\s*$/, '').trim() || label;
@@ -149,10 +168,12 @@ async function openWorkbook(file) {
       ws?.eachRow({ includeEmpty: false }, (r) => {
         const out = [];
         for (let c = 1; c <= r.cellCount; c += 1) out.push(cellText(r.getCell(c).value));
+        out.rowNumber = r.number;
         rows.push(out);
       });
       return rows;
     },
+    wb,
   };
 }
 
@@ -167,9 +188,10 @@ function toItems(rows) {
   const ci = find(CODE_HEADS);
   const ni = find(NAME_HEADS);
   const qi = find(QTY_HEADS);
+  const ki = find(CHECK_HEADS);
   const seen = new Set();
   const extra = heads.map((h, i) => ({ h: h || `Column ${i + 1}`, i }))
-    .filter((x) => ![ci, ni, qi].includes(x.i))
+    .filter((x) => ![ci, ni, qi, ki].includes(x.i) && !SYNC_KEYS.has(norm(x.h)))
     .map((x) => { let h = x.h; while (seen.has(h)) h += ' '; seen.add(h); return { ...x, h }; });
   const items = rows.slice(at + 1)
     .filter((r) => (ci >= 0 && r[ci]) || (ni >= 0 && r[ni]))
@@ -177,9 +199,11 @@ function toItems(rows) {
       product_code: ci >= 0 ? r[ci] : '',
       product_name: ni >= 0 ? r[ni] : '',
       qty: qi >= 0 ? r[qi] : '',
+      checked: ki >= 0 && /^(✓|y|yes|1|true|checked)$/i.test(String(r[ki] ?? '').trim()),
+      rowNumber: r.rowNumber,
       extra: Object.fromEntries(extra.map((x) => [x.h, r[x.i] ?? ''])),
     }));
-  return { items, heads: extra.map((x) => x.h) };
+  return { items, heads: extra.map((x) => x.h), headerRow: rows[at].rowNumber };
 }
 
 function loadSaved() {
@@ -201,7 +225,7 @@ function defaultOrder(cols) {
   const lead = [];
   for (const m of LEAD) {
     let c;
-    if (m === 'qty' || m === 'mrp') c = cols.find((x) => x.key === m);
+    if (typeof m === 'string') c = cols.find((x) => x.key === m);
     else {
       const label = pickHead(excel.filter((x) => !taken.has(x.key)).map((x) => x.label), m);
       c = excel.find((x) => x.label === label);
@@ -223,7 +247,7 @@ function cellValue(r, key) {
   return v === '' || v === undefined ? '-' : v;
 }
 
-async function exportList(list, storeCode) {
+async function exportList(list, storeCode, plans = {}) {
   const cols = orderedCols(list).filter((c) => !(list.hidden || []).includes(c.key));
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Stock Analysis');
@@ -235,6 +259,8 @@ async function exportList(list, storeCode) {
       if (c.key === 'qty') return r.qty === '' || r.qty === undefined ? null : Number(r.qty);
       if (c.key === 'stock') return r.product_code == null ? null : Number(r.total_stock || 0);
       if (c.key === 'mrp') return r.mrp ?? null;
+      if (c.key === 'engine') return plans[r.product_code]?.order_qty ?? null;
+      if (c.key === 'class') return plans[r.product_code]?.label ?? '';
       return r.excel.extra?.[c.key.slice(2)] ?? '';
     }),
   ]));
@@ -298,7 +324,7 @@ export function StockAnalysisPage() {
   }
 
   async function loadSheet(book, fileName, sheet, prev) {
-    const { items, heads } = toItems(book.rowsOf(sheet));
+    const { items, heads, headerRow } = toItems(book.rowsOf(sheet));
     if (!items.length) throw new Error('The sheet has no product rows under its header.');
     const res = await apiPost('/api/supplier-purchase-analysis/lookup-products', {
       tenant_id: tenantId,
@@ -307,12 +333,14 @@ export function StockAnalysisPage() {
     }, { timeoutMs: 120000 });
     const orderHead = pickHead(heads, LEAD[2]);
     const rows = (res.items || []).map((r, i) => ({
-      ...r, excel: items[i], qty: qtyOf(items[i].qty) || (orderHead ? qtyOf(items[i].extra?.[orderHead]) : ''),
+      ...r, excel: items[i], checked: items[i].checked,
+      qty: qtyOf(items[i].qty) || (orderHead ? qtyOf(items[i].extra?.[orderHead]) : ''),
     }));
     // A layout belongs to its sheet: another sheet starts from the default.
     const same = prev && prev.fileName === fileName && prev.sheet === sheet;
     keep({
-      fileName, sheets: book.sheets, sheet, heads, rows, qtyFilled: true,
+      fileName, sheets: book.sheets, sheet, heads, headerRow, rows, qtyFilled: true,
+      filePath: bookRef.current?.path || prev?.filePath || '',
       colOrder: same ? prev.colOrder || [] : [], hidden: same ? prev.hidden || [] : [], loadedAt: new Date().toISOString(),
     });
     setSelected(rows.findIndex((r) => r.product_code != null));
@@ -327,8 +355,10 @@ export function StockAnalysisPage() {
   function openFile(file) {
     if (!file || !storeId) return;
     run(async () => {
+      const original = await file.arrayBuffer();
       const book = await openWorkbook(file);
-      bookRef.current = { file, book };
+      // file.path: Electron's full path of the picked file -- where edits are saved.
+      bookRef.current = { file, book, wb: book.wb, path: file.path || '', original, backedUp: false };
       // First sheet that has a product header row.
       const sheet = book.sheets.find((name) => headerAt(book.rowsOf(name)) >= 0) || book.sheets[0];
       await loadSheet(book, file.name, sheet, list);
@@ -337,7 +367,7 @@ export function StockAnalysisPage() {
 
   function changeSheet(sheet) {
     const opened = bookRef.current;
-    if (!opened || opened.file.name !== list?.fileName) {
+    if (!opened?.book || opened.file?.name !== list?.fileName) {
       setError('Load the file again to switch sheets.');
       return;
     }
@@ -347,6 +377,40 @@ export function StockAnalysisPage() {
   // Once a list is loaded, every product's all-store detail is fetched in the
   // background (owner 2026-12-22: "immediately read product details, store in
   // cache"), so picking a row shows it at once.
+  // Order qty engine (qty_engine.py): one call per 300 products once the list
+  // is loaded; the plans stay in memory for the open page.
+  const [plans, setPlans] = useState({});
+  const [engine, setEngine] = useState({ busy: false, error: '' });
+  useEffect(() => {
+    const codes = [...new Set((list?.rows || []).filter((r) => r.product_code != null).map((r) => r.product_code))];
+    setPlans({});
+    if (!tenantId || !storeId || !codes.length) return undefined;
+    let stop = false;
+    setEngine({ busy: true, error: '' });
+    (async () => {
+      try {
+        for (let k = 0; k < codes.length && !stop; k += ENGINE_CHUNK) {
+          const res = await apiPost('/api/supplier-purchase-analysis/qty-plan',
+            { tenant_id: tenantId, store_id: storeId, product_codes: codes.slice(k, k + ENGINE_CHUNK) }, { timeoutMs: 240000 });
+          if (!stop) setPlans((cur) => ({ ...cur, ...(res.plans || {}) }));
+        }
+        if (!stop) setEngine({ busy: false, error: '' });
+      } catch (e) {
+        if (!stop) setEngine({ busy: false, error: e?.message || 'Order qty engine failed' });
+      }
+    })();
+    return () => { stop = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tenantId, storeId, list?.loadedAt]);
+
+  // AI mode: the AI qty goes into every Order box not checked yet.
+  function applyEngineQty() {
+    if (!list?.rows?.length) return;
+    // eslint-disable-next-line no-alert
+    if (!window.confirm('AI mode: put the AI qty into every Order box not checked yet? Checked rows keep their qty.')) return;
+    keep({ ...list, rows: list.rows.map((r) => (plans[r.product_code] && !r.checked ? { ...r, qty: String(plans[r.product_code].order_qty) } : r)) });
+  }
+
   const [ready, setReady] = useState({ done: 0, total: 0 });
   useEffect(() => {
     const codes = [...new Set((list?.rows || []).filter((r) => r.product_code != null).map((r) => r.product_code))];
@@ -383,6 +447,35 @@ export function StockAnalysisPage() {
     rows[i] = { ...rows[i], qty: value.replace(/[^0-9.]/g, '') };
     keep({ ...list, rows });
   }
+
+  // Checked = the buyer confirmed the row's qty (Enter in the box, or the
+  // tick), like Qty Check in Procurement; kept in the file's MediQ Checked column.
+  function setChecked(i, value) {
+    const rows = list.rows.slice();
+    rows[i] = { ...rows[i], checked: value };
+    keep({ ...list, rows });
+  }
+
+  // Every change is written into the Excel file SAVE_DELAY_MS after the last
+  // edit. After an app restart the workbook is read again from its path.
+  const [saved, setSaved] = useState({ at: null, error: '' });
+  useEffect(() => {
+    if (!list?.filePath || bookRef.current?.wb || !canWriteBack()) return;
+    reopenWorkbook(list.filePath)
+      .then((wb) => { if (wb && !bookRef.current) bookRef.current = { wb, path: list.filePath, original: null, backedUp: true }; })
+      .catch(() => {});
+  }, [list?.filePath]);
+  useEffect(() => {
+    const opened = bookRef.current;
+    if (!list?.rows?.length || !opened?.wb || !opened.path || !canWriteBack()) return undefined;
+    const timer = setTimeout(() => {
+      writeBack({ opened, list, plans })
+        .then((at) => setSaved({ at, error: '' }))
+        .catch((e) => setSaved((cur) => ({ ...cur, error: /EBUSY|EPERM|locked|busy/i.test(String(e?.message))
+          ? 'Close the file in Excel to save -- your edits are kept here.' : (e?.message || 'Could not save the Excel file') })));
+    }, SAVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [list, plans]);
 
   function dropCol(target) {
     const from = dragCol.current;
@@ -428,6 +521,7 @@ export function StockAnalysisPage() {
       if (e.target.tagName === 'INPUT') setTimeout(() => gridRef.current?.querySelector('tr.ow-row-sel input')?.focus(), 0);
     } else if (e.key === 'Enter' && e.target.tagName === 'INPUT') {
       e.preventDefault();
+      if (selected >= 0) setChecked(selected, true);
       move(1);
       setTimeout(() => gridRef.current?.querySelector('tr.ow-row-sel input')?.select(), 0);
     }
@@ -436,7 +530,7 @@ export function StockAnalysisPage() {
   return (
     <PageLayout
       title="Stock Analysis"
-      description={list ? `${list.fileName}${list.sheets?.length > 1 ? ` (${list.sheet})` : ''} · ${list.rows.length} products · ${unmatched} not found in ${storeCode} · ${ordered} with an order qty${ready.total ? ` · details ready ${ready.done}/${ready.total}` : ''}` : 'Load a product list from Excel, then pick a product to see it in every store.'}
+      description={list ? `${list.fileName}${list.sheets?.length > 1 ? ` (${list.sheet})` : ''} · ${list.rows.length} products · ${unmatched} not found in ${storeCode} · ${ordered} with an order qty${ready.total ? ` · details ready ${ready.done}/${ready.total}` : ''}${engine.busy ? ' · AI working…' : Object.keys(plans).length ? ` · AI: ${Object.values(plans).filter((p) => p.order_qty > 0).length} to order` : ''} · ${list.rows.filter((r) => r.checked).length} checked${saved.error ? ` · ${saved.error}` : saved.at ? ` · saved to Excel ${saved.at.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : list.filePath ? '' : ' · Excel save needs the desktop app'}` : 'Load a product list from Excel, then pick a product to see it in every store.'}
       dense
     >
       <div className="ntm-supplier-stock__toolbar">
@@ -476,7 +570,11 @@ export function StockAnalysisPage() {
             </div>
           </details>
         ) : null}
-        <button type="button" className="ntm-button" disabled={!list?.rows?.length} onClick={() => exportList(list, storeCode)}>
+        <button type="button" className="ntm-button" disabled={!list?.rows?.length || engine.busy || !Object.keys(plans).length}
+          title="Fill every unchecked Order box with the AI qty" onClick={applyEngineQty}>
+          {engine.busy ? 'AI working…' : 'AI mode'}
+        </button>
+        <button type="button" className="ntm-button" disabled={!list?.rows?.length} onClick={() => exportList(list, storeCode, plans)}>
           Export
         </button>
         <button type="button" className="ntm-button" disabled={!list} onClick={() => { keep(null); setSelected(-1); setSearch(''); bookRef.current = null; }}>
@@ -491,28 +589,30 @@ export function StockAnalysisPage() {
         <EmptyState title="No product list" description="Load an Excel file with a Product Code or Product Name column. Columns start as Packing, Instant Order Qty, Order Qty, Low Rate, Supplier, then the rest." />
       ) : (
         <div style={{ display: 'flex', minHeight: 0, flex: 1, height: 'calc(100vh - 190px)' }}>
-          <style>{GRID_CSS}</style>
+          <style>{GRID_CSS + SA_THEME_CSS}</style>
           <div className="ow-screen" style={{ flex: `0 0 ${width || defaultListWidth(cols)}px`, minWidth: 0 }}>
             <div className="ow-grid" ref={gridRef} onKeyDown={onGridKey} tabIndex={0} style={{ outline: 'none' }}>
               <table className="ow-fixed sa-grid"
-                style={{ tableLayout: 'fixed', width: `${SNO_WIDTH + NAME_WIDTH + cols.reduce((t, c) => t + colWidth(c), 0)}px` }}>
+                style={{ tableLayout: 'fixed', width: `${SNO_WIDTH + TICK_WIDTH + NAME_WIDTH + cols.reduce((t, c) => t + colWidth(c), 0)}px` }}>
                 <colgroup>
                   <col style={{ width: `${SNO_WIDTH}px` }} />
+                  <col style={{ width: `${TICK_WIDTH}px` }} />
                   <col style={{ width: `${NAME_WIDTH}px` }} />
                   {cols.map((c) => <col key={c.key} style={{ width: `${colWidth(c)}px` }} />)}
                 </colgroup>
                 <thead>
                   <tr>
                     <th className="ow-num">S.No</th>
+                    <th title="Checked: the qty is confirmed (Enter in the box). Saved in the file's MediQ Checked column.">✓</th>
                     <th>Product</th>
                     {cols.map((c) => {
-                      const text = norm(c.label).includes('supplier');
+                      const text = norm(c.label).includes('supplier') || c.key === 'class';
                       return (
                         <th key={c.key} className={text ? undefined : 'ow-num'} draggable
                           style={{ cursor: 'grab', color: inkOf(c) }}
                           title={c.key === 'qty' ? "Quantity to order now: starts at the file's total order qty, saved on this PC and included in Export. Drag to move." : `${c.label} - drag to move`}
                           onDragStart={() => { dragCol.current = c.key; }} onDragOver={(e) => e.preventDefault()} onDrop={() => dropCol(c.key)}>
-                          {c.key === 'qty' ? 'Order Qty' : shortLabel(c.label)}
+                          {c.key === 'qty' ? 'Order' : shortLabel(c.label)}
                         </th>
                       );
                     })}
@@ -527,6 +627,13 @@ export function StockAnalysisPage() {
                       <tr key={i} data-row={i} className={i === selected ? 'ow-row-sel' : undefined} onClick={() => setSelected(i)}
                         style={{ cursor: 'pointer', opacity: missing ? 0.55 : 1 }}>
                         <td className="ow-num">{pos + 1}</td>
+                        <td style={{ textAlign: 'center', cursor: 'pointer', padding: 0 }}
+                          title={r.checked ? 'Checked -- click to uncheck' : 'Click to mark checked'}
+                          onClick={(e) => { e.stopPropagation(); setChecked(i, !r.checked); }}>
+                          {r.checked
+                            ? <span style={{ color: 'var(--sa-qty)', fontWeight: 800 }}>{CHECK_MARK}</span>
+                            : <span style={{ color: 'var(--sa-muted)', opacity: 0.6 }}>–</span>}
+                        </td>
                         <td title={`${name}${code ? ` - ${code}` : ''}${missing ? ` - not found in ${storeCode}` : ''}`} style={{ fontWeight: 600 }}>
                           {missing ? <span style={{ color: 'var(--nx-danger-ink, #b91c1c)', marginRight: 4 }}>●</span> : null}
                           {name}
@@ -541,6 +648,13 @@ export function StockAnalysisPage() {
                               </td>
                             );
                           }
+                          if (c.key === 'engine') {
+                            const pl = plans[r.product_code];
+                            return <td key="engine" className="ow-num" title={pl?.analysis} style={{ color: INK.engine, fontWeight: 700 }}>{missing ? '-' : pl ? n(pl.order_qty) : '…'}</td>;
+                          }
+                          if (c.key === 'class') {
+                            return <td key="class">{missing ? '-' : <EngineChip plan={plans[r.product_code]} small />}</td>;
+                          }
                           const text = norm(c.label).includes('supplier');
                           const v = cellValue(r, c.key);
                           return <td key={c.key} className={text ? undefined : 'ow-num'} title={String(v)} style={{ color: inkOf(c), fontWeight: inkOf(c) ? 600 : undefined }}>{v}</td>;
@@ -554,10 +668,18 @@ export function StockAnalysisPage() {
           </div>
           <div role="separator" aria-orientation="vertical" title="Drag to resize" onMouseDown={startResize}
             style={{ flex: '0 0 6px', cursor: 'col-resize', background: 'var(--ntm-border, #cbd5e1)', margin: '0 4px', borderRadius: 3 }} />
-          <div style={{ flex: 1, minWidth: 0, overflow: 'auto' }}>
+          <div style={{ flex: 1, minWidth: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
             {current && current.product_code != null ? (
-              <ProductStoreDetails tenantId={tenantId} compact
-                item={{ product: current.product_name, product_code: current.product_code, wh_store_id: storeId }} />
+              <>
+                <div style={{ flex: '1 1 auto', minHeight: 420 }}>
+                  <ProductStoreDetails tenantId={tenantId} compact
+                    item={{ product: current.product_name, product_code: current.product_code, wh_store_id: storeId }} />
+                </div>
+                {/* one line under the store rows (owner: it wasted space on top) */}
+                <div style={{ flex: '0 0 auto' }}>
+                  <EngineCard plan={plans[current.product_code]} loading={engine.busy} error={engine.error} />
+                </div>
+              </>
             ) : (
               <EmptyState title="Pick a product" description={current ? `This row was not found in ${storeCode}.` : 'Select a product on the left (arrow keys move).'} />
             )}

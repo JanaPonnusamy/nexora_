@@ -44,3 +44,21 @@ def lookup_products(body: ProductLookup, current_user: dict = Depends(get_curren
     against one store's products."""
     assert_tenant_access(current_user, body.tenant_id)
     return service.lookup_products(body.tenant_id, body.store_id, body.items)
+
+
+class QtyPlanRequest(BaseModel):
+    tenant_id: str
+    store_id: str
+    product_codes: List[int] = Field(default_factory=list, max_length=5000)
+    cover: Dict[str, int] = Field(default_factory=dict)
+    refresh: bool = False
+
+
+@router.post("/qty-plan")
+def qty_plan(body: QtyPlanRequest, current_user: dict = Depends(get_current_user)):
+    """Stock Analysis order qty engine: per product, each store's class,
+    need and the order after the warehouse stock (modules/.../qty_engine)."""
+    from modules.supplier_purchase_analysis import qty_engine
+    assert_tenant_access(current_user, body.tenant_id)
+    return {"plans": qty_engine.qty_plan(body.tenant_id, body.store_id, body.product_codes, body.cover, body.refresh),
+            "cover": {**qty_engine.DEFAULT_COVER, **body.cover}}

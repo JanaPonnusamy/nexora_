@@ -3,7 +3,7 @@
 // product/stock, a 4-month trend chart, batches, purchase history and billing
 // history. Data = /supplier-stock-analysis/products/{code}/dashboard (all
 // stores, mapped), plus the warehouse "sent" figures from the RG analysis row.
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { apiGet } from '../../api/client.js';
 
 const TIMEOUT = 240000;
@@ -11,9 +11,28 @@ const DETAIL_CACHE = new Map(); // key -> { d, at } or { p } while loading
 const DETAIL_TTL_MS = 30 * 60 * 1000;
 // Supplier names, product names and money each keep one colour, so a row
 // reads as columns instead of a paragraph (owner 2026-12-22).
-const SUP_INK = '#fbbf24';
-const PROD_INK = '#7dd3fc';
-const COST_INK = '#f8fafc';
+const SUP_INK = 'var(--sa-sup)';
+const PROD_INK = 'var(--sa-prod)';
+const COST_INK = 'var(--sa-text)';
+// Colours follow the MediQ theme (owner 2026-12-22: on Mint Light the white
+// text was unreadable): light values by default, dark ones under
+// data-bs-theme="dark" (ThemeContext sets it on <html>).
+export const SA_THEME_CSS = `
+:root {
+  --sa-panel: var(--nx-surface-raised, #ffffff); --sa-text: var(--nx-text, #0f172a); --sa-muted: var(--nx-text-soft, #475569);
+  --sa-th: var(--nx-table-header, #e2e8f0); --sa-rule: var(--nx-rule, #cbd5e1); --sa-chip: var(--nx-surface-sunk, #e0f2fe);
+  --sa-stripe: rgba(15, 23, 42, 0.05); --sa-grid: rgba(15, 23, 42, 0.12);
+  --sa-sup: #b45309; --sa-prod: #0369a1; --sa-good: #15803d; --sa-bad: #b91c1c;
+  --sa-bar-p: #1d4ed8; --sa-bar-s: #15803d; --sa-bar-k: #b91c1c;
+  --sa-qty: #15803d; --sa-total: #b45309; --sa-rate: #0369a1; --sa-mrp: #7e22ce; --sa-supplier: #a16207; --sa-stock: #0f766e;
+}
+[data-bs-theme="dark"] {
+  --sa-panel: #0f2a3a; --sa-text: #e6f1f5; --sa-muted: #cbd5e1; --sa-th: #12384d; --sa-rule: #1e5570; --sa-chip: #164e63;
+  --sa-stripe: rgba(255, 255, 255, 0.045); --sa-grid: rgba(255, 255, 255, 0.09);
+  --sa-sup: #fbbf24; --sa-prod: #7dd3fc; --sa-good: #4ade80; --sa-bad: #f87171;
+  --sa-bar-p: #93c5fd; --sa-bar-s: #86efac; --sa-bar-k: #fca5a5;
+  --sa-qty: #4ade80; --sa-total: #fbbf24; --sa-rate: #38bdf8; --sa-mrp: #c084fc; --sa-supplier: #facc15; --sa-stock: #2dd4bf;
+}`;
 
 // One product's all-store detail, cached for DETAIL_TTL_MS and shared by
 // every caller: Stock Analysis prefetches its whole Excel list through this,
@@ -85,9 +104,9 @@ const SECTION = {
 };
 const STORE_COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#a855f7', '#06b6d4', '#ef4444'];
 
-const panel = { background: '#0f2a3a', color: '#e6f1f5', borderRadius: 8, fontSize: 11 };
+const panel = { background: 'var(--sa-panel)', color: 'var(--sa-text)', borderRadius: 8, fontSize: 11, border: '1px solid var(--sa-rule)' };
 const cellTable = { width: '100%', borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' };
-const th = { fontSize: 10, textAlign: 'right', color: '#e2e8f0', background: '#12384d', padding: '2px 4px', fontWeight: 700, textTransform: 'uppercase', position: 'static', cursor: 'default', borderBottom: '1px solid #1e5570' };
+const th = { fontSize: 10, textAlign: 'right', color: 'var(--sa-text)', background: 'var(--sa-th)', padding: '2px 4px', fontWeight: 700, textTransform: 'uppercase', position: 'static', cursor: 'default', borderBottom: '1px solid var(--sa-rule)' };
 const td = { textAlign: 'right', padding: '2px 4px', whiteSpace: 'nowrap' };
 
 function lastMonths(count = 4) {
@@ -123,13 +142,31 @@ function Trend({ rows, count = 4, wide = false }) {
   // Glossy bars (owner 2026-12-22: "more modern, shine"): a light-to-deep
   // gradient, a soft glow, rounded tops, faint guide lines and month names.
   const uid = useId().replace(/:/g, '');
-  const W = wide ? 560 : 250; const H = 92; const gw = W / data.length; const bw = Math.min(wide ? 24 : 14, (gw - 10) / 3);
+  // Drawn at the box's real pixel size (owner 2026-12-22: values were not
+  // clear -- a fixed viewBox shrank 8-unit text to ~5px), so text is 10px.
+  const boxRef = useRef(null);
+  const [box, setBox] = useState({ w: wide ? 520 : 250, h: 108 });
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(([e]) => {
+      const w = Math.round(e.contentRect.width);
+      const h = Math.round(e.contentRect.height);
+      if (w > 40 && h > 40) setBox((b) => (b.w === w && b.h === h ? b : { w, h }));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const W = box.w; const H = box.h - 16; const gw = W / data.length;
+  const bw = Math.max(6, Math.min(wide ? 30 : 16, (gw - 12) / 3));
+  const labels = bw >= 13;
   const monthName = (m) => {
     const [y, mm] = String(m).split('-');
     return `${new Date(Number(y), Number(mm) - 1, 1).toLocaleString('en-US', { month: 'short' })} ${String(y).slice(2)}`;
   };
   return (
-    <svg width="100%" height={wide ? '100%' : undefined} viewBox={`0 0 ${W} ${H + 16}`} role="img" aria-label={`${count}-month stock, purchase and sale`}>
+    <div ref={boxRef} style={{ width: '100%', height: wide ? '100%' : 108, minHeight: 90 }}>
+    <svg width={W} height={H + 16} viewBox={`0 0 ${W} ${H + 16}`} role="img" aria-label={`${count}-month stock, purchase and sale`} style={{ display: 'block' }}>
       <defs>
         {data[0]?.b.map((x) => (
           <linearGradient key={x.k} id={`${uid}${x.k}`} x1="0" y1="0" x2="0" y2="1">
@@ -144,27 +181,29 @@ function Trend({ rows, count = 4, wide = false }) {
         </filter>
       </defs>
       {[0.25, 0.5, 0.75, 1].map((f) => (
-        <line key={f} x1="0" x2={W} y1={H - f * (H - 12)} y2={H - f * (H - 12)} stroke="#ffffff" strokeOpacity="0.07" strokeDasharray="2 3" />
+        <line key={f} x1="0" x2={W} y1={H - f * (H - 16)} y2={H - f * (H - 16)} style={{ stroke: 'var(--sa-grid)' }} strokeDasharray="2 3" />
       ))}
-      <line x1="0" x2={W} y1={H} y2={H} stroke="#94a3b8" strokeOpacity="0.35" />
+      <line x1="0" x2={W} y1={H} y2={H} style={{ stroke: 'var(--sa-muted)' }} strokeOpacity="0.45" />
       {data.map((d, i) => (
         <g key={d.m} transform={`translate(${i * gw + (gw - bw * 3) / 2},0)`}>
           {d.b.map((x, j) => {
-            const h = Math.max(x.v ? 2 : 0, (x.v / max) * (H - 12));
+            const h = Math.max(x.v ? 2 : 0, (x.v / max) * (H - 16));
             return (
               <g key={x.t}>
                 <rect x={j * bw + 0.5} y={H - h} width={bw - 2} height={h} rx={Math.min(3, (bw - 2) / 2)}
                   fill={`url(#${uid}${x.k})`} filter={`url(#${uid}glow)`}>
                   <title>{`${monthName(d.m)} ${x.t}: ${n(x.v)}`}</title>
                 </rect>
-                {x.v ? <text x={j * bw + bw / 2} y={H - h - 2.5} fontSize={wide ? 7.5 : 7} fontWeight="600" textAnchor="middle" fill={x.hi}>{n(x.v)}</text> : null}
+                {x.v && labels ? <text x={j * bw + bw / 2} y={H - h - 3} fontSize="10" fontWeight="700" textAnchor="middle"
+                  style={{ fill: `var(--sa-bar-${x.k})`, stroke: 'var(--sa-panel)' }} strokeWidth="2.5" paintOrder="stroke">{n(x.v)}</text> : null}
               </g>
             );
           })}
-          <text x={(bw * 3) / 2} y={H + 11} fontSize="8" fontWeight="600" textAnchor="middle" fill="#cbd5e1">{monthName(d.m)}</text>
+          <text x={(bw * 3) / 2} y={H + 12} fontSize="10" fontWeight="600" textAnchor="middle" style={{ fill: 'var(--sa-muted)' }}>{monthName(d.m)}</text>
         </g>
       ))}
     </svg>
+    </div>
   );
 }
 
@@ -173,7 +212,7 @@ function Tbl({ head, rows, empty }) {
   return (
     <table style={cellTable}>
       <thead><tr>{head.map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
-      <tbody>{rows.map((r, i) => <tr key={i} style={{ background: i % 2 ? 'rgba(255,255,255,0.045)' : undefined }}>{r.map((c, j) => <td key={j} style={td}>{c}</td>)}</tr>)}</tbody>
+      <tbody>{rows.map((r, i) => <tr key={i} style={{ background: i % 2 ? 'var(--sa-stripe)' : undefined }}>{r.map((c, j) => <td key={j} style={td}>{c}</td>)}</tr>)}</tbody>
     </table>
   );
 }
@@ -200,31 +239,31 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false, show
   const costCell = (c) => {
     if (c === null) return '-';
     const over = best ? (c - best.cost) / best.cost : 0;
-    const colour = !best ? undefined : over <= 0.005 ? '#4ade80' : over > 0.02 ? '#f87171' : undefined;
+    const colour = !best ? undefined : over <= 0.005 ? 'var(--sa-good)' : over > 0.02 ? 'var(--sa-bad)' : undefined;
     return <b style={{ color: colour || COST_INK }} title={best ? `Best ${money(best.cost)} at ${best.store} (${best.supplier})` : undefined}>{money(c)}</b>;
   };
   const unit = store.unit_description || (store.sale_unit ? `${store.sale_unit}` : '-');
   return (
-    <div style={{ ...panel, display: 'grid', gridTemplateColumns: gridOf(show), borderLeft: `3px solid ${color}`, marginBottom: fill ? 0 : 6, minHeight: 112, ...(fill ? { flex: '1 1 0' } : null) }}>
+    <div style={{ ...panel, display: 'grid', gridTemplateColumns: gridOf(show), borderLeft: `3px solid ${color}`, marginBottom: fill ? 0 : 6, minHeight: 112, ...(fill ? { flex: '1 0 auto' } : null) }}>
       <div style={{ writingMode: 'vertical-rl', textOrientation: 'upright', letterSpacing: 2, fontWeight: 700, color, textAlign: 'center', padding: '4px 0' }}>
         {store.store_code}
       </div>
       <div style={{ padding: 6 }}>
-        <div style={{ background: '#164e63', borderRadius: 4, padding: '4px 8px', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ background: 'var(--sa-chip)', borderRadius: 4, padding: '4px 8px', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
           <span>
             <span style={{ color: PROD_INK, fontWeight: 700 }}>{store.product_name || <i>not matched here</i>}</span>
             {store.store_match_status === 'fuzzy' ? (
               <b title={`${MATCH_LABEL.fuzzy}: matched by name similarity (not in Product Mapping) -- check it is the same product`}
-                style={{ marginLeft: 6, fontSize: 10, color: '#fbbf24' }}>≈ fuzzy</b>
+                style={{ marginLeft: 6, fontSize: 10, color: 'var(--sa-sup)' }}>≈ fuzzy</b>
             ) : null}
           </span>
-          <span style={{ whiteSpace: 'nowrap' }}>{unit} &nbsp; <b style={{ color: '#4ade80' }}>{n(store.total_stock)}</b></span>
+          <span style={{ whiteSpace: 'nowrap' }}>{unit} &nbsp; <b style={{ color: 'var(--sa-good)' }}>{n(store.total_stock)}</b></span>
         </div>
         {sent ? <div style={{ marginTop: 6, opacity: 0.85 }}>Sent from NMW <b>{n(sent.sent)}</b> · period sales <b>{n(sent.sales)}</b></div> : null}
         {lastCost !== undefined ? (
           <div style={{ marginTop: 6, lineHeight: 1.5 }}>
             Last cost {costCell(lastCost)}
-            {best && lastCost > best.cost * 1.005 ? <span style={{ color: '#f87171' }}> +{(((lastCost - best.cost) / best.cost) * 100).toFixed(1)}% vs {best.store}</span> : null}
+            {best && lastCost > best.cost * 1.005 ? <span style={{ color: 'var(--sa-bad)' }}> +{(((lastCost - best.cost) / best.cost) * 100).toFixed(1)}% vs {best.store}</span> : null}
             <div><span style={{ color: SUP_INK, fontWeight: 600 }}>{String(lastBuy.supplier || '').trim()}</span> <span style={{ opacity: 0.75 }}>· {dmy(lastBuy.grndate)}</span></div>
           </div>
         ) : null}
@@ -305,26 +344,27 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
   const nearExpiry = (dash?.batches || []).filter((b) => b.expirydate && new Date(b.expirydate).getTime() < soon && Number(b.stock) > 0).length;
 
   return (
-    <div style={{ padding: '6px 2px', minWidth: compact && !show.bills && !show.batches ? 960 : 1150, ...(compact ? { height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box' } : null) }}>
+    <div style={{ padding: '6px 2px', color: 'var(--sa-text)', minWidth: compact && !show.bills && !show.batches ? 960 : 1150, ...(compact ? { height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box' } : null) }}>
+      <style>{SA_THEME_CSS}</style>
       <div style={{ ...panel, padding: '8px 12px', marginBottom: 6, display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline' }}>
         <b style={{ fontSize: 15, color: PROD_INK }}>{item.product}</b>
         <span style={{ opacity: 0.8 }}>Code: {item.product_code}</span>
-        <span>Matched across {matched} stores{fuzzy ? <b style={{ color: '#fbbf24' }}> ({fuzzy} by similar name)</b> : null}</span>
+        <span>Matched across {matched} stores{fuzzy ? <b style={{ color: 'var(--sa-sup)' }}> ({fuzzy} by similar name)</b> : null}</span>
         <span>Stock: <b>{n(totalStock)}</b></span>
         <span>Last purchase: {dmy(lastGrn)}</span>
         <span>Near expiry: {nearExpiry}</span>
-        {best ? <span>Best cost: <b style={{ color: '#4ade80' }}>{money(best.cost)}</b> at {best.store} · <span style={{ color: SUP_INK }}>{best.supplier}</span> · {dmy(best.date)}</span> : null}
+        {best ? <span>Best cost: <b style={{ color: 'var(--sa-good)' }}>{money(best.cost)}</b> at {best.store} · <span style={{ color: SUP_INK }}>{best.supplier}</span> · {dmy(best.date)}</span> : null}
         {notMatched.length ? <span style={{ opacity: 0.7 }}>Not in {notMatched.join(', ')}</span> : null}
         {item.received !== undefined ? (
           <span style={{ opacity: 0.8 }}>RG received <b>{n(item.received)}</b> · sent <b>{n(item.despatched)}</b> · cover <b>{item.cover_days ?? '-'}</b> d</span>
         ) : null}
-        {item.flag ? <b style={{ color: '#fbbf24' }}>{item.flag}</b> : null}
+        {item.flag ? <b style={{ color: 'var(--sa-sup)' }}>{item.flag}</b> : null}
         {compact ? (
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
             {[['bills', 'Billing history'], ['batches', 'Batches']].map(([k, label]) => (
               <button key={k} type="button" onClick={() => toggle(k)}
-                style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, cursor: 'pointer', border: '1px solid #1e5570',
-                  background: show[k] ? '#12384d' : 'transparent', color: show[k] ? '#e6f1f5' : '#94a3b8' }}>
+                style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, cursor: 'pointer', border: '1px solid var(--sa-rule)',
+                  background: show[k] ? 'var(--sa-th)' : 'transparent', color: show[k] ? 'var(--sa-text)' : 'var(--sa-muted)' }}>
                 {show[k] ? 'Hide' : 'Show'} {label}
               </button>
             ))}
@@ -342,13 +382,13 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
       {busy ? <p>Loading product details…</p> : null}
       {error ? <div role="alert" style={{ color: 'var(--ntm-error)' }}>{error}</div> : null}
       {/* compact: the store rows share the panel's height, as tall as the list beside it */}
-      <div style={compact ? { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 } : undefined}>
+      <div style={compact ? { flex: '1 0 auto', display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 } : undefined}>
         {dash ? shown.map((s, i) => (
           <StoreRow key={s.store_id} store={s} color={STORE_COLORS[i % STORE_COLORS.length]} sent={item.stores?.[s.store_code]} dash={dash}
             rows={compact ? (shown.length > 5 ? 4 : 5) : 6} best={best} fill={compact} show={show} months={months} />
         )) : null}
       </div>
-      <div style={{ fontSize: 11, opacity: 0.7 }}>
+      <div style={{ fontSize: 11, color: 'var(--sa-muted)' }}>
         Chart: <span style={{ color: '#3b82f6' }}>■</span> purchase <span style={{ color: '#22c55e' }}>■</span> sale + transfer out <span style={{ color: '#ef4444' }}>■</span> stock (month-end; this month live). P.Age / S.Age = days since purchase / last sale. Cost = PTR less discount, spread over free qty; green = best of the stores' latest purchases, red = over 2% dearer.
       </div>
     </div>
