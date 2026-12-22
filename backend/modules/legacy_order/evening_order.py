@@ -296,9 +296,12 @@ def _wait_for_job(job_id):
     return service.get_job(job_id)
 
 
+EVENING_COMPARE_MODE = "TODAY"
+
+
 def run_stores(stores, trigger, since=None, started_by=None):
     """Order Process for each store, one after another, with the store's saved
-    Compare mode (NONE = the plain .73-style order). Both Order Process
+    Compare mode overridden to EVENING_COMPARE_MODE. Both Order Process
     warnings are acknowledged (nobody is there to click them).
     since: a store already run manually (service.start_order_process's
     default trigger="manual") at/after this time is skipped -- the operator
@@ -334,6 +337,9 @@ def run_stores(stores, trigger, since=None, started_by=None):
             job_id = service.start_order_process(
                 name, mode=rulebook_order.get_order_mode(name) or "local",
                 confirmed_stale_order=True, trigger="evening",
+                # Owner 2026-12-22: every evening order compares with all of
+                # today's earlier orders, whatever the store's saved mode.
+                compare_mode=EVENING_COMPARE_MODE,
             )
             entry["job_id"] = job_id
             if timed and started_by:
