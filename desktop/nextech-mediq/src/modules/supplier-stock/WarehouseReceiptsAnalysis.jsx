@@ -58,7 +58,7 @@ const netCost = (p) => {
 // At least half of a supplier's name, never under 12 characters.
 const supShort = (name) => {
   const s = String(name || '').trim();
-  return s.slice(0, Math.max(12, Math.ceil(s.length / 2)));
+  return s.slice(0, Math.max(18, Math.ceil(s.length * 0.6)));
 };
 const money = (v) => (v === null || v === undefined ? '-' : Number(v).toFixed(2));
 const ageDays = (v) => {
@@ -68,7 +68,7 @@ const ageDays = (v) => {
 };
 
 // Store | product | trend | purchase | billing | batches (batches last, owner 2026-12-22).
-const GRID = '26px minmax(170px,0.9fr) minmax(150px,0.7fr) minmax(380px,1.7fr) minmax(210px,1fr) minmax(165px,0.7fr)';
+const GRID = '26px minmax(170px,0.9fr) minmax(150px,0.7fr) minmax(430px,1.9fr) minmax(210px,1fr) minmax(165px,0.7fr)';
 const SECTION = {
   product: '#334155', trend: '#334155', batches: '#a16207', purchase: '#0e7490', billing: '#b91c1c',
 };
@@ -140,7 +140,7 @@ function Tbl({ head, rows, empty }) {
   );
 }
 
-function StoreRow({ store, color, sent, dash, rows = 6, best }) {
+function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false }) {
   const by = (list) => (list || []).filter((r) => r.store_id === store.store_id);
   const mv = by(dash.movement);
   // Only batches that still hold stock; with none, just the most recent batch.
@@ -167,7 +167,7 @@ function StoreRow({ store, color, sent, dash, rows = 6, best }) {
   };
   const unit = store.unit_description || (store.sale_unit ? `${store.sale_unit}` : '-');
   return (
-    <div style={{ ...panel, display: 'grid', gridTemplateColumns: GRID, borderLeft: `3px solid ${color}`, marginBottom: 6, minHeight: 112 }}>
+    <div style={{ ...panel, display: 'grid', gridTemplateColumns: GRID, borderLeft: `3px solid ${color}`, marginBottom: fill ? 0 : 6, minHeight: 112, ...(fill ? { flex: '1 1 0' } : null) }}>
       <div style={{ writingMode: 'vertical-rl', textOrientation: 'upright', letterSpacing: 2, fontWeight: 700, color, textAlign: 'center', padding: '4px 0' }}>
         {store.store_code}
       </div>
@@ -253,7 +253,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
   const nearExpiry = (dash?.batches || []).filter((b) => b.expirydate && new Date(b.expirydate).getTime() < soon && Number(b.stock) > 0).length;
 
   return (
-    <div style={{ padding: '6px 2px', minWidth: 1100 }}>
+    <div style={{ padding: '6px 2px', minWidth: 1150, ...(compact ? { height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box' } : null) }}>
       <div style={{ ...panel, padding: '8px 12px', marginBottom: 6, display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline' }}>
         <b style={{ fontSize: 15, color: PROD_INK }}>{item.product}</b>
         <span style={{ opacity: 0.8 }}>Code: {item.product_code}</span>
@@ -278,10 +278,13 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
       </div>
       {busy ? <p>Loading product details…</p> : null}
       {error ? <div role="alert" style={{ color: 'var(--ntm-error)' }}>{error}</div> : null}
-      {dash ? shown.map((s, i) => (
-        <StoreRow key={s.store_id} store={s} color={STORE_COLORS[i % STORE_COLORS.length]} sent={item.stores?.[s.store_code]} dash={dash}
-          rows={compact ? 4 : 6} best={best} />
-      )) : null}
+      {/* compact: the store rows share the panel's height, as tall as the list beside it */}
+      <div style={compact ? { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 } : undefined}>
+        {dash ? shown.map((s, i) => (
+          <StoreRow key={s.store_id} store={s} color={STORE_COLORS[i % STORE_COLORS.length]} sent={item.stores?.[s.store_code]} dash={dash}
+            rows={compact ? (shown.length > 5 ? 4 : 5) : 6} best={best} fill={compact} />
+        )) : null}
+      </div>
       <div style={{ fontSize: 11, opacity: 0.7 }}>
         Chart: <span style={{ color: '#3b82f6' }}>■</span> purchase <span style={{ color: '#22c55e' }}>■</span> sale + transfer out <span style={{ color: '#ef4444' }}>■</span> stock (month-end; this month live). P.Age / S.Age = days since purchase / last sale. Cost = PTR less discount, spread over free qty; green = best of the stores' latest purchases, red = over 2% dearer.
       </div>

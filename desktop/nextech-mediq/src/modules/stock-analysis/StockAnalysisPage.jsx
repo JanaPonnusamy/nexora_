@@ -21,7 +21,7 @@ import { ProductStoreDetails, loadProductDetail, productDetailCached } from '../
 import '../procurement-workspace/procurementWorkspace.css';
 
 const SAVE_KEY = 'mediq.stockAnalysis.v3';
-const WIDTH_KEY = 'mediq.stockAnalysis.listWidth2';
+const WIDTH_KEY = 'mediq.stockAnalysis.listWidth3';
 const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
 const n = (v) => (v === null || v === undefined || v === '' ? '-' : inr.format(Number(v)));
 
@@ -40,8 +40,22 @@ const LEAD = [
   'qty',
   ['totalorderqty', 'orderqty', 'order', 'qty'],
   ['lowestrate', 'lowrate', 'rate'],
+  'mrp',
   ['lowestsupplier', 'supplier'],
 ];
+// One colour per kind of figure so the row reads across (owner 2026-12-22).
+const INK = { qty: '#16a34a', total: '#d97706', rate: '#0ea5e9', mrp: '#a855f7', supplier: '#ca8a04', stock: '#14b8a6' };
+function inkOf(c) {
+  if (c.key === 'qty') return INK.qty;
+  if (c.key === 'mrp') return INK.mrp;
+  if (c.key === 'stock') return INK.stock;
+  const h = norm(c.label);
+  if (h.includes('supplier')) return INK.supplier;
+  if (h.includes('rate') || h.includes('ptr')) return INK.rate;
+  if (h.includes('mrp')) return INK.mrp;
+  if (h.includes('qty') || h.includes('order')) return INK.total;
+  return undefined;
+}
 const pickHead = (labels, words) => {
   for (const w of words) {
     const hit = labels.find((l) => norm(l).includes(w));
@@ -58,7 +72,7 @@ const colWidth = (c) => {
   if (c.key === 'qty') return 64;
   if (c.key === 'stock' || c.key === 'mrp') return 56;
   const h = norm(c.label);
-  if (h.includes('supplier')) return 150;
+  if (h.includes('supplier')) return 190;
   if (h.includes('pack')) return 44;
   if (h.includes('rate')) return 60;
   if (h.includes('qty') || h.includes('order')) return 66;
@@ -72,7 +86,7 @@ function shortLabel(label) {
   if (h === 'lowestsupplier') return 'Low Supplier';
   return String(label).replace(/\s*\(.*\)\s*$/, '').trim() || label;
 }
-const NAME_WIDTH = 210;
+const NAME_WIDTH = 190;
 const PREFETCH_WORKERS = 3;
 
 function cellText(v) {
@@ -163,7 +177,7 @@ function save(all) {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(all)); } catch { /* storage full or blocked: the list still works this session */ }
 }
 function savedWidth() {
-  try { return Number(localStorage.getItem(WIDTH_KEY)) || 680; } catch { return 680; }
+  try { return Number(localStorage.getItem(WIDTH_KEY)) || 760; } catch { return 760; }
 }
 
 function allCols(list) {
@@ -175,7 +189,7 @@ function defaultOrder(cols) {
   const lead = [];
   for (const m of LEAD) {
     let c;
-    if (m === 'qty') c = cols.find((x) => x.key === 'qty');
+    if (m === 'qty' || m === 'mrp') c = cols.find((x) => x.key === m);
     else {
       const label = pickHead(excel.filter((x) => !taken.has(x.key)).map((x) => x.label), m);
       c = excel.find((x) => x.label === label);
@@ -480,7 +494,7 @@ export function StockAnalysisPage() {
                       const text = norm(c.label).includes('supplier');
                       return (
                         <th key={c.key} className={text ? undefined : 'ow-num'} draggable
-                          style={{ cursor: 'grab', color: c.key === 'qty' ? 'var(--nx-success-ink, #15803d)' : undefined }}
+                          style={{ cursor: 'grab', color: inkOf(c) }}
                           title={c.key === 'qty' ? "Quantity to order now: starts at the file's total order qty, saved on this PC and included in Export. Drag to move." : `${c.label} - drag to move`}
                           onDragStart={() => { dragCol.current = c.key; }} onDragOver={(e) => e.preventDefault()} onDrop={() => dropCol(c.key)}>
                           {c.key === 'qty' ? 'Order Qty' : shortLabel(c.label)}
@@ -507,14 +521,14 @@ export function StockAnalysisPage() {
                             return (
                               <td key="qty" className="ow-num">
                                 <input className="ow-qty" type="text" inputMode="decimal" value={r.qty ?? ''} onChange={(e) => setQty(i, e.target.value)}
-                                  onFocus={(e) => { setSelected(i); e.target.select(); }} style={{ width: 60 }}
+                                  onFocus={(e) => { setSelected(i); e.target.select(); }} style={{ width: 56, color: INK.qty, fontWeight: 700 }}
                                   aria-label={`Order qty for ${name}`} />
                               </td>
                             );
                           }
                           const text = norm(c.label).includes('supplier');
                           const v = cellValue(r, c.key);
-                          return <td key={c.key} className={text ? undefined : 'ow-num'} title={String(v)}>{v}</td>;
+                          return <td key={c.key} className={text ? undefined : 'ow-num'} title={String(v)} style={{ color: inkOf(c), fontWeight: inkOf(c) ? 600 : undefined }}>{v}</td>;
                         })}
                       </tr>
                     );
