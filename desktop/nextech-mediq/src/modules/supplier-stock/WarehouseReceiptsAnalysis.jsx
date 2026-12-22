@@ -7,8 +7,33 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { apiGet } from '../../api/client.js';
 
 const TIMEOUT = 240000;
-const DETAIL_CACHE = new Map(); // reopening a product within 5 min is instant
-const DETAIL_TTL_MS = 5 * 60 * 1000;
+const DETAIL_CACHE = new Map(); // key -> { d, at } or { p } while loading
+const DETAIL_TTL_MS = 30 * 60 * 1000;
+// Supplier names, product names and money each keep one colour, so a row
+// reads as columns instead of a paragraph (owner 2026-12-22).
+const SUP_INK = '#fbbf24';
+const PROD_INK = '#7dd3fc';
+const COST_INK = '#f8fafc';
+
+// One product's all-store detail, cached for DETAIL_TTL_MS and shared by
+// every caller: Stock Analysis prefetches its whole Excel list through this,
+// so picking a row is instant.
+export function loadProductDetail(tenantId, storeId, productCode) {
+  const key = `${tenantId}:${storeId}:${productCode}`;
+  const hit = DETAIL_CACHE.get(key);
+  if (hit?.p) return hit.p;
+  if (hit && Date.now() - hit.at < DETAIL_TTL_MS) return Promise.resolve(hit.d);
+  const p = apiGet(`/api/supplier-purchase-analysis/product-detail?tenant_id=${tenantId}&store_id=${storeId}&product_code=${productCode}&months=4`, { timeoutMs: TIMEOUT })
+    .then((d) => { DETAIL_CACHE.set(key, { d, at: Date.now() }); return d; })
+    .catch((e) => { DETAIL_CACHE.delete(key); throw e; });
+  DETAIL_CACHE.set(key, { p });
+  return p;
+}
+
+export function productDetailCached(tenantId, storeId, productCode) {
+  const hit = DETAIL_CACHE.get(`${tenantId}:${storeId}:${productCode}`);
+  return Boolean(hit && !hit.p && Date.now() - hit.at < DETAIL_TTL_MS);
+}
 const MATCH_LABEL = { mapped: 'Mapped', name: 'Same name', fuzzy: 'Similar name' };
 const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 1 });
 const n = (v) => (v === null || v === undefined || v === '' ? '-' : inr.format(Number(v)));
@@ -110,7 +135,7 @@ function Tbl({ head, rows, empty }) {
   return (
     <table style={cellTable}>
       <thead><tr>{head.map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
-      <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} style={td}>{c}</td>)}</tr>)}</tbody>
+      <tbody>{rows.map((r, i) => <tr key={i} style={{ background: i % 2 ? 'rgba(255,255,255,0.045)' : undefined }}>{r.map((c, j) => <td key={j} style={td}>{c}</td>)}</tr>)}</tbody>
     </table>
   );
 }
@@ -138,7 +163,7 @@ function StoreRow({ store, color, sent, dash, rows = 6, best }) {
     if (c === null) return '-';
     const over = best ? (c - best.cost) / best.cost : 0;
     const colour = !best ? undefined : over <= 0.005 ? '#4ade80' : over > 0.02 ? '#f87171' : undefined;
-    return <b style={{ color: colour }} title={best ? `Best ${money(best.cost)} at ${best.store} (${best.supplier})` : undefined}>{money(c)}</b>;
+    return <b style={{ color: colour || COST_INK }} title={best ? `Best ${money(best.cost)} at ${best.store} (${best.supplier})` : undefined}>{money(c)}</b>;
   };
   const unit = store.unit_description || (store.sale_unit ? `${store.sale_unit}` : '-');
   return (
@@ -149,7 +174,7 @@ function StoreRow({ store, color, sent, dash, rows = 6, best }) {
       <div style={{ padding: 6 }}>
         <div style={{ background: '#164e63', borderRadius: 4, padding: '4px 8px', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
           <span>
-            {store.product_name || <i>not matched here</i>}
+            <span style={{ color: PROD_INK, fontWeight: 700 }}>{store.product_name || <i>not matched here</i>}</span>
             {store.store_match_status === 'fuzzy' ? (
               <b title={`${MATCH_LABEL.fuzzy}: matched by name similarity (not in Product Mapping) -- check it is the same product`}
                 style={{ marginLeft: 6, fontSize: 10, color: '#fbbf24' }}>≈ fuzzy</b>
@@ -162,7 +187,7 @@ function StoreRow({ store, color, sent, dash, rows = 6, best }) {
           <div style={{ marginTop: 6, lineHeight: 1.5 }}>
             Last cost {costCell(lastCost)}
             {best && lastCost > best.cost * 1.005 ? <span style={{ color: '#f87171' }}> +{(((lastCost - best.cost) / best.cost) * 100).toFixed(1)}% vs {best.store}</span> : null}
-            <div style={{ opacity: 0.85 }}>{String(lastBuy.supplier || '').trim()} · {dmy(lastBuy.grndate)}</div>
+            <div><span style={{ color: SUP_INK, fontWeight: 600 }}>{String(lastBuy.supplier || '').trim()}</span> <span style={{ opacity: 0.75 }}>· {dmy(lastBuy.grndate)}</span></div>
           </div>
         ) : null}
       </div>
@@ -170,7 +195,7 @@ function StoreRow({ store, color, sent, dash, rows = 6, best }) {
       <div style={{ padding: 6 }}>
         <Tbl empty="No purchases." head={['Qty', 'Free', 'Dis%', 'Cost', 'PTR', 'GRN Date', 'Supplier']}
           rows={purchases.map((p) => [n(p.qty), n(p.free), n(p.discount), costCell(netCost(p)), money(p.ptr), dmy(p.grndate),
-            <span title={String(p.supplier || '').trim()} style={{ display: 'block', textAlign: 'left' }}>{supShort(p.supplier)}</span>])} />
+            <span title={String(p.supplier || '').trim()} style={{ display: 'block', textAlign: 'left', color: SUP_INK }}>{supShort(p.supplier)}</span>])} />
       </div>
       <div style={{ padding: 6 }}>
         <Tbl empty="No bills." head={['Qty', 'Dis%', 'Date', 'Bill No', 'MRP']}
@@ -194,14 +219,13 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
 
   useEffect(() => {
     let live = true;
-    const key = `${tenantId}:${item.wh_store_id}:${item.product_code}`;
-    const hit = DETAIL_CACHE.get(key);
+    const hit = DETAIL_CACHE.get(`${tenantId}:${item.wh_store_id}:${item.product_code}`);
     setError('');
-    if (hit && Date.now() - hit.at < DETAIL_TTL_MS) { setDash(hit.d); setBusy(false); return undefined; }
+    if (hit && !hit.p && Date.now() - hit.at < DETAIL_TTL_MS) { setDash(hit.d); setBusy(false); return undefined; }
     setDash(null);
     setBusy(true);
-    apiGet(`/api/supplier-purchase-analysis/product-detail?tenant_id=${tenantId}&store_id=${item.wh_store_id}&product_code=${item.product_code}&months=4`, { timeoutMs: TIMEOUT })
-      .then((d) => { DETAIL_CACHE.set(key, { d, at: Date.now() }); if (live) setDash(d); })
+    loadProductDetail(tenantId, item.wh_store_id, item.product_code)
+      .then((d) => { if (live) setDash(d); })
       .catch((e) => live && setError(e?.message || 'Could not load product detail'))
       .finally(() => live && setBusy(false));
     return () => { live = false; };
@@ -231,13 +255,13 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
   return (
     <div style={{ padding: '6px 2px', minWidth: 1100 }}>
       <div style={{ ...panel, padding: '8px 12px', marginBottom: 6, display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline' }}>
-        <b style={{ fontSize: 15 }}>{item.product}</b>
+        <b style={{ fontSize: 15, color: PROD_INK }}>{item.product}</b>
         <span style={{ opacity: 0.8 }}>Code: {item.product_code}</span>
         <span>Matched across {matched} stores{fuzzy ? <b style={{ color: '#fbbf24' }}> ({fuzzy} by similar name)</b> : null}</span>
         <span>Stock: <b>{n(totalStock)}</b></span>
         <span>Last purchase: {dmy(lastGrn)}</span>
         <span>Near expiry: {nearExpiry}</span>
-        {best ? <span>Best cost: <b style={{ color: '#4ade80' }}>{money(best.cost)}</b> at {best.store} · {best.supplier} · {dmy(best.date)}</span> : null}
+        {best ? <span>Best cost: <b style={{ color: '#4ade80' }}>{money(best.cost)}</b> at {best.store} · <span style={{ color: SUP_INK }}>{best.supplier}</span> · {dmy(best.date)}</span> : null}
         {notMatched.length ? <span style={{ opacity: 0.7 }}>Not in {notMatched.join(', ')}</span> : null}
         {item.received !== undefined ? (
           <span style={{ opacity: 0.8 }}>RG received <b>{n(item.received)}</b> · sent <b>{n(item.despatched)}</b> · cover <b>{item.cover_days ?? '-'}</b> d</span>

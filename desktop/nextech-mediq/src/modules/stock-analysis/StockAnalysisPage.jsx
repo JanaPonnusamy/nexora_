@@ -16,7 +16,9 @@ import { PageLayout } from '../../layouts/PageLayout.jsx';
 import { useAuth } from '../../contexts/AuthContext.jsx';
 import { apiPost } from '../../api/client.js';
 import { EmptyState } from '../../components/states/EmptyState.jsx';
-import { ProductStoreDetails } from '../supplier-stock/WarehouseReceiptsAnalysis.jsx';
+import { ProductStoreDetails, loadProductDetail, productDetailCached } from '../supplier-stock/WarehouseReceiptsAnalysis.jsx';
+// The Procurement grid's look (.ow-screen / .ow-fixed / .ow-qty).
+import '../procurement-workspace/procurementWorkspace.css';
 
 const SAVE_KEY = 'mediq.stockAnalysis.v3';
 const WIDTH_KEY = 'mediq.stockAnalysis.listWidth';
@@ -30,14 +32,38 @@ const NAME_HEADS = ['productname', 'pname', 'product', 'name', 'itemname', 'item
 // stays a column of its own beside it.
 const QTY_HEADS = ['instantorderqty', 'instantqty'];
 const BASE_COLS = [{ key: 'qty', label: 'Instant Order Qty' }, { key: 'stock', label: 'Stock' }, { key: 'mrp', label: 'MRP' }];
-// Default layout after Product (owner 2026-12-22).
+// Default layout after Product (owner 2026-12-22): Packing, the edit box,
+// the file's (total) order qty, Low Rate, Supplier, then the rest. Each slot
+// takes the first column matching its most specific word.
 const LEAD = [
-  (h) => h.includes('pack'),
+  ['pack'],
   'qty',
-  (h) => h.includes('order') || h.includes('qty'),
-  (h) => h.includes('lowrate') || h.includes('rate'),
-  (h) => h.includes('supplier') || h === 'sup',
+  ['totalorderqty', 'orderqty', 'order', 'qty'],
+  ['lowestrate', 'lowrate', 'rate'],
+  ['lowestsupplier', 'supplier'],
 ];
+const pickHead = (labels, words) => {
+  for (const w of words) {
+    const hit = labels.find((l) => norm(l).includes(w));
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+};
+// The edit box starts at the file's order qty when that is a plain number
+// (owner: "input box default value = TOTAL ORDER QTY").
+const qtyOf = (v) => (/^\d+(\.\d+)?$/.test(String(v ?? '').trim()) ? String(v).trim() : '');
+const colWidth = (c) => {
+  if (c.key === 'qty') return 74;
+  if (c.key === 'stock' || c.key === 'mrp') return 62;
+  const h = norm(c.label);
+  if (h.includes('supplier')) return 170;
+  if (h.includes('pack')) return 52;
+  if (h.includes('rate')) return 66;
+  if (h.includes('qty') || h.includes('order')) return 82;
+  return Math.min(110, Math.max(58, c.label.length * 7));
+};
+const NAME_WIDTH = 250;
+const PREFETCH_WORKERS = 3;
 
 function cellText(v) {
   if (v === null || v === undefined) return '';
@@ -138,7 +164,12 @@ function defaultOrder(cols) {
   const taken = new Set();
   const lead = [];
   for (const m of LEAD) {
-    const c = m === 'qty' ? cols.find((x) => x.key === 'qty') : excel.find((x) => !taken.has(x.key) && m(norm(x.label)));
+    let c;
+    if (m === 'qty') c = cols.find((x) => x.key === 'qty');
+    else {
+      const label = pickHead(excel.filter((x) => !taken.has(x.key)).map((x) => x.label), m);
+      c = excel.find((x) => x.label === label);
+    }
     if (c) { taken.add(c.key); lead.push(c); }
   }
   return [...lead, ...excel.filter((c) => !taken.has(c.key)), ...cols.filter((c) => !c.key.startsWith('x:') && !taken.has(c.key))];
@@ -181,8 +212,6 @@ async function exportList(list, storeCode) {
   URL.revokeObjectURL(url);
 }
 
-const th = { fontSize: 11, padding: '5px 6px' };
-const td = { padding: '3px 6px', textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' };
 
 export function StockAnalysisPage() {
   const { tenantId, storeId: headerStoreId, stores } = useAuth();
@@ -229,10 +258,15 @@ export function StockAnalysisPage() {
       store_id: storeId,
       items: items.map(({ product_code, product_name }) => ({ product_code, product_name })),
     }, { timeoutMs: 120000 });
-    const rows = (res.items || []).map((r, i) => ({ ...r, excel: items[i], qty: items[i].qty ?? '' }));
+    const orderHead = pickHead(heads, LEAD[2]);
+    const rows = (res.items || []).map((r, i) => ({
+      ...r, excel: items[i], qty: qtyOf(items[i].qty) || (orderHead ? qtyOf(items[i].extra?.[orderHead]) : ''),
+    }));
+    // A layout belongs to its sheet: another sheet starts from the default.
+    const same = prev && prev.fileName === fileName && prev.sheet === sheet;
     keep({
       fileName, sheets: book.sheets, sheet, heads, rows,
-      colOrder: prev?.colOrder || [], hidden: prev?.hidden || [], loadedAt: new Date().toISOString(),
+      colOrder: same ? prev.colOrder || [] : [], hidden: same ? prev.hidden || [] : [], loadedAt: new Date().toISOString(),
     });
     setSelected(rows.findIndex((r) => r.product_code != null));
   }
@@ -262,6 +296,29 @@ export function StockAnalysisPage() {
     }
     run(() => loadSheet(opened.book, opened.file.name, sheet, list));
   }
+
+  // Once a list is loaded, every product's all-store detail is fetched in the
+  // background (owner 2026-12-22: "immediately read product details, store in
+  // cache"), so picking a row shows it at once.
+  const [ready, setReady] = useState({ done: 0, total: 0 });
+  useEffect(() => {
+    const codes = [...new Set((list?.rows || []).filter((r) => r.product_code != null).map((r) => r.product_code))];
+    if (!tenantId || !storeId || !codes.length) { setReady({ done: 0, total: 0 }); return undefined; }
+    let stop = false;
+    let done = codes.filter((c) => productDetailCached(tenantId, storeId, c)).length;
+    const queue = codes.filter((c) => !productDetailCached(tenantId, storeId, c));
+    setReady({ done, total: codes.length });
+    const worker = async () => {
+      while (!stop && queue.length) {
+        const code = queue.shift();
+        try { await loadProductDetail(tenantId, storeId, code); } catch { /* shown when the row is opened */ }
+        if (!stop) { done += 1; setReady({ done, total: codes.length }); }
+      }
+    };
+    for (let k = 0; k < PREFETCH_WORKERS; k += 1) worker();
+    return () => { stop = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tenantId, storeId, list?.loadedAt]);
 
   const cols = useMemo(() => orderedCols(list).filter((c) => !(list?.hidden || []).includes(c.key)), [list]);
   const needle = search.trim().toLowerCase();
@@ -320,18 +377,18 @@ export function StockAnalysisPage() {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       move(e.key === 'ArrowDown' ? 1 : -1);
-      if (e.target.tagName === 'INPUT') setTimeout(() => gridRef.current?.querySelector('tr.is-selected input')?.focus(), 0);
+      if (e.target.tagName === 'INPUT') setTimeout(() => gridRef.current?.querySelector('tr.ow-row-sel input')?.focus(), 0);
     } else if (e.key === 'Enter' && e.target.tagName === 'INPUT') {
       e.preventDefault();
       move(1);
-      setTimeout(() => gridRef.current?.querySelector('tr.is-selected input')?.select(), 0);
+      setTimeout(() => gridRef.current?.querySelector('tr.ow-row-sel input')?.select(), 0);
     }
   }
 
   return (
     <PageLayout
       title="Stock Analysis"
-      description={list ? `${list.fileName}${list.sheets?.length > 1 ? ` (${list.sheet})` : ''} · ${list.rows.length} products · ${unmatched} not found in ${storeCode} · ${ordered} with an order qty` : 'Load a product list from Excel, then pick a product to see it in every store.'}
+      description={list ? `${list.fileName}${list.sheets?.length > 1 ? ` (${list.sheet})` : ''} · ${list.rows.length} products · ${unmatched} not found in ${storeCode} · ${ordered} with an order qty${ready.total ? ` · details ready ${ready.done}/${ready.total}` : ''}` : 'Load a product list from Excel, then pick a product to see it in every store.'}
       dense
     >
       <div className="ntm-supplier-stock__toolbar">
@@ -386,41 +443,64 @@ export function StockAnalysisPage() {
         <EmptyState title="No product list" description="Load an Excel file with a Product Code or Product Name column. Columns start as Packing, Instant Order Qty, Order Qty, Low Rate, Supplier, then the rest." />
       ) : (
         <div style={{ display: 'flex', minHeight: 0, flex: 1, height: 'calc(100vh - 190px)' }}>
-          <div ref={gridRef} onKeyDown={onGridKey} tabIndex={0} style={{ flex: `0 0 ${width}px`, overflow: 'auto', outline: 'none' }}>
-            <table className="ms-table" style={{ fontSize: 12 }}>
-              <thead>
-                <tr>
-                  <th style={{ ...th, textAlign: 'left', cursor: 'default', minWidth: 200 }}>Product</th>
-                  {cols.map((c) => (
-                    <th key={c.key} style={{ ...th, cursor: 'grab', color: c.key === 'qty' ? '#16a34a' : undefined }} draggable
-                      title={c.key === 'qty' ? 'Quantity to order now; saved on this PC and included in Export. Drag to move.' : 'Drag to move this column'}
-                      onDragStart={() => { dragCol.current = c.key; }} onDragOver={(e) => e.preventDefault()} onDrop={() => dropCol(c.key)}>
-                      {c.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map(({ r, i }) => (
-                  <tr key={i} data-row={i} className={i === selected ? 'is-selected' : ''} onClick={() => setSelected(i)}
-                    style={{ cursor: 'pointer', background: i === selected ? 'rgba(59,130,246,0.22)' : undefined, opacity: r.product_code == null ? 0.6 : 1 }}>
-                    <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal' }}>
-                      {r.product_name || r.excel.product_name || '-'}
-                      <div style={{ fontSize: 10, opacity: 0.7 }}>
-                        {r.product_code ?? r.excel.product_code}
-                        {r.product_code == null ? <b style={{ color: '#f59e0b', marginLeft: 6 }}>not found in {storeCode}</b> : null}
-                      </div>
-                    </td>
-                    {cols.map((c) => (c.key === 'qty' ? (
-                      <td key="qty" style={td}>
-                        <input type="text" inputMode="decimal" value={r.qty ?? ''} onChange={(e) => setQty(i, e.target.value)}
-                          onFocus={() => setSelected(i)} style={{ width: 64, textAlign: 'right' }} aria-label={`Instant order qty for ${r.product_name || r.excel.product_name}`} />
-                      </td>
-                    ) : <td key={c.key} style={td}>{cellValue(r, c.key)}</td>))}
+          <div className="ow-screen" style={{ flex: `0 0 ${width}px`, minWidth: 0 }}>
+            <div className="ow-grid" ref={gridRef} onKeyDown={onGridKey} tabIndex={0} style={{ outline: 'none' }}>
+              <table className="ow-fixed">
+                <colgroup>
+                  <col style={{ width: '44px' }} />
+                  <col style={{ width: `${NAME_WIDTH}px` }} />
+                  {cols.map((c) => <col key={c.key} style={{ width: `${colWidth(c)}px` }} />)}
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th className="ow-num">S.No</th>
+                    <th>Product</th>
+                    {cols.map((c) => {
+                      const text = norm(c.label).includes('supplier');
+                      return (
+                        <th key={c.key} className={text ? undefined : 'ow-num'} draggable
+                          style={{ cursor: 'grab', color: c.key === 'qty' ? 'var(--nx-success-ink, #15803d)' : undefined }}
+                          title={c.key === 'qty' ? "Quantity to order now: starts at the file's order qty, saved on this PC and included in Export. Drag to move." : `${c.label} - drag to move`}
+                          onDragStart={() => { dragCol.current = c.key; }} onDragOver={(e) => e.preventDefault()} onDrop={() => dropCol(c.key)}>
+                          {c.key === 'qty' ? 'Order Qty' : c.label}
+                        </th>
+                      );
+                    })}
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {shown.map(({ r, i }, pos) => {
+                    const name = r.product_name || r.excel.product_name || '-';
+                    const code = r.product_code ?? r.excel.product_code;
+                    const missing = r.product_code == null;
+                    return (
+                      <tr key={i} data-row={i} className={i === selected ? 'ow-row-sel' : undefined} onClick={() => setSelected(i)}
+                        style={{ cursor: 'pointer', opacity: missing ? 0.55 : 1 }}>
+                        <td className="ow-num">{pos + 1}</td>
+                        <td title={`${name}${code ? ` - ${code}` : ''}${missing ? ` - not found in ${storeCode}` : ''}`} style={{ fontWeight: 600 }}>
+                          {missing ? <span style={{ color: 'var(--nx-danger-ink, #b91c1c)', marginRight: 4 }}>●</span> : null}
+                          {name}
+                        </td>
+                        {cols.map((c) => {
+                          if (c.key === 'qty') {
+                            return (
+                              <td key="qty" className="ow-num">
+                                <input className="ow-qty" type="text" inputMode="decimal" value={r.qty ?? ''} onChange={(e) => setQty(i, e.target.value)}
+                                  onFocus={(e) => { setSelected(i); e.target.select(); }} style={{ width: 60 }}
+                                  aria-label={`Order qty for ${name}`} />
+                              </td>
+                            );
+                          }
+                          const text = norm(c.label).includes('supplier');
+                          const v = cellValue(r, c.key);
+                          return <td key={c.key} className={text ? undefined : 'ow-num'} title={String(v)}>{v}</td>;
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
           <div role="separator" aria-orientation="vertical" title="Drag to resize" onMouseDown={startResize}
             style={{ flex: '0 0 6px', cursor: 'col-resize', background: 'var(--ntm-border, #cbd5e1)', margin: '0 4px', borderRadius: 3 }} />
