@@ -340,13 +340,14 @@ export function StockAnalysisPage() {
     const codes = [...new Set((list?.rows || []).filter((r) => r.product_code != null).map((r) => r.product_code))];
     if (!tenantId || !storeId || !codes.length) { setReady({ done: 0, total: 0 }); return undefined; }
     let stop = false;
-    let done = codes.filter((c) => productDetailCached(tenantId, storeId, c)).length;
-    const queue = codes.filter((c) => !productDetailCached(tenantId, storeId, c));
+    // 6 months: the sales trend Stock Analysis shows (ProductStoreDetails compact).
+    let done = codes.filter((c) => productDetailCached(tenantId, storeId, c, 6)).length;
+    const queue = codes.filter((c) => !productDetailCached(tenantId, storeId, c, 6));
     setReady({ done, total: codes.length });
     const worker = async () => {
       while (!stop && queue.length) {
         const code = queue.shift();
-        try { await loadProductDetail(tenantId, storeId, code); } catch { /* shown when the row is opened */ }
+        try { await loadProductDetail(tenantId, storeId, code, 6); } catch { /* shown when the row is opened */ }
         if (!stop) { done += 1; setReady({ done, total: codes.length }); }
       }
     };

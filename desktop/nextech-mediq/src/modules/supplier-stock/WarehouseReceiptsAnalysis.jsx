@@ -18,20 +18,20 @@ const COST_INK = '#f8fafc';
 // One product's all-store detail, cached for DETAIL_TTL_MS and shared by
 // every caller: Stock Analysis prefetches its whole Excel list through this,
 // so picking a row is instant.
-export function loadProductDetail(tenantId, storeId, productCode) {
-  const key = `${tenantId}:${storeId}:${productCode}`;
+export function loadProductDetail(tenantId, storeId, productCode, months = 4) {
+  const key = `${tenantId}:${storeId}:${productCode}:${months}`;
   const hit = DETAIL_CACHE.get(key);
   if (hit?.p) return hit.p;
   if (hit && Date.now() - hit.at < DETAIL_TTL_MS) return Promise.resolve(hit.d);
-  const p = apiGet(`/api/supplier-purchase-analysis/product-detail?tenant_id=${tenantId}&store_id=${storeId}&product_code=${productCode}&months=4`, { timeoutMs: TIMEOUT })
+  const p = apiGet(`/api/supplier-purchase-analysis/product-detail?tenant_id=${tenantId}&store_id=${storeId}&product_code=${productCode}&months=${months}`, { timeoutMs: TIMEOUT })
     .then((d) => { DETAIL_CACHE.set(key, { d, at: Date.now() }); return d; })
     .catch((e) => { DETAIL_CACHE.delete(key); throw e; });
   DETAIL_CACHE.set(key, { p });
   return p;
 }
 
-export function productDetailCached(tenantId, storeId, productCode) {
-  const hit = DETAIL_CACHE.get(`${tenantId}:${storeId}:${productCode}`);
+export function productDetailCached(tenantId, storeId, productCode, months = 4) {
+  const hit = DETAIL_CACHE.get(`${tenantId}:${storeId}:${productCode}:${months}`);
   return Boolean(hit && !hit.p && Date.now() - hit.at < DETAIL_TTL_MS);
 }
 const MATCH_LABEL = { mapped: 'Mapped', name: 'Same name', fuzzy: 'Similar name' };
@@ -67,8 +67,19 @@ const ageDays = (v) => {
   return Number.isNaN(t) ? null : Math.max(0, Math.round((Date.now() - t) / 86400000));
 };
 
-// Store | product | trend | purchase | billing | batches (batches last, owner 2026-12-22).
-const GRID = '26px minmax(170px,0.9fr) minmax(150px,0.7fr) minmax(430px,1.9fr) minmax(210px,1fr) minmax(165px,0.7fr)';
+// Store | product | trend | purchase | billing | batches (batches last, owner
+// 2026-12-22). With billing and batches hidden (Stock Analysis default) the
+// sales trend takes their space.
+const gridOf = (show) => ['26px', 'minmax(170px,0.9fr)',
+  show.bills || show.batches ? 'minmax(150px,0.7fr)' : 'minmax(300px,1.6fr)',
+  'minmax(430px,1.9fr)',
+  show.bills ? 'minmax(210px,1fr)' : null,
+  show.batches ? 'minmax(165px,0.7fr)' : null].filter(Boolean).join(' ');
+const SHOW_KEY = 'mediq.storeDetail.show';
+const ALL_SECTIONS = { bills: true, batches: true };
+function savedShow() {
+  try { return { bills: false, batches: false, ...JSON.parse(localStorage.getItem(SHOW_KEY) || '{}') }; } catch { return { bills: false, batches: false }; }
+}
 const SECTION = {
   product: '#334155', trend: '#334155', batches: '#a16207', purchase: '#0e7490', billing: '#b91c1c',
 };
@@ -89,12 +100,12 @@ function lastMonths(count = 4) {
   return out;
 }
 
-function Trend({ rows }) {
+function Trend({ rows, count = 4, wide = false }) {
   // The monthly roll-up has no row for a month with no movement: show every
   // one of the last 4 months, carrying the previous month's stock forward.
   const sorted = [...rows].sort((a, b) => String(a.month).localeCompare(String(b.month)));
   let carry = 0;
-  const months = lastMonths(4);
+  const months = lastMonths(count);
   sorted.filter((r) => r.month < months[0]).forEach((r) => { carry = Number(r.stock) || 0; });
   const filled = months.map((m) => {
     const hit = sorted.find((r) => r.month === m);
@@ -109,9 +120,9 @@ function Trend({ rows }) {
   ];
   const data = months.map((m) => ({ m, b: bars(rows.find((r) => r.month === m) || {}) }));
   const max = Math.max(1, ...data.flatMap((d) => d.b.map((x) => x.v)));
-  const W = 250; const H = 92; const gw = W / data.length; const bw = Math.min(14, (gw - 8) / 3);
+  const W = wide ? 560 : 250; const H = 92; const gw = W / data.length; const bw = Math.min(wide ? 24 : 14, (gw - 8) / 3);
   return (
-    <svg width="100%" viewBox={`0 0 ${W} ${H + 16}`} role="img" aria-label="4-month stock, purchase and sale">
+    <svg width="100%" height={wide ? '100%' : undefined} viewBox={`0 0 ${W} ${H + 16}`} role="img" aria-label={`${count}-month stock, purchase and sale`}>
       {data.map((d, i) => (
         <g key={d.m} transform={`translate(${i * gw + (gw - bw * 3) / 2},0)`}>
           {d.b.map((x, j) => {
@@ -140,7 +151,7 @@ function Tbl({ head, rows, empty }) {
   );
 }
 
-function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false }) {
+function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false, show = ALL_SECTIONS, months = 4 }) {
   const by = (list) => (list || []).filter((r) => r.store_id === store.store_id);
   const mv = by(dash.movement);
   // Only batches that still hold stock; with none, just the most recent batch.
@@ -167,7 +178,7 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false }) {
   };
   const unit = store.unit_description || (store.sale_unit ? `${store.sale_unit}` : '-');
   return (
-    <div style={{ ...panel, display: 'grid', gridTemplateColumns: GRID, borderLeft: `3px solid ${color}`, marginBottom: fill ? 0 : 6, minHeight: 112, ...(fill ? { flex: '1 1 0' } : null) }}>
+    <div style={{ ...panel, display: 'grid', gridTemplateColumns: gridOf(show), borderLeft: `3px solid ${color}`, marginBottom: fill ? 0 : 6, minHeight: 112, ...(fill ? { flex: '1 1 0' } : null) }}>
       <div style={{ writingMode: 'vertical-rl', textOrientation: 'upright', letterSpacing: 2, fontWeight: 700, color, textAlign: 'center', padding: '4px 0' }}>
         {store.store_code}
       </div>
@@ -191,20 +202,24 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false }) {
           </div>
         ) : null}
       </div>
-      <div style={{ padding: 6 }}><Trend rows={liveMv} /></div>
+      <div style={{ padding: 6, minHeight: 0 }}><Trend rows={liveMv} count={months} wide={!show.bills && !show.batches} /></div>
       <div style={{ padding: 6 }}>
         <Tbl empty="No purchases." head={['Qty', 'Free', 'Dis%', 'Cost', 'PTR', 'GRN Date', 'Supplier']}
           rows={purchases.map((p) => [n(p.qty), n(p.free), n(p.discount), costCell(netCost(p)), money(p.ptr), dmy(p.grndate),
             <span title={String(p.supplier || '').trim()} style={{ display: 'block', textAlign: 'left', color: SUP_INK }}>{supShort(p.supplier)}</span>])} />
       </div>
-      <div style={{ padding: 6 }}>
-        <Tbl empty="No bills." head={['Qty', 'Dis%', 'Date', 'Bill No', 'MRP']}
-          rows={sales.map((s) => [n(s.qty), n(s.discount), dmy(s.bill_date), s.bill_no, n(s.mrp)])} />
-      </div>
-      <div style={{ padding: 6 }}>
-        <Tbl empty="No batches." head={['Exp', 'Stk', 'MRP', 'P.Age', 'S.Age']}
-          rows={batches.map((b) => [mon(b.expirydate), n(b.stock), n(b.mrp), n(ageDays(b.grndate)), n(ageDays(b.lastsaledate))])} />
-      </div>
+      {show.bills ? (
+        <div style={{ padding: 6 }}>
+          <Tbl empty="No bills." head={['Qty', 'Dis%', 'Date', 'Bill No', 'MRP']}
+            rows={sales.map((s) => [n(s.qty), n(s.discount), dmy(s.bill_date), s.bill_no, n(s.mrp)])} />
+        </div>
+      ) : null}
+      {show.batches ? (
+        <div style={{ padding: 6 }}>
+          <Tbl empty="No batches." head={['Exp', 'Stk', 'MRP', 'P.Age', 'S.Age']}
+            rows={batches.map((b) => [mon(b.expirydate), n(b.stock), n(b.mrp), n(ageDays(b.grndate)), n(ageDays(b.lastsaledate))])} />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -214,22 +229,32 @@ function StoreRow({ store, color, sent, dash, rows = 6, best, fill = false }) {
 // product was not matched in, so every store fits on one screen.
 export function ProductStoreDetails({ tenantId, item, compact = false }) {
   const [dash, setDash] = useState(null);
+  // Stock Analysis hides billing and batches by default (owner 2026-12-22);
+  // the choice is kept on this PC. Supplier Stock always shows everything.
+  const [showState, setShowState] = useState(savedShow);
+  const show = compact ? showState : ALL_SECTIONS;
+  const months = compact ? 6 : 4;
+  const toggle = (k) => setShowState((cur) => {
+    const next = { ...cur, [k]: !cur[k] };
+    try { localStorage.setItem(SHOW_KEY, JSON.stringify(next)); } catch { /* a convenience only */ }
+    return next;
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let live = true;
-    const hit = DETAIL_CACHE.get(`${tenantId}:${item.wh_store_id}:${item.product_code}`);
+    const hit = DETAIL_CACHE.get(`${tenantId}:${item.wh_store_id}:${item.product_code}:${months}`);
     setError('');
     if (hit && !hit.p && Date.now() - hit.at < DETAIL_TTL_MS) { setDash(hit.d); setBusy(false); return undefined; }
     setDash(null);
     setBusy(true);
-    loadProductDetail(tenantId, item.wh_store_id, item.product_code)
+    loadProductDetail(tenantId, item.wh_store_id, item.product_code, months)
       .then((d) => { if (live) setDash(d); })
       .catch((e) => live && setError(e?.message || 'Could not load product detail'))
       .finally(() => live && setBusy(false));
     return () => { live = false; };
-  }, [tenantId, item.product_code, item.wh_store_id]);
+  }, [tenantId, item.product_code, item.wh_store_id, months]);
 
   const all = dash?.all_store_stock || [];
   const ordered = useMemo(() => [...all].sort((a, b) => (a.store_code === 'NMW' ? -1 : b.store_code === 'NMW' ? 1 : 0)), [all]);
@@ -253,7 +278,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
   const nearExpiry = (dash?.batches || []).filter((b) => b.expirydate && new Date(b.expirydate).getTime() < soon && Number(b.stock) > 0).length;
 
   return (
-    <div style={{ padding: '6px 2px', minWidth: 1150, ...(compact ? { height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box' } : null) }}>
+    <div style={{ padding: '6px 2px', minWidth: compact && !show.bills && !show.batches ? 960 : 1150, ...(compact ? { height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box' } : null) }}>
       <div style={{ ...panel, padding: '8px 12px', marginBottom: 6, display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline' }}>
         <b style={{ fontSize: 15, color: PROD_INK }}>{item.product}</b>
         <span style={{ opacity: 0.8 }}>Code: {item.product_code}</span>
@@ -267,14 +292,25 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
           <span style={{ opacity: 0.8 }}>RG received <b>{n(item.received)}</b> · sent <b>{n(item.despatched)}</b> · cover <b>{item.cover_days ?? '-'}</b> d</span>
         ) : null}
         {item.flag ? <b style={{ color: '#fbbf24' }}>{item.flag}</b> : null}
+        {compact ? (
+          <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+            {[['bills', 'Billing history'], ['batches', 'Batches']].map(([k, label]) => (
+              <button key={k} type="button" onClick={() => toggle(k)}
+                style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, cursor: 'pointer', border: '1px solid #1e5570',
+                  background: show[k] ? '#12384d' : 'transparent', color: show[k] ? '#e6f1f5' : '#94a3b8' }}>
+                {show[k] ? 'Hide' : 'Show'} {label}
+              </button>
+            ))}
+          </span>
+        ) : null}
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: GRID, marginBottom: 4, fontSize: 11, fontWeight: 700, color: '#fff' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: gridOf(show), marginBottom: 4, fontSize: 11, fontWeight: 700, color: '#fff' }}>
         <div />
         <div style={{ background: SECTION.product, padding: '3px 8px' }}>PRODUCT <span style={{ float: 'right' }}>Unit &nbsp; Stock</span></div>
-        <div style={{ background: SECTION.trend, padding: '3px 8px' }}>SALES TREND</div>
+        <div style={{ background: SECTION.trend, padding: '3px 8px' }}>SALES TREND · {months} MONTHS</div>
         <div style={{ background: SECTION.purchase, padding: '3px 8px' }}>PURCHASE HISTORY</div>
-        <div style={{ background: SECTION.billing, padding: '3px 8px' }}>BILLING HISTORY</div>
-        <div style={{ background: SECTION.batches, padding: '3px 8px' }}>BATCHES</div>
+        {show.bills ? <div style={{ background: SECTION.billing, padding: '3px 8px' }}>BILLING HISTORY</div> : null}
+        {show.batches ? <div style={{ background: SECTION.batches, padding: '3px 8px' }}>BATCHES</div> : null}
       </div>
       {busy ? <p>Loading product details…</p> : null}
       {error ? <div role="alert" style={{ color: 'var(--ntm-error)' }}>{error}</div> : null}
@@ -282,7 +318,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false }) {
       <div style={compact ? { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 } : undefined}>
         {dash ? shown.map((s, i) => (
           <StoreRow key={s.store_id} store={s} color={STORE_COLORS[i % STORE_COLORS.length]} sent={item.stores?.[s.store_code]} dash={dash}
-            rows={compact ? (shown.length > 5 ? 4 : 5) : 6} best={best} fill={compact} />
+            rows={compact ? (shown.length > 5 ? 4 : 5) : 6} best={best} fill={compact} show={show} months={months} />
         )) : null}
       </div>
       <div style={{ fontSize: 11, opacity: 0.7 }}>
