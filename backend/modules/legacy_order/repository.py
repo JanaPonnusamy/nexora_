@@ -2893,6 +2893,16 @@ def compare_previous_order(store_name, order_id):
         ON om.ProductCode = omb.ProductCode AND om.StoreName = omb.StoreName
     WHERE omb.OrderId = ? AND omb.Status = 0 AND omb.QtyCheck = 1
         AND omb.OrderQty = 0 AND omb.Remarks IS NOT NULL AND om.StoreName = ?;
+    -- Rule 3b (owner 2026-12-22): left at qty 0 in the earlier order (no
+    -- supplier, nothing ordered) -> 0 in this order too, processed. "PM once
+    -- zero, the next order compared with it is also 0"; a No-compare order is
+    -- left as generated (this function never runs for it).
+    UPDATE om SET om.OrderQty = 0, om.Status = 2, om.Remarks = ?
+    FROM OrderManagement om INNER JOIN OrderManagementBackup omb
+        ON om.ProductCode = omb.ProductCode AND om.StoreName = omb.StoreName
+    WHERE omb.OrderId = ? AND omb.Status = 0 AND ISNULL(omb.OrderQty, 0) = 0
+        AND NULLIF(LTRIM(RTRIM(ISNULL(omb.OrSupplier, ''))), '') IS NULL
+        AND om.Status = 0 AND om.StoreName = ?;
     -- Rule 4: stock sold since the backup -> reduce the outstanding qty and reopen.
     UPDATE om SET om.OrderQty = (om.OrgOrderQty - omb.OrQty), om.Status = 0,
         om.Remarks = 'After Order Sold', om.WantedType = 'After Order Sold'
@@ -2909,6 +2919,7 @@ def compare_previous_order(store_name, order_id):
                 remarks, order_id, store_name,
                 remarks, order_id, store_name,
                 remarks, order_id, store_name,
+                f"{remarks} (qty 0)", order_id, store_name,
                 order_id, store_name,
             )
             affected = 0
