@@ -11,7 +11,10 @@ detail both resolve through here, in this order (first hit wins per store):
              b) product-mapping score >= FUZZY_MIN_SCORE with a clear lead and
                 no short variant word on one side only (LB, D, SP, MR...)
              -- either way never across a different strength, volume or form
-                (AZICUN 250 is not AZICUN 500, an ointment is not a cream).
+                (AZICUN 250 is not AZICUN 500, an ointment is not a cream),
+                and b) only for the same brand word (one typo allowed) and an
+                MRP within FUZZY_MAX_MRP_GAP: LULIMAX CREAM is not LULICAN
+                CREAM (owner 2026-12-22, "miss matched product in NMA").
 
 The tenant has ~215k retail products; holding them in memory costs ~300 MB,
 too much next to SQL Server Express on the HO. Instead temp tables (#wc / #ws
@@ -31,6 +34,7 @@ MATCH_TTL = 15 * 60
 FUZZY_MIN_SCORE = 78.0
 FUZZY_MIN_LEAD = 4.0
 PREFIX_LEN = 3
+FUZZY_MAX_MRP_GAP = 0.30
 
 _lock = threading.Lock()
 _matches = {}    # (tenant, WH, wh_code) -> (expires, {STORE_ID: match})
@@ -101,6 +105,27 @@ class Product:
         return self._parts
 
 
+def _brand(name):
+    words = re.sub(r"[^A-Z0-9]", " ", (name or "").upper()).split()
+    return words[0] if words else ""
+
+
+def _one_typo(a, b):
+    """a == b, or one letter added, dropped or changed (EYRUMENTN ~ EYRUMENTIN)."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1 or min(len(a), len(b)) < 5:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    return a[i:] == b[i + 1:]
+
+
 def _best(rows):
     """Active first, then the newest code."""
     return sorted(rows, key=lambda r: (not r.active, -r.code))
@@ -136,6 +161,10 @@ def _fuzzy(name, mrp, candidates):
         return None
     best = scored[0][1]
     if not _compatible(src, best.parts):
+        return None
+    if not _one_typo(_brand(name), _brand(best.name)):
+        return None
+    if mrp and best.mrp and abs(float(best.mrp) - float(mrp)) > FUZZY_MAX_MRP_GAP * max(float(best.mrp), float(mrp)):
         return None
     # A short word on one side only is a variant (LB, D, SP, MR, DS...):
     # EYRUMENTIN 625 LB is not EYRUMENTIN 625.

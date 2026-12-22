@@ -35,3 +35,10 @@ def test_parts_and_compatibility():
     assert core == {"ERYKET", "K6"} and volume == {"15G"} and form == "CREAM" and not strength
     assert _compatible(_parts("ERYPAR 250 SUS"), _parts("ERYPAR 250MG SYP"))
     assert not _compatible(_parts("ERYPAR 250 SUS"), _parts("ERYPAR 650MG TAB"))
+
+
+def test_other_brand_or_far_mrp_is_never_matched():
+    # owner 2026-12-22: NMW LULIMAX CREAM was shown as NMA's LULICAN CREAM.
+    assert _pick("LULIMAX CREAM 20GM", "LULICAN CREAM 20GM", "LULIFIN CREAM 30GM") is None
+    hit = _fuzzy("MUPIRUS CREAM 5GM", 120.0, [Product(1, "MUPIRUSS CREAM 5GM", 1.0, 60.0, True)])
+    assert hit is None
