@@ -37,6 +37,8 @@ export function EngineCard({ plan, loading, error, qty, onUse }) {
       <b style={{ fontSize: 12, letterSpacing: 0.3 }}>AI QTY</b>
       <EngineChip plan={plan} />
       <span>Order <b style={{ fontSize: 16, color: 'var(--sa-qty)' }}>{fmt(plan.order_qty, 0)}</b> packs
+        {plan.need_qty != null && plan.need_qty !== plan.order_qty
+          ? <span style={{ color: 'var(--sa-muted)' }} title="Rounded to a wholesale box qty"> (need {fmt(plan.need_qty, 0)})</span> : null}
         {plan.units_per_pack > 1 && plan.order_qty ? <span style={{ color: 'var(--sa-muted)' }}> (× {fmt(plan.units_per_pack, 0)} = {fmt(plan.order_qty * plan.units_per_pack, 0)})</span> : null}</span>
       {onUse ? (
         <button type="button" className="ntm-button" style={{ padding: '2px 10px', fontSize: 12 }}

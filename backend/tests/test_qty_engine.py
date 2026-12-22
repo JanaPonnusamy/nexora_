@@ -81,3 +81,16 @@ def test_no_sale_at_the_warehouse_is_new_not_non_moving():
     plan = Q.plan_product([], 0, 1, {"warehouse": 30}, wh)
     assert plan["class"] == "NEW" and plan["order_qty"] == 0 and "NEW" in plan["flags"]
     assert "new product" in plan["analysis"]
+
+
+def test_wholesale_box_qty():
+    # owner: fast 42 -> 50, 124 -> 150; under 10 kept; slow/regular kept low.
+    assert Q.box_round(42, True)[0] == 50
+    assert Q.box_round(124, True)[0] == 150
+    assert Q.box_round(124, False)[0] == 100
+    assert Q.box_round(7, True)[0] == 7
+    assert Q.box_round(12, False)[0] == 10
+    # usual purchase lot 100: 85 fast -> 100; 42 fast stays a box of 50.
+    assert Q.box_round(85, True, 100) == (100.0, "usual purchase lot 100")
+    assert Q.box_round(42, True, 100)[0] == 50
+    assert Q.box_round(110, False, 100)[0] == 100

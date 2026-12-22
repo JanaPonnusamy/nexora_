@@ -36,7 +36,17 @@ Units (owner: "AI qty must be in strip packing"): each store counts stock and
 sales in its own SaleUnit (a store selling loose tablets has SaleUnit 10 and
 counts tablets; NMW mostly has SaleUnit 1 and counts strips), so qty_plan
 turns every figure into packs (figure / SaleUnit) before planning. The order
-is in whole packs, like the order lists."""
+is in whole packs, like the order lists.
+
+Wholesale box qty (owner 2026-12-22: "we place for wholesale, fast mover not
+42 but 50, 124 -> 150/100, mostly round box qty, also check previous purchase
+history; below 10 keep as it is; if it will sell soon round up, if it may
+not sell keep the qty low"): a warehouse order of 10 packs or more is
+rounded to a box step (10 below 50, 50 below 300, then 100) -- up for a fast
+mover, to the nearest step otherwise. When the warehouse's usual purchase lot
+(the most common of its last purchases, 10 or more) is close, that lot's
+multiple is taken instead: up to 25% more for a fast mover, within 15%
+either way for the rest."""
 
 import math
 import threading
@@ -54,6 +64,9 @@ FAST_MIN_DAYS = 4.0          # below this a fast mover is at nil risk
 NIL_RISK_DAYS = 3.0          # any FAST/REGULAR store below this is flagged
 DEFAULT_COVER = {"fast": 10, "regular": 15, "slow": 30, "warehouse": 30}
 PLAN_TTL = 10 * 60
+BOX_MIN = 10                 # below this the order is kept as it is
+LOT_FAST_UP = 0.25           # a fast mover may go up to the purchase lot by this much
+LOT_NEAR = 0.15              # others snap to the purchase lot within this
 
 LABELS = {
     "FAST": "Fast mover",
@@ -184,6 +197,25 @@ def plan_product(stores, wh_stock, pack, cover=None, wh=None):
     }
 
 
+def _step(q):
+    return 10 if q < 50 else 50 if q < 300 else 100
+
+
+def box_round(q, fast, lot=None):
+    """(box qty, why) for a warehouse order of q packs."""
+    if q < BOX_MIN:
+        return q, ""
+    step = _step(q)
+    box = math.ceil(q / step - 1e-9) * step if fast else max(step, round(q / step) * step)
+    why = f"box of {step}s, {'up: it sells fast' if fast else 'nearest: kept low'}"
+    if lot and lot >= BOX_MIN:
+        k = max(1, (math.ceil if fast else round)(q / lot - 1e-9))
+        m = k * lot
+        if (fast and q <= m <= q * (1 + LOT_FAST_UP)) or (not fast and abs(m - q) <= q * LOT_NEAR):
+            box, why = m, f"usual purchase lot {_f(lot)}"
+    return float(box), why
+
+
 def _f(v):
     return f"{v:,.0f}" if abs(v - round(v)) < 0.05 else f"{v:,.1f}"
 
@@ -295,6 +327,33 @@ def _figures(tenant_id, pairs, today):
     return out
 
 
+def _lots(tenant_id, store_id, codes, today):
+    """{code: usual purchase lot in packs}: the most common qty of the
+    store's last 6 supplier purchases (IV) in 180 days, the larger on a tie."""
+    if not codes:
+        return {}
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        _load_codes(cur, [(str(store_id), int(c)) for c in codes])
+        cur.execute(
+            """SELECT ProductCode, stockreceived FROM (
+                 SELECT t.ProductCode, t.stockreceived,
+                        ROW_NUMBER() OVER (PARTITION BY t.ProductCode ORDER BY t.grndate DESC, t.ID DESC) AS rn
+                   FROM #rc r JOIN sync.PurchaseTrans t ON t.store_id = r.store_id AND t.ProductCode = r.ProductCode
+                  WHERE t.tenant_id = ? AND t.InvoiceSeries = 'IV' AND t.stockreceived > 0 AND t.grndate >= ?) x
+                WHERE rn <= 6""", tenant_id, today - timedelta(days=180))
+        seen = {}
+        for code, qty in cur.fetchall():
+            seen.setdefault(int(code), []).append(float(qty))
+    finally:
+        conn.close()
+    out = {}
+    for code, qs in seen.items():
+        out[code] = max(set(qs), key=lambda q: (qs.count(q), q))
+    return out
+
+
 def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
     """{code: plan} for the source store's product codes."""
     codes = sorted({int(c) for c in codes if str(c).strip()})
@@ -327,6 +386,10 @@ def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
             pairs.append((sid, m["product_code"]))
     figs = _figures(tenant_id, pairs, date.today())
     src_is_wh = any(w["store_id"].upper() == src for w in warehouses)
+    try:
+        lots = _lots(tenant_id, source_store_id, codes, date.today()) if src_is_wh else {}
+    except Exception:
+        lots = {}
     result = {}
     for c in codes:
         own = figs.get((src, c), {})
@@ -360,6 +423,15 @@ def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
         per_pack = own.get("sale_unit", 1) if (own.get("sale_unit") or 1) > 1 else max(units + [1])
         plan = plan_product(rows, 0, 1, cover, wh)
         plan["units_per_pack"] = per_pack
+        plan["need_qty"] = plan["order_qty"]
+        if src_is_wh and plan["order_qty"] > 0:
+            lot = lots.get(c)
+            plan["lot"] = lot
+            box, why = box_round(plan["order_qty"], plan["class"] == "FAST", lot)
+            if box != plan["order_qty"]:
+                plan["analysis"] = plan["analysis"].rstrip(".") + f" -> {_f(box)} ({why})."
+                plan["order_qty"] = box
+                plan["order_packs"] = int(box)
         plan["cover"] = cover
         result[str(c)] = plan
     with _lock:
