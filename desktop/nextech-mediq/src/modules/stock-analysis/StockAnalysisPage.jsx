@@ -423,7 +423,7 @@ export function StockAnalysisPage() {
   function applyEngineQty() {
     if (!list?.rows?.length) return;
     // eslint-disable-next-line no-alert
-    if (!window.confirm('AI mode: put the AI qty into every Order box not checked yet? Checked rows keep their qty.')) return;
+    if (!window.confirm('AI mode: put the AI qty into every Order box not checked yet? Rows you edited or checked (✓) keep their qty.')) return;
     keep({ ...list, rows: list.rows.map((r) => (plans[r.product_code] && !r.checked ? { ...r, qty: String(plans[r.product_code].order_qty) } : r)) });
   }
 
@@ -488,10 +488,26 @@ export function StockAnalysisPage() {
   const unmatched = (list?.rows || []).filter((r) => r.product_code == null).length;
   const ordered = (list?.rows || []).filter((r) => Number(r.qty) > 0).length;
 
+  // One row changed from the latest list (functional, so a quick edit then
+  // Enter never works on a stale copy).
+  function updateRow(i, patch) {
+    setList((cur) => {
+      if (!cur?.rows?.[i]) return cur;
+      const rows = cur.rows.slice();
+      rows[i] = { ...rows[i], ...patch };
+      const next = { ...cur, rows };
+      const all = loadSaved();
+      all[storeId] = next;
+      save(all);
+      return next;
+    });
+  }
+
+  // A qty the buyer types (or takes from AI for one row) marks the row
+  // checked, so AI mode leaves it alone (owner 2026-12-22: "AI mode must not
+  // change the user's edits, checked products not marked").
   function setQty(i, value) {
-    const rows = list.rows.slice();
-    rows[i] = { ...rows[i], qty: value.replace(/[^0-9.]/g, '') };
-    keep({ ...list, rows });
+    updateRow(i, { qty: value.replace(/[^0-9.]/g, ''), checked: true });
   }
 
   // One row's Order box takes its AI qty (owner: "edit mode also allow assign
@@ -504,9 +520,7 @@ export function StockAnalysisPage() {
   // Checked = the buyer confirmed the row's qty (Enter in the box, or the
   // tick), like Qty Check in Procurement; kept in the file's MediQ Checked column.
   function setChecked(i, value) {
-    const rows = list.rows.slice();
-    rows[i] = { ...rows[i], checked: value };
-    keep({ ...list, rows });
+    updateRow(i, { checked: value });
   }
 
   // Every change is written into the Excel file SAVE_DELAY_MS after the last
@@ -654,7 +668,7 @@ export function StockAnalysisPage() {
           </details>
         ) : null}
         <button type="button" className="ntm-button" disabled={!list?.rows?.length || engine.busy || !Object.keys(plans).length}
-          title="Fill every unchecked Order box with the AI qty" onClick={applyEngineQty}>
+          title="Fill every Order box not checked yet with the AI qty; rows you edited are checked and kept" onClick={applyEngineQty}>
           {engine.busy ? 'AI working…' : 'AI mode'}
         </button>
         <button type="button" className="ntm-button" disabled={!list?.rows?.length || engine.busy}
@@ -735,7 +749,7 @@ export function StockAnalysisPage() {
                                 <input className="ow-qty" type="text" inputMode="decimal" value={r.qty ?? ''} onChange={(e) => setQty(i, e.target.value)}
                                   onKeyDown={(e) => { if (e.key === 'a' || e.key === 'A') { e.preventDefault(); useAiQty(i); } }}
                                   onFocus={(e) => { setSelected(i); e.target.select(); }} style={{ width: 48, color: INK.qty, fontWeight: 700 }}
-                                  title="Order qty in packs (strips). Press A for the AI qty, Enter to check the row."
+                                  title="Order qty in packs (strips). Typing checks the row (AI mode keeps it). Press A for the AI qty, Enter for the next row."
                                   aria-label={`Order qty for ${name}`} />
                               </td>
                             );
