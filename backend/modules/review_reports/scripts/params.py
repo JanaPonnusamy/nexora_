@@ -24,4 +24,4 @@ FILES = {"compare": f"Nathan Compare {RANGE}.pdf", "all": f"Nathan All Stores St
          "deep": f"Nathan Medicals Deep Analysis {DSTR}.pdf", "exp": f"Nathan Expiry Report {DSTR}.pdf",
          "sup": f"Nathan Supplier Contribution {MLAB}.pdf", "buy": f"Nathan Buying Findings {DSTR}.pdf",
          "pack": f"Nathan Review Pack {DSTR}.pdf", "salesman": f"Nathan Salesman and Purchase Entry {MLAB}.xlsx",
-         "salesman_pdf": f"Nathan Salesman and Bill Entry {MLAB}.pdf", "pm": f"Nathan NMA NMV PM and Salesman Review {DSTR}.pdf"}
+         "salesman_pdf": f"Nathan Salesman and Bill Entry {MLAB}.pdf", "pm": f"Nathan NMA NMV PM and Salesman Review {DSTR}.pdf", "nmw": f"Nathan NMW Supply to Stores {DSTR}.pdf"}

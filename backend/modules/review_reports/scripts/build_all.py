@@ -59,6 +59,7 @@ report_steps = [("expiry report", ["expiry_report.py", wk(F["exp"]), wk(F["exp"]
                 ("supplier contribution", ["supplier_report.py", dp("find.pkl"), wk(F["sup"]), wk(F["sup"].replace(".pdf", ".xlsx"))]),
                 ("buying findings", ["buying_findings.py", dp("deep.pkl"), dp("focus.pkl"), dp("find.pkl"), wk(F["buy"]), wk(F["buy"].replace(".pdf", ".xlsx"))]),
                 ("NMA / NMV PM gaps and salesman review", ["pm_focus.py", dp("find.pkl"), dp("md.pkl"), dp("pmf.pkl"), wk(F["pm"]), wk(F["pm"].replace(".pdf", ".xlsx"))]),
+                ("NMW supply to the stores", ["nmw_supply.py", dp("deep.pkl"), dp("find.pkl"), dp("focus.pkl"), wk(F["nmw"]), wk(F["nmw"].replace(".pdf", ".xlsx"))]),
                 ("RG Life sales", ["rg_nov.py", m_from, m_to, WORK]),
                 ("review pack (pass 1)", ["md_pack.py", dp("md.pkl"), wk(F["pack"]), wk(F["salesman"]), dp("compare.pkl"), A.month_a, month_b]),
                 ("review pack (pass 2, page numbers)", ["md_pack.py", dp("md.pkl"), wk(F["pack"]), wk(F["salesman"]), dp("compare.pkl"), A.month_a, month_b])]
@@ -76,7 +77,7 @@ for i, (name, cmd) in enumerate(steps, 1):
         sys.exit(1)
 
 # ------------------------------------------------------------------ deliverables, numbered like the folder handed over on 20-12
-order = [("01", F["pack"]), ("02", F["compare"]), ("03", F["all"]), ("04", F["sup"]), ("05", F["buy"]), ("06", F["exp"]), ("07", F["salesman_pdf"]), ("07", F["salesman"]), ("08", F["deep"]), ("10", F["pm"])]
+order = [("01", F["pack"]), ("02", F["compare"]), ("03", F["all"]), ("04", F["sup"]), ("05", F["buy"]), ("06", F["exp"]), ("07", F["salesman_pdf"]), ("07", F["salesman"]), ("08", F["deep"]), ("10", F["pm"]), ("11", F["nmw"])]
 files = []
 for no, name in order:
     for n_ in ([name] if name.endswith(".xlsx") or name == F["salesman_pdf"] else [name, name.replace(".pdf", ".xlsx")]):
