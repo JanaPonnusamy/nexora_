@@ -144,7 +144,49 @@ function rateCheck(rate, hist) {
   const over = (v - hist.cost) / hist.cost;
   return { over, ink: over <= 0.005 ? 'var(--sa-good)' : over > 0.02 ? 'var(--sa-bad)' : 'var(--sa-mid)' };
 }
-const histText = (h) => (h ? `Lowest bought in 6 months: ${h.cost} from ${h.supplier} at ${h.store_code} on ${h.date}` : 'No supplier purchase in 6 months');
+const dmyOf = (d) => (d ? String(d).slice(0, 10).split('-').reverse().join('/') : '-');
+const histText = (h) => (h
+  ? `Lowest bought in 6 months: ${h.cost} (PTR ${h.ptr}${h.disc ? `, ${h.disc}% off` : ''}${h.free ? `, ${h.qty}+${h.free} free` : ''})\n${h.supplier} · ${h.store_code} · GRN ${h.grn_no ?? '-'} · ${dmyOf(h.date)}\nClick for the bills.`
+  : 'No supplier purchase in 6 months');
+
+// The cheapest supplier bills behind Hist Low (owner 2026-12-22: "who
+// supplied it, show the low rate supplier, date and bill details").
+function HistBills({ pop, onClose }) {
+  const { plan, name, x, y } = pop;
+  const bills = plan?.hist_lows || [];
+  const th = { padding: '3px 6px', textAlign: 'right', color: 'var(--sa-muted)', fontWeight: 700, whiteSpace: 'nowrap' };
+  const td = { padding: '3px 6px', textAlign: 'right', whiteSpace: 'nowrap' };
+  return (
+    <div role="dialog" aria-label={`Lowest bills for ${name}`} onClick={(e) => e.stopPropagation()}
+      style={{ position: 'fixed', left: Math.max(8, Math.min(x, window.innerWidth - 620)), top: Math.min(y + 6, window.innerHeight - 220), zIndex: 50,
+        background: 'var(--sa-panel)', color: 'var(--sa-text)', border: '1px solid var(--sa-rule)', borderRadius: 8,
+        boxShadow: '0 10px 28px rgba(0,0,0,0.35)', padding: 10, fontSize: 12, minWidth: 560 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6, gap: 12 }}>
+        <b style={{ color: 'var(--sa-prod)' }}>{name} · cheapest supplier bills, 6 months</b>
+        <button type="button" className="ntm-button" style={{ padding: '0 8px' }} onClick={onClose}>Close</button>
+      </div>
+      {bills.length ? (
+        <table style={{ borderCollapse: 'collapse', width: '100%' }}>
+          <thead><tr>
+            <th style={th}>Cost</th><th style={th}>PTR</th><th style={th}>Dis%</th><th style={th}>Qty</th><th style={th}>Free</th>
+            <th style={th}>MRP</th><th style={{ ...th, textAlign: 'left' }}>Supplier</th><th style={th}>Store</th><th style={th}>GRN</th><th style={th}>Date</th>
+          </tr></thead>
+          <tbody>
+            {bills.map((b, k) => (
+              <tr key={k} style={{ background: k % 2 ? 'var(--sa-stripe)' : undefined }}>
+                <td style={{ ...td, fontWeight: 800, color: k === 0 ? 'var(--sa-good)' : 'var(--sa-text)' }}>{n(b.cost)}</td>
+                <td style={td}>{n(b.ptr)}</td><td style={td}>{n(b.disc)}</td><td style={td}>{n(b.qty)}</td><td style={td}>{n(b.free)}</td>
+                <td style={td}>{n(b.mrp)}</td>
+                <td style={{ ...td, textAlign: 'left', color: 'var(--sa-supplier)', fontWeight: 600 }}>{b.supplier}</td>
+                <td style={td}>{b.store_code}</td><td style={td}>{b.grn_no ?? '-'}</td><td style={td}>{dmyOf(b.date)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : <div style={{ color: 'var(--sa-muted)' }}>No supplier purchase in 6 months (own warehouse/branches left out).</div>}
+    </div>
+  );
+}
 
 function cellText(v) {
   if (v === null || v === undefined) return '';
@@ -327,6 +369,14 @@ export function StockAnalysisPage() {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [supFilter, setSupFilter] = useState('');
+  const [histPop, setHistPop] = useState(null); // the Hist Low bills popup
+  useEffect(() => {
+    if (!histPop) return undefined;
+    const close = (e) => { if (e.type === 'mousedown' || e.key === 'Escape') setHistPop(null); };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', close);
+    return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', close); };
+  }, [histPop]);
   const [labelFilter, setLabelFilter] = useState('all');
   const [showFilter, setShowFilter] = useState('all');
   const [selected, setSelected] = useState(-1);
@@ -735,6 +785,7 @@ export function StockAnalysisPage() {
         <div ref={setHeaderEl} style={{ flex: '0 0 auto' }} />
         <div style={{ display: 'flex', minHeight: 0, flex: 1 }}>
           <style>{GRID_CSS + SA_THEME_CSS}</style>
+          {histPop ? <div onMouseDown={(e) => e.stopPropagation()}><HistBills pop={histPop} onClose={() => setHistPop(null)} /></div> : null}
           <div className="ow-screen" style={{ flex: `0 0 ${width || defaultListWidth(cols)}px`, minWidth: 0 }}>
             <div className="ow-grid" ref={gridRef} onKeyDown={onGridKey} tabIndex={0} style={{ outline: 'none' }}>
               <table className="ow-fixed sa-grid"
@@ -811,7 +862,9 @@ export function StockAnalysisPage() {
                           if (c.key === 'hist') {
                             const h = plans[r.product_code]?.hist_low;
                             return (
-                              <td key="hist" className="ow-num" title={histText(h)} style={{ color: INK.rate, fontWeight: 600 }}>
+                              <td key="hist" className="ow-num" title={histText(h)}
+                                style={{ color: INK.rate, fontWeight: 600, cursor: h ? 'pointer' : undefined, textDecoration: h ? 'underline dotted' : undefined }}
+                                onClick={h ? (e) => { e.stopPropagation(); setSelected(i); const b = e.currentTarget.getBoundingClientRect(); setHistPop({ plan: plans[r.product_code], name, x: b.left, y: b.bottom }); } : undefined}>
                                 {missing ? '-' : plans[r.product_code] ? (h ? n(h.cost) : '-') : '…'}
                               </td>
                             );

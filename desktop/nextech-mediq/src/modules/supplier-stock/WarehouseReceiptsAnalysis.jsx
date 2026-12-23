@@ -356,10 +356,13 @@ export function ProductStoreDetails({ tenantId, item, compact = false, headerTar
   // own warehouse/branches as supplier left out (their names share a prefix).
   const best = useMemo(() => {
     const own = internalPrefix(all);
+    // the same 6 months as Stock Analysis's Hist Low, so the two agree
+    const since = new Date(Date.now() - 180 * 86400000).toISOString().slice(0, 10);
     let b = null;
     for (const p of dash?.purchases || []) {
       const sup = String(p.supplier || '').trim();
       if (own && sup.toUpperCase().startsWith(own)) continue;
+      if (String(p.grndate || '').slice(0, 10) < since) continue;
       const c = netCost(p);
       if (c !== null && (!b || c < b.cost)) {
         b = { cost: c, store: all.find((s) => s.store_id === p.store_id)?.store_code || p.store_code, supplier: sup, date: p.grndate };
@@ -382,7 +385,7 @@ export function ProductStoreDetails({ tenantId, item, compact = false, headerTar
         <span>Stock: <b>{n(totalStock)}</b></span>
         <span>Last purchase: {dmy(lastGrn)}</span>
         <span>Near expiry: {nearExpiry}</span>
-        {best ? <span>Lowest bought: <b style={{ color: 'var(--sa-good)' }}>{money(best.cost)}</b> at {best.store} · <span style={{ color: SUP_INK }}>{best.supplier}</span> · {dmy(best.date)}</span> : null}
+        {best ? <span>Lowest bought (6 mo): <b style={{ color: 'var(--sa-good)' }}>{money(best.cost)}</b> at {best.store} · <span style={{ color: SUP_INK }}>{best.supplier}</span> · {dmy(best.date)}</span> : null}
         {notMatched.length ? <span style={{ opacity: 0.7 }}>Not in {notMatched.join(', ')}</span> : null}
         {item.received !== undefined ? (
           <span style={{ opacity: 0.8 }}>RG received <b>{n(item.received)}</b> · sent <b>{n(item.despatched)}</b> · cover <b>{item.cover_days ?? '-'}</b> d</span>

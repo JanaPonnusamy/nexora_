@@ -52,7 +52,10 @@ Lowest rate in history (owner 2026-12-22: "why this rate here, cross check
 the purchase history lowest rate, for all products"): each plan carries
 hist_low, the lowest landed cost (PTR less discount, spread over free qty)
 of any supplier purchase (IV) in HIST_DAYS across the source and every
-matched store -- the chain's own warehouse/branches as supplier left out."""
+matched store -- the chain's own warehouse/branches as supplier left out --
+with its bill (GRN no, date, qty, free, discount, PTR, MRP), and hist_lows,
+the HIST_TOP cheapest such bills as the evidence ("who supplied it, show the
+bill")."""
 
 import math
 import threading
@@ -74,6 +77,7 @@ BOX_MIN = 10                 # below this the order is kept as it is
 LOT_FAST_UP = 0.25           # a fast mover may go up to the purchase lot by this much
 LOT_NEAR = 0.15              # others snap to the purchase lot within this
 HIST_DAYS = 180
+HIST_TOP = 5
 
 LABELS = {
     "FAST": "Fast mover",
@@ -363,8 +367,8 @@ def _lots(tenant_id, store_id, codes, today):
 
 
 def _hist_low(tenant_id, pairs, today, internal_prefix):
-    """{(STORE_ID, code): {cost, ptr, supplier, date}}: the lowest landed cost
-    of a supplier purchase in HIST_DAYS for each pair."""
+    """{(STORE_ID, code): [bill, ...]}: each pair's supplier purchases in
+    HIST_DAYS, cheapest landed cost first, at most HIST_TOP."""
     from modules.rate_analysis.service import net_rate
     pairs = sorted({(str(sid), int(c)) for sid, c in pairs})
     if not pairs:
@@ -376,7 +380,7 @@ def _hist_low(tenant_id, pairs, today, internal_prefix):
         cur.execute(
             """SELECT CAST(t.store_id AS VARCHAR(36)), t.ProductCode, t.purchaseprice, ISNULL(t.ProductDiscPercent, 0),
                       t.stockreceived, ISNULL(t.FreeQty, 0), t.grndate,
-                      RTRIM(COALESCE(sp.suppliername, CAST(t.SupplierCode AS VARCHAR(50))))
+                      RTRIM(COALESCE(sp.suppliername, CAST(t.SupplierCode AS VARCHAR(50)))), t.Grnnumber, t.mrp
                  FROM #rc r
                  JOIN sync.PurchaseTrans t ON t.store_id = r.store_id AND t.ProductCode = r.ProductCode
                  LEFT JOIN sync.Suppliers sp ON sp.store_id = t.store_id AND sp.suppliercode = t.SupplierCode
@@ -384,16 +388,18 @@ def _hist_low(tenant_id, pairs, today, internal_prefix):
                   AND t.purchaseprice > 0 AND t.stockreceived > 0""",
             tenant_id, today - timedelta(days=HIST_DAYS))
         out = {}
-        for sid, code, ptr, disc, qty, free, grn, sup in cur.fetchall():
+        for sid, code, ptr, disc, qty, free, grn, sup, grn_no, mrp in cur.fetchall():
             if internal_prefix and (sup or "").upper().startswith(internal_prefix):
                 continue
-            cost = net_rate(ptr, disc, qty, free)
-            key = (sid.upper(), int(code))
-            if key not in out or cost < out[key]["cost"]:
-                out[key] = {"cost": round(cost, 2), "ptr": float(ptr), "supplier": sup,
-                            "date": grn.strftime("%Y-%m-%d") if grn else None}
+            out.setdefault((sid.upper(), int(code)), []).append({
+                "cost": round(net_rate(ptr, disc, qty, free), 2), "ptr": float(ptr), "disc": float(disc or 0),
+                "qty": float(qty or 0), "free": float(free or 0), "mrp": float(mrp or 0), "grn_no": grn_no,
+                "supplier": sup, "date": grn.strftime("%Y-%m-%d") if grn else None})
     finally:
         conn.close()
+    for key, bills in out.items():
+        bills.sort(key=lambda b: (b["cost"], b["date"] or ""))
+        del bills[HIST_TOP:]
     return out
 
 
@@ -473,13 +479,11 @@ def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
         plan = plan_product(rows, 0, 1, cover, wh)
         plan["units_per_pack"] = per_pack
         plan["need_qty"] = plan["order_qty"]
-        hist = None
         keys = [(src, c)] + [(sid, int(m["product_code"])) for sid, m in (matches.get(c) or {}).items()]
-        for k in keys:
-            h = lows.get(k)
-            if h and (hist is None or h["cost"] < hist["cost"]):
-                hist = {**h, "store_code": code_of.get(k[0], "?")}
-        plan["hist_low"] = hist
+        bills = sorted((dict(b, store_code=code_of.get(k[0], "?")) for k in keys for b in lows.get(k, [])),
+                       key=lambda b: (b["cost"], b["date"] or ""))[:HIST_TOP]
+        plan["hist_low"] = bills[0] if bills else None
+        plan["hist_lows"] = bills
         if src_is_wh and plan["order_qty"] > 0:
             lot = lots.get(c)
             plan["lot"] = lot
