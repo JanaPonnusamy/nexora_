@@ -63,7 +63,9 @@ import ScreenFitSettings from './ScreenFitSettings.jsx';
 import { useCompactView } from '../../ui/viewFit.js';
 import { PageTitleIcon } from '../../ui/PageTitleIcon.jsx';
 import { PriceMark, PriceSummaryChip, PriceWhyDialog } from './priceCheck.jsx';
-import { PortalCheckButton } from '../../components/portal-check/PortalCheck.jsx';
+import {
+  PortalAvailChip, PortalCartChip, PortalCartDialog, PortalCheckButton, PortalCheckDialog, usePortalBulkCheck, usePortalCart,
+} from '../../components/portal-check/PortalCheck.jsx';
 import { OwExportCard, OwSupplierPicker, OW_EXPORT_COLUMN_DEFS } from './OwSharedControls.jsx';
 import {
   owDefaultExportSettings, readOwExportSettings, writeOwExportSettings, owExportDateFolder, owSaveExport,
@@ -1882,6 +1884,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
         <span className="pw-name-wrap">
           <span className="ow-cellname pw-prod-name" title={`${pwCleanName(row.name)} (#${row.key})`}>{pwCleanName(row.name) || `#${row.key}`}</span>
           <AbnormalMark info={abnInfo(row.key)} />
+          {portalOn && view === 'qty' && <PortalAvailChip result={portalBulk.byCode[row.key]} onOpen={() => setPortalRow(row)} />}
           {enqLines.has(row.key) && (() => {
             const e = enqLines.get(row.key);
             const who = e.customers.map((c) => `#${c.enquiry_no} ${c.customer_name} (${c.mobile}) · ${c.loose_qty} loose${c.carried ? ` · carried ${c.carried}×` : ''}`).join('\n');
@@ -1985,6 +1988,18 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
   const [priceWhyKey, setPriceWhyKey] = useState(null);
   const closePriceWhy = useCallback(() => setPriceWhyKey(null), []);
   const priceWhyRow = priceWhyKey == null ? null : visible.find((r) => r.key === priceWhyKey) || null;
+  // Check in web portal (Qty Check, owner 2026-12-23): availability chips for
+  // the open rows (checked live, two at a time, 40 per batch) and the supplier
+  // portal carts that order by themselves. See components/portal-check.
+  const [portalOn, setPortalOn] = useState(false);
+  const [portalLimit, setPortalLimit] = useState(40);
+  const [portalRow, setPortalRow] = useState(null);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [cartTick, setCartTick] = useState(0);
+  const portalRows = useMemo(() => (view === 'qty' ? visible.filter((r) => r.status === 0) : []), [view, visible]);
+  const portalBulk = usePortalBulkCheck(store, portalRows, portalOn && view === 'qty', portalLimit);
+  const portalCartState = usePortalCart(view === 'qty' ? store : '', cartTick);
+  useEffect(() => { if (view !== 'qty') setPortalOn(false); setPortalLimit(40); }, [view, store]);
   useEffect(() => { setWhyOpen(false); }, [selected?.key]);
   useEffect(() => { invalidateOrderWhy(); }, [reloadTick, store]);
   const otherStores = suggestions.otherStores;
@@ -2122,7 +2137,10 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
                           suggestions.data ? `${holding}/${otherStores.length + 1} Stores` : null,
                         ].filter(Boolean).join(' • ')}
                       </span>
-                      <PortalCheckButton store={store} name={pwCleanName(selected.name)} code={selected.key} compact />
+                      <PortalCheckButton store={store} name={pwCleanName(selected.name)} code={selected.key} compact
+                        order={view === 'qty' && selected.status === 0
+                          ? { productCode: selected.key, productName: pwCleanName(selected.name), qty: valueOf(selected) } : undefined}
+                        onCart={() => setCartTick((t) => t + 1)} />
                     </div>
                     <OrderWhyCard why={why} finalQty={valueOf(selected)} onOpen={() => setWhyOpen(true)} />
                   </div>
@@ -2205,6 +2223,20 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5" /></svg>
           <input type="search" placeholder="Search product or code…" value={search} onChange={(e) => setSearch(e.target.value)} />
         </span>
+        {view === 'qty' && store && (
+          <span className="pw-portal-tools">
+            <button type="button" className={`pchk-cartchip pchk-webtoggle${portalOn ? ' is-on' : ''}`}
+              title="Check the open products on the supplier web portals (live): a chip on each row shows how many suppliers have it; click it to add to a portal cart"
+              onClick={() => setPortalOn((v) => !v)}>
+              🌐 Web portal{portalOn ? ` · ${portalBulk.checked}/${portalBulk.total}${portalBulk.running ? ' …' : ''}` : ''}
+            </button>
+            {portalOn && !portalBulk.running && portalRows.length > portalLimit && (
+              <button type="button" className="pchk-cartchip" onClick={() => setPortalLimit((n) => n + 40)}
+                title={`${portalRows.length - portalLimit} more open products`}>Next 40</button>
+            )}
+            <PortalCartChip cart={portalCartState} onOpen={() => setCartOpen(true)} />
+          </span>
+        )}
         {/* Order chip + reload + settings stay together at the right edge,
             so the settings card opens on-screen. */}
         <span className="pw-topbar-end">
@@ -2547,6 +2579,15 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
               ? `Transfer #${t.transfer_id} cancelled${res.restored_to_order ? ` — ${t.packs} pack(s) back on the order for suppliers` : ''}.`
               : `Transfer #${t.transfer_id} marked as sent by ${t.from_store_code}.`);
           }} />
+      )}
+      {portalRow && (
+        <PortalCheckDialog store={store} name={pwCleanName(portalRow.name)} code={portalRow.key}
+          order={{ productCode: portalRow.key, productName: pwCleanName(portalRow.name), qty: valueOf(portalRow) }}
+          onCart={() => setCartTick((t) => t + 1)} onClose={() => setPortalRow(null)} />
+      )}
+      {cartOpen && (
+        <PortalCartDialog store={store} cart={portalCartState} onChanged={() => setCartTick((t) => t + 1)}
+          onClose={() => { setCartOpen(false); setReloadTick((t) => t + 1); }} />
       )}
       {bulkOpen && (
         <div className="pw-bulkcard">

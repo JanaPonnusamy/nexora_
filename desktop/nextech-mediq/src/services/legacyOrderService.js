@@ -841,6 +841,33 @@ export function portalCheck(storeName, { name, code, supplier } = {}) {
     { timeoutMs: 90000 });
 }
 
+// Portal carts (backend legacy_order/portal_order.py): the PM adds portal
+// products from Qty Check; a supplier's cart is ordered on its portal at its
+// line count or before its cutoff time (supplier setting), or by Submit now.
+// The HO sends for real only when PORTAL_ORDER_SUBMIT=1 (else a dry run).
+const cartPath = (storeName) => `/api/legacy-order/orders/${encodeURIComponent(storeName)}/portal-cart`;
+export function portalCart(storeName) {
+  return apiGet(cartPath(storeName));
+}
+export function portalCartAdd(storeName, payload) {
+  return apiPost(cartPath(storeName), payload, { timeoutMs: 60000 });
+}
+export function portalCartQty(storeName, lineId, qty) {
+  return apiPatch(`${cartPath(storeName)}/${lineId}`, { qty });
+}
+export function portalCartRemove(storeName, lineId) {
+  return apiDelete(`${cartPath(storeName)}/${lineId}`);
+}
+export function portalCartSubmit(storeName, host) {
+  return apiPost(`${cartPath(storeName)}/submit${qs({ host })}`, {}, { timeoutMs: 180000 });
+}
+export function portalOrderSettings(storeName) {
+  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/portal-order-settings`);
+}
+export function portalOrderSettingsSave(storeName, payload) {
+  return apiPut(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/portal-order-settings`, payload);
+}
+
 // Not-supplied watch list (backend legacy_order/supply_watch.py): items sent
 // to a supplier but not supplied, checked daily against the supplier stock
 // lists (web portals); the PM orders or removes them once a supplier has them.

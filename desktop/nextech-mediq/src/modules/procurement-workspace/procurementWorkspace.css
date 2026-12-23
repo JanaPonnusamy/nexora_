@@ -2380,3 +2380,6 @@ html[data-density="compact"] .pw-stat--value > b { font-size: 14px; }
 .pw-screen .pw-ss-chip.is-moved { border-color: var(--ntm-accent); color: var(--ntm-accent); font-weight: 600; }
 .pw-screen .pw-ss-chip.is-busy { opacity: 0.8; cursor: progress; }
 .pw-screen .pw-ss-chip.is-bad { border-color: var(--ntm-error); color: var(--ntm-error); }
+
+/* Qty Check: web portal toggle, next batch and portal carts (components/portal-check) */
+.pw-portal-tools { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }

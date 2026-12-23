@@ -283,7 +283,7 @@ class EasySolClient:
             sch, free = _offer(f[4] if len(f) > 4 else "")
             out.append({"code": f[0], "name": re.sub(r"\s+", " ", f[1]).strip(), "packing": f[2],
                         "stock": 1 if f[3] == "Avl" else 0, "ptr": None, "mrp": None, "scheme": sch, "free": free,
-                        "expiry": f[8] if len(f) > 8 else ""})
+                        "expiry": f[8] if len(f) > 8 else "", "line": line})
         return out
 
 

@@ -637,6 +637,19 @@ def _start_legacy_stock_push_on_startup():
         print("[STOCK_PUSH] failed to start:\n" + traceback.format_exc())
 
 @app.on_event('startup')
+def _start_portal_order_on_startup():
+    # Minute check of the PMs' portal carts: a supplier's cart is ordered on its
+    # web portal at its line count or before its cutoff (supplier setting). Off
+    # unless PORTAL_ORDER_ENABLED=1; sending is a dry run unless PORTAL_ORDER_SUBMIT=1.
+    # See legacy_order/portal_order.py.
+    try:
+        from modules.legacy_order import portal_order
+        portal_order.start_background_loop()
+    except Exception:
+        import traceback
+        print("[PORTAL_ORDER] failed to start:\n" + traceback.format_exc())
+
+@app.on_event('startup')
 def _start_portal_harvest_on_startup():
     # Nightly supplier-portal stock harvest into each tenant's SupplierStock, one
     # portal after another while the HO is free (off unless SUPPLIER_HARVEST_ENABLED=1).

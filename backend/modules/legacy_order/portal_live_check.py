@@ -250,6 +250,11 @@ def check(store_name, name=None, product_code=None, supplier=None):
                     "expiry": r.get("expiry") or "",
                     "score": round(score), "match": ("exact" if score >= EXACT_SCORE else "close") if kind == "match" else "other",
                     "supplier_codes": codes, "supplier_names": labels,
+                    # what portal_order needs to put this exact portal row in the cart
+                    "ref": {"code": r.get("code"), "name": r["name"], "raw": r.get("raw") or r["name"],
+                            "packing": r.get("packing") or "", "ptr": r.get("ptr"), "mrp": r.get("mrp"), "stock": stock,
+                            "extra": {"offer": f"{r['scheme']}+{r.get('free') or 0}" if r.get("scheme") else "",
+                                      "firm": r.get("firm") or "", "line": r.get("line") or ""}},
                 })
             if not item["matches"]:
                 item["message"] = f"Not found on this portal (searched '{term}')."

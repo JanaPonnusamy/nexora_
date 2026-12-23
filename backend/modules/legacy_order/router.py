@@ -1675,6 +1675,79 @@ def portal_live_check(store_name: str, name: Optional[str] = Query(None), code: 
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+# PORTAL CARTS (portal_order.py): the PM puts portal products in a per-store
+# cart from Qty Check; a supplier's cart is ordered on its portal at its line
+# count or before its cutoff (supplier setting), or by "Submit now". Sending is
+# a dry run until PORTAL_ORDER_SUBMIT=1 on the HO.
+
+def _cart_call(fn, *args):
+    try:
+        return fn(*args)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def _actor(user):
+    return user.get("username") or user.get("sub")
+
+
+@router.get("/orders/{store_name}/portal-cart")
+def portal_cart_get(store_name: str, _user: dict = Depends(require_admin_or_store_pm)):
+    from modules.legacy_order import portal_order
+    return _cart_call(portal_order.cart, store_name)
+
+
+@router.post("/orders/{store_name}/portal-cart")
+def portal_cart_add(store_name: str, payload: dict, current_user: dict = Depends(require_admin_or_store_pm)):
+    """Add (or change the qty of) one product in the store's cart for a portal;
+    the cart is ordered right away when it reaches the supplier's line count."""
+    from modules.legacy_order import portal_order
+    return _cart_call(portal_order.add_line, store_name, payload, _actor(current_user))
+
+
+@router.patch("/orders/{store_name}/portal-cart/{line_id}")
+def portal_cart_qty(store_name: str, line_id: int, payload: dict, _user: dict = Depends(require_admin_or_store_pm)):
+    from modules.legacy_order import portal_order
+    _cart_call(portal_order.set_qty, store_name, line_id, payload.get("qty"))
+    return {"ok": True}
+
+
+@router.delete("/orders/{store_name}/portal-cart/{line_id}")
+def portal_cart_remove(store_name: str, line_id: int, current_user: dict = Depends(require_admin_or_store_pm)):
+    from modules.legacy_order import portal_order
+    _cart_call(portal_order.remove_line, store_name, line_id, _actor(current_user))
+    return {"ok": True}
+
+
+@router.post("/orders/{store_name}/portal-cart/submit")
+def portal_cart_submit(store_name: str, host: str = Query(...), current_user: dict = Depends(require_admin_or_store_pm)):
+    """Order this portal's cart now (whatever the line count)."""
+    from modules.legacy_order import portal_order
+    return _cart_call(portal_order.submit, store_name, host, "MANUAL", _actor(current_user))
+
+
+@router.get("/orders/{store_name}/portal-order-settings")
+def portal_order_settings_get(store_name: str, _user: dict = Depends(require_admin_or_store_pm)):
+    """Supplier-wise auto submit, line count and cutoff time, with the saved portals."""
+    from modules.legacy_order import portal_order, portal_stock_engine
+    sets = _cart_call(portal_order.settings)
+    out = []
+    for p in portal_stock_engine.portals():
+        s = sets.get(p["code"]) or {"auto_submit": False, "submit_at_lines": portal_order.DEFAULT_LINES, "cutoff_time": None}
+        out.append({"supplier_code": p["code"], "supplier_name": p["name"], "host": p["host"], "family": p["family"],
+                    "can_order": p["family"] in ("pms", "saradha", "easysol", "varthagam", "shalimar"), **s})
+    return {"submit_enabled": portal_order.submit_enabled(), "suppliers": out}
+
+
+@router.put("/orders/{store_name}/portal-order-settings")
+def portal_order_settings_save(store_name: str, payload: dict, current_user: dict = Depends(require_admin_or_store_pm)):
+    from modules.legacy_order import portal_order
+    return _cart_call(portal_order.save_setting, payload.get("supplier_code"), bool(payload.get("auto_submit")),
+                      payload.get("submit_at_lines"), payload.get("cutoff_time"), _actor(current_user))
+
+
 @router.get("/orders/{store_name}/suppliers/{supplier_code}/match-review")
 def supplier_match_review_get(
     store_name: str, supplier_code: str, _user: dict = Depends(require_admin_or_store_pm),
