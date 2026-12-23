@@ -131,6 +131,7 @@ from modules.rate_analysis.router import (
 from modules.tenant_analysis.router import (
     router as tenant_analysis_router
 )
+from modules.review_reports.router import router as review_reports_router
 from modules.supplier_rate_engine.router import (
     router as supplier_rate_engine_router
 )
@@ -503,6 +504,7 @@ app.include_router(nonmoving_analysis_router)
 app.include_router(supplier_rate_engine_router)
 app.include_router(rate_analysis_router)
 app.include_router(tenant_analysis_router)
+app.include_router(review_reports_router)
 app.include_router(supplier_purchase_analysis_router)
 app.include_router(sale_analysis_router)
 app.include_router(time_report_router)

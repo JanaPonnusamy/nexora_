@@ -349,6 +349,14 @@ export const NAV_GROUPS = [
         description: 'Purchases made without an offer available from any supplier, offers one store got and another missed, and items the warehouse bought with an offer and sent to the stores. Loss per line, store, supplier and month; Excel. Super admin only.',
       },
       {
+        id: 'review-reports',
+        label: 'Review Reports',
+        path: '/admin-reports/review-reports',
+        status: MODULE_STATUS.IN_PROGRESS,
+        icon: 'reports',
+        description: 'Review pack and its reports rebuilt from fresh store data: store comparison, non-moving and expiry, excess and interest, stock-in-hand buying, suppliers, buying findings, expiry, deep analysis, salesman, RG Life. PDF + Excel, about 30-40 minutes a run. Super admin only.',
+      },
+      {
         id: 'sister-stock-control',
         label: 'Sister Stock Control',
         path: '/admin-reports/sister-stock',

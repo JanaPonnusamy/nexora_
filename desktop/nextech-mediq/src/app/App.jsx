@@ -20,6 +20,7 @@ import { StoreReportsPage } from '../modules/monthly-sales/StoreReportsPage.jsx'
 import { DailySalesSummaryPage } from '../modules/monthly-sales/DailySalesSummaryPage.jsx';
 import { RateAnalysisPage } from '../modules/rate-analysis/RateAnalysisPage.jsx';
 import { TenantAnalysisPage } from '../modules/tenant-analysis/TenantAnalysisPage.jsx';
+import { ReviewReportsPage } from '../modules/review-reports/ReviewReportsPage.jsx';
 import { HelpPage } from '../help/HelpPage.jsx';
 import { HoFederationPage } from '../modules/ho-federation/HoFederationPage.jsx';
 import { PlatformHubPage } from '../modules/platform-hub/PlatformHubPage.jsx';
@@ -101,6 +102,7 @@ export function App() {
                 <Route path="admin-reports/monthly-sales" element={<MonthlySalesPage />} />
                 <Route path="admin-reports/daily-summary" element={<DailySalesSummaryPage />} />
                 <Route path="admin-reports/tenant-analysis" element={<TenantAnalysisPage />} />
+                <Route path="admin-reports/review-reports" element={<ReviewReportsPage />} />
                 <Route path="admin-reports/offer-purchase" element={<OfferPurchaseReportPage />} />
                 <Route path="admin-reports/sister-stock" element={<SisterStockControlPage />} />
                 <Route path="supplier-intelligence/rate-analysis" element={<RateAnalysisPage />} />

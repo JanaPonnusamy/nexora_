@@ -1,0 +1,3 @@
+# page numbers / figures written when a script is run by hand (a run writes them to its own folder)
+*.json
+__pycache__/
