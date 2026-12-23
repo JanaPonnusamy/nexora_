@@ -61,6 +61,13 @@ const COMPARE_MODES = [
 const COMPARE_LABEL = Object.fromEntries(COMPARE_MODES);
 const compares = (mode) => ['PREVIOUS_PENDING', 'TODAY', 'PENDING_LIST', 'TODAY_PENDING'].includes(mode);
 
+// Same progress as before: status, step, message, log length, finish time.
+const sameJob = (a, b) => (a === b) || (!!a && !!b && a.job_id === b.job_id && a.status === b.status && a.step === b.step
+  && a.message === b.message && (a.log?.length || 0) === (b.log?.length || 0) && a.finished_at === b.finished_at && a.error === b.error);
+// A row <select> keyed by its value and left uncontrolled: a re-render from
+// another store's running job never touches it (a controlled select gets its
+// options re-selected on every re-render, which closes an open dropdown).
+const pick = (value) => ({ key: String(value), defaultValue: value });
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const codeKey = (value) => String(value || '').trim().toUpperCase();
 const asArray = (value) => (Array.isArray(value) ? value : []);
@@ -632,7 +639,13 @@ export function LegacyOrderPage() {
   }, []);
 
   const patchRun = useCallback((name, patch) => {
-    setRun((cur) => ({ ...cur, [name]: { ...cur[name], ...patch } }));
+    setRun((cur) => {
+      const was = cur[name] || {};
+      // A poll that brings nothing new keeps the same state, so the other
+      // rows are not re-rendered under the buyer's hands.
+      if (Object.keys(patch).every((k) => (k === 'job' ? sameJob(was.job, patch.job) : was[k] === patch[k]))) return cur;
+      return { ...cur, [name]: { ...was, ...patch } };
+    });
   }, []);
 
   const loadHeader = useCallback((name) => {
@@ -684,14 +697,17 @@ export function LegacyOrderPage() {
     asArray(jobs).forEach((job) => { if (!latest[job.store_name]) latest[job.store_name] = job; });
     setRun((cur) => {
       const next = { ...cur };
+      let changed = false;
       Object.entries(latest).forEach(([name, job]) => {
         const entry = next[name];
         if (BUSY.has(entry?.state) || entry?.job?.job_id === job.job_id) return;
         // A parked warning / start error stays until a NEW job runs for the store.
         if ((entry?.state === 'warning' || entry?.state === 'error') && job.status !== 'running') return;
         next[name] = { state: job.status, job, message: '' };
+        changed = true;
       });
-      return next;
+      // Nothing new: keep the state so the grid does not re-render every 5 s.
+      return changed ? next : cur;
     });
     Object.entries(latest).forEach(([name, job]) => {
       if (job.status === 'running') watch(job.job_id, name);
@@ -1124,7 +1140,7 @@ export function LegacyOrderPage() {
                         {warehouse ? <span className="lgo-tag lgo-tag-wh">Warehouse</span> : agent ? <span className="lgo-tag lgo-tag-agent">Agent</span> : <span className="lgo-tag">LAN</span>}
                       </td>
                       <td className="lgo-left" onClick={(e) => e.stopPropagation()}>
-                        <select aria-label={`${name} engine`} value={c.engine || ''} disabled={busy} onChange={(e) => patchCfg(name, { engine: e.target.value })}>
+                        <select aria-label={`${name} engine`} {...pick(c.engine || '')} disabled={busy} onChange={(e) => patchCfg(name, { engine: e.target.value })}>
                           <option value="">{`Saved · ${ENGINE_LABEL[engines[name]] || '…'}`}</option>
                           <option value="LEGACY">Legacy</option>
                           <option value="RULEBOOK">Rule book</option>
@@ -1141,7 +1157,7 @@ export function LegacyOrderPage() {
                             <option value="agent">Agent sync (fixed)</option>
                           </select>
                         ) : (
-                          <select aria-label={`${name} order source`} value={c.mode || 'local'} disabled={busy} title={warehouse ? "Remote live isn't available for a warehouse: order_warehouse.sql reads a StoreName column only the central copy has, so there is no branch-schema equivalent." : ''} onChange={(e) => patchCfg(name, { mode: e.target.value })}>
+                          <select aria-label={`${name} order source`} {...pick(c.mode || 'local')} disabled={busy} title={warehouse ? "Remote live isn't available for a warehouse: order_warehouse.sql reads a StoreName column only the central copy has, so there is no branch-schema equivalent." : ''} onChange={(e) => patchCfg(name, { mode: e.target.value })}>
                             <option value="local">Local copy</option>
                             {!warehouse && <option value="remote">Remote live</option>}
                             <option value="nexora">Nexora live</option>
@@ -1206,7 +1222,7 @@ export function LegacyOrderPage() {
                         ) : <span className="lgo-muted">—</span>}
                       </td>
                       <td onClick={(e) => e.stopPropagation()}>
-                        <select aria-label={`${name} compare mode`} value={compareToday[name] || 'NONE'} disabled={busy}
+                        <select aria-label={`${name} compare mode`} {...pick(compareToday[name] || 'NONE')} disabled={busy}
                           onChange={(e) => changeCompareMode(name, e.target.value)}>
                           {COMPARE_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                         </select>
