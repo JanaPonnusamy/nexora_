@@ -4,7 +4,10 @@ detail both resolve through here, in this order (first hit wins per store):
 
   mapped     dbo.product_mapping, either direction: APPROVED/AUTO, or PENDING
              whose target code IS the source code (the chain's shared product
-             master -- same rule as repository.supplier_bridge_targets)
+             master -- same rule as repository.supplier_bridge_targets); an
+             unapproved one across a different form, strength or volume is
+             not trusted (owner 2026-12-23: AUTO mapped KETOFLY SOAP to NMS's
+             KETOFLY TAB, so its rate and sales came from the tablet)
   name       same normalised name (rate_analysis.norm_key)
   fuzzy      a) the same core words once pack counts ("10'S") and form words
                 are ignored, unique in the store; or
@@ -206,7 +209,7 @@ def _load(tenant_id, wh_store_id, wh_codes):
         cur.executemany("INSERT INTO #ws VALUES (?)", [(str(c),) for c in sorted(wh_codes)])
         cur.execute(
             """SELECT CAST(m.source_store_id AS VARCHAR(36)), m.source_product_code,
-                      CAST(m.target_store_id AS VARCHAR(36)), m.target_product_code
+                      CAST(m.target_store_id AS VARCHAR(36)), m.target_product_code, m.status
                  FROM dbo.product_mapping m
                 WHERE m.tenant_id = ? AND m.is_deleted = 0 AND m.target_product_code IS NOT NULL
                   AND ((m.source_store_id = ? AND m.source_product_code IN (SELECT code FROM #ws))
@@ -217,21 +220,22 @@ def _load(tenant_id, wh_store_id, wh_codes):
                 ORDER BY CASE WHEN m.status IN ('APPROVED', 'AUTO') THEN 0 ELSE 1 END DESC, m.confidence ASC""",
             tenant_id, wh_store_id, wh_store_id)
         mapped = {c: {} for c in wh_codes}
-        for src_sid, src_code, dst_sid, dst_code in cur.fetchall():
+        for src_sid, src_code, dst_sid, dst_code, status in cur.fetchall():
             try:
                 src_code, dst_code = int(float(src_code)), int(float(dst_code))
             except (TypeError, ValueError):
                 continue
+            approved = (status or "").upper() == "APPROVED"
             # Later rows win: best status / highest confidence come last.
             if src_sid.upper() == wh and src_code in mapped:
-                mapped[src_code][dst_sid.upper()] = dst_code
+                mapped[src_code][dst_sid.upper()] = (dst_code, approved)
             elif dst_sid.upper() == wh and dst_code in mapped:
-                mapped[dst_code][src_sid.upper()] = src_code
+                mapped[dst_code][src_sid.upper()] = (src_code, approved)
 
         # Candidates: every mapped code, plus the products whose name starts
         # like a warehouse product's (the name and fuzzy tiers).
         cur.execute("CREATE TABLE #rc (store_id UNIQUEIDENTIFIER, ProductCode INT, PRIMARY KEY (store_id, ProductCode))")
-        pairs = sorted({(sid, code) for m in mapped.values() for sid, code in m.items()})
+        pairs = sorted({(sid, code) for m in mapped.values() for sid, (code, _) in m.items()})
         if pairs:
             cur.executemany("INSERT INTO #rc VALUES (?, ?)", pairs)
         cur.execute(f"CREATE TABLE #pf (pfx VARCHAR({PREFIX_LEN}) COLLATE DATABASE_DEFAULT PRIMARY KEY)")
@@ -298,9 +302,10 @@ def resolve_many(tenant_id, wh_store_id, wh_codes, store_ids):
             p = src.get(c)
             out = {}
             for sid in retail:
-                code = mapped.get(c, {}).get(sid)
-                if code is not None and code in by_code.get(sid, {}):
-                    out[sid] = _match([by_code[sid][code]], "mapped")
+                code, approved = mapped.get(c, {}).get(sid, (None, False))
+                hit = by_code.get(sid, {}).get(code) if code is not None else None
+                if hit and (approved or not p or _compatible(p.parts, hit.parts)):
+                    out[sid] = _match([hit], "mapped")
                     continue
                 if not p:
                     continue

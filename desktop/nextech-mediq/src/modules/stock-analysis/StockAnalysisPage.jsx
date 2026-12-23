@@ -131,59 +131,119 @@ const LABEL_FILTERS = [
 ];
 const SHOW_FILTERS = [
   ['all', 'Show: all rows'], ['unchecked', 'Not checked'], ['checked', 'Checked'], ['ordered', 'Order > 0'],
-  ['rate_high', 'Low Rate above history'], ['ai_more', 'AI qty above Order'], ['ai_less', 'AI qty below Order'], ['ai_zero', 'AI 0, Order > 0'],
+  ['rate_high', 'Low Rate above history'], ['rate_doubt', 'Low Rate far below history'], ['ai_more', 'AI qty above Order'], ['ai_less', 'AI qty below Order'], ['ai_zero', 'AI 0, Order > 0'],
 ];
 const supplierHead = (list) => pickHead(list?.heads || [], ['lowestsupplier', 'supplier']);
 const rateHead = (list) => pickHead(list?.heads || [], ['lowestrate', 'lowrate']);
 // The file's low rate against the lowest rate bought in 6 months (owner
 // 2026-12-22: "cross check the purchase history lowest rate"): at or under it
-// green, up to 2% over orange, more red.
+// green, up to 2% over orange, more red; over 10% under it is a rate no bill
+// supports (owner 2026-12-23, KETOFLY SOAP 31.5 vs 47.25) -- check it.
+const RATE_DOUBT = -0.10;
 function rateCheck(rate, hist) {
   const v = Number(String(rate ?? '').replace(/,/g, ''));
   if (!hist || !(v > 0) || !(hist.cost > 0)) return null;
   const over = (v - hist.cost) / hist.cost;
+  if (over < RATE_DOUBT) return { over, doubt: true, ink: 'var(--sa-mrp)' };
   return { over, ink: over <= 0.005 ? 'var(--sa-good)' : over > 0.02 ? 'var(--sa-bad)' : 'var(--sa-mid)' };
 }
 const dmyOf = (d) => (d ? String(d).slice(0, 10).split('-').reverse().join('/') : '-');
 const histText = (h) => (h
-  ? `Lowest bought in 6 months: ${h.cost} (PTR ${h.ptr}${h.disc ? `, ${h.disc}% off` : ''}${h.free ? `, ${h.qty}+${h.free} free` : ''})\n${h.supplier} · ${h.store_code} · GRN ${h.grn_no ?? '-'} · ${dmyOf(h.date)}\nClick for the bills.`
-  : 'No supplier purchase in 6 months');
+  ? `Lowest bought in 45 days at MRP ${h.mrp}: ${h.cost} (PTR ${h.ptr}${h.disc ? `, ${h.disc}% off` : ''}${h.free ? `, ${h.qty}+${h.free} free` : ''})\n${h.supplier} · ${h.store_code} · GRN ${h.grn_no ?? '-'} · ${dmyOf(h.date)}\nClick for quotes and bills.`
+  : 'No supplier purchase in 45 days at the current MRP. Click for quotes and bills.');
 
-// The cheapest supplier bills behind Hist Low (owner 2026-12-22: "who
-// supplied it, show the low rate supplier, date and bill details").
-function HistBills({ pop, onClose }) {
-  const { plan, name, x, y } = pop;
-  const bills = plan?.hist_lows || [];
-  const th = { padding: '3px 6px', textAlign: 'right', color: 'var(--sa-muted)', fontWeight: 700, whiteSpace: 'nowrap' };
-  const td = { padding: '3px 6px', textAlign: 'right', whiteSpace: 'nowrap' };
+// Where a rate comes from (owner 2026-12-22/23: "who supplied it, show the
+// bill"; "current Low Rate, how can we derive it -- our quote or supply --
+// also show the history"): the file's Low Rate and supplier, Hist Low (45
+// days, current MRP), the suppliers' stock-list quotes and the supply bills.
+const POP_TH = { padding: '3px 6px', textAlign: 'right', color: 'var(--sa-muted)', fontWeight: 700, whiteSpace: 'nowrap' };
+const POP_TD = { padding: '3px 6px', textAlign: 'right', whiteSpace: 'nowrap' };
+function RatePopup({ pop, tenantId, storeId, onClose }) {
+  const { plan, name, code, rate, supplier, x, y } = pop;
+  const [ev, setEv] = useState({ loading: true });
+  useEffect(() => {
+    let stop = false;
+    apiPost('/api/supplier-purchase-analysis/rate-evidence', {
+      tenant_id: tenantId, store_id: storeId, product_code: code, supplier: supplier || null,
+      rate: Number(String(rate ?? '').replace(/,/g, '')) || null,
+    }, { timeoutMs: 60000 })
+      .then((d) => { if (!stop) setEv({ data: d }); })
+      .catch((e) => { if (!stop) setEv({ error: e?.message || 'Could not load the rate history' }); });
+    return () => { stop = true; };
+  }, [tenantId, storeId, code, rate, supplier]);
+  const d = ev.data;
+  const h = d?.hist_low || plan?.hist_low;
+  const mrp = d?.current_mrp ?? plan?.current_mrp;
+  const quotes = d?.quotes || [];
+  const bills = d?.bills || [];
+  const head = { color: 'var(--sa-prod)', fontWeight: 800, margin: '8px 0 4px' };
   return (
-    <div role="dialog" aria-label={`Lowest bills for ${name}`} onClick={(e) => e.stopPropagation()}
-      style={{ position: 'fixed', left: Math.max(8, Math.min(x, window.innerWidth - 620)), top: Math.min(y + 6, window.innerHeight - 220), zIndex: 50,
+    <div role="dialog" aria-label={`Rate history for ${name}`} onClick={(e) => e.stopPropagation()}
+      style={{ position: 'fixed', left: Math.max(8, Math.min(x, window.innerWidth - 760)), top: Math.max(8, Math.min(y + 6, window.innerHeight - 520)), zIndex: 50,
         background: 'var(--sa-panel)', color: 'var(--sa-text)', border: '1px solid var(--sa-rule)', borderRadius: 8,
-        boxShadow: '0 10px 28px rgba(0,0,0,0.35)', padding: 10, fontSize: 12, minWidth: 560 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6, gap: 12 }}>
-        <b style={{ color: 'var(--sa-prod)' }}>{name} · cheapest supplier bills, 6 months</b>
+        boxShadow: '0 10px 28px rgba(0,0,0,0.35)', padding: 10, fontSize: 12, width: 740, maxHeight: 500, overflow: 'auto' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
+        <b style={{ color: 'var(--sa-prod)', fontSize: 13 }}>{name}</b>
         <button type="button" className="ntm-button" style={{ padding: '0 8px' }} onClick={onClose}>Close</button>
       </div>
-      {bills.length ? (
+      <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 4 }}>
+        <span>File Low Rate <b style={{ color: 'var(--sa-rate)' }}>{rate || '-'}</b>{supplier ? <> · <span style={{ color: 'var(--sa-supplier)' }}>{supplier}</span></> : null}</span>
+        <span>Current MRP <b style={{ color: 'var(--sa-mrp)' }}>{mrp ? n(mrp) : '-'}</b></span>
+        <span>Hist Low (45 d, this MRP) {h ? <><b style={{ color: 'var(--sa-good)' }}>{n(h.cost)}</b> · {h.supplier} · {h.store_code} · {dmyOf(h.date)}</> : '-'}</span>
+      </div>
+
+      <div style={head}>Supplier quotes (stock lists)</div>
+      {ev.loading ? <div style={{ color: 'var(--sa-muted)' }}>Loading…</div> : ev.error ? <div role="alert">{ev.error}</div> : quotes.length ? (
         <table style={{ borderCollapse: 'collapse', width: '100%' }}>
           <thead><tr>
-            <th style={th}>Cost</th><th style={th}>PTR</th><th style={th}>Dis%</th><th style={th}>Qty</th><th style={th}>Free</th>
-            <th style={th}>MRP</th><th style={{ ...th, textAlign: 'left' }}>Supplier</th><th style={th}>Store</th><th style={th}>GRN</th><th style={th}>Date</th>
+            <th style={{ ...POP_TH, textAlign: 'left' }}>Supplier</th><th style={POP_TH}>Store</th><th style={POP_TH}>Rate</th><th style={POP_TH}>PTR</th>
+            <th style={POP_TH}>Dis%</th><th style={POP_TH}>Sch / Free</th><th style={POP_TH}>MRP</th><th style={POP_TH}>Stock</th><th style={POP_TH}>Updated</th>
           </tr></thead>
           <tbody>
-            {bills.map((b, k) => (
+            {quotes.map((x2, k) => (
               <tr key={k} style={{ background: k % 2 ? 'var(--sa-stripe)' : undefined }}>
-                <td style={{ ...td, fontWeight: 800, color: k === 0 ? 'var(--sa-good)' : 'var(--sa-text)' }}>{n(b.cost)}</td>
-                <td style={td}>{n(b.ptr)}</td><td style={td}>{n(b.disc)}</td><td style={td}>{n(b.qty)}</td><td style={td}>{n(b.free)}</td>
-                <td style={td}>{n(b.mrp)}</td>
-                <td style={{ ...td, textAlign: 'left', color: 'var(--sa-supplier)', fontWeight: 600 }}>{b.supplier}</td>
-                <td style={td}>{b.store_code}</td><td style={td}>{b.grn_no ?? '-'}</td><td style={td}>{dmyOf(b.date)}</td>
+                <td style={{ ...POP_TD, textAlign: 'left', color: 'var(--sa-supplier)', fontWeight: 600 }}>{x2.supplier}</td>
+                <td style={POP_TD}>{x2.store_code}</td>
+                <td style={{ ...POP_TD, fontWeight: 800 }}>{x2.cost > 0 ? n(x2.cost) : '-'}</td>
+                <td style={POP_TD}>{x2.ptr > 0 ? n(x2.ptr) : '-'}</td><td style={POP_TD}>{x2.disc ? n(x2.disc) : '-'}</td>
+                <td style={POP_TD}>{[x2.sch, x2.free].filter((v) => v && v !== '0' && v !== 0).join(' / ') || '-'}</td>
+                <td style={POP_TD}>{x2.mrp || '-'}</td><td style={POP_TD}>{x2.stock ?? '-'}</td><td style={POP_TD}>{dmyOf(x2.date)}</td>
               </tr>
             ))}
           </tbody>
         </table>
-      ) : <div style={{ color: 'var(--sa-muted)' }}>No supplier purchase in 6 months (own warehouse/branches left out).</div>}
+      ) : <div style={{ color: 'var(--sa-muted)' }}>No supplier stock list carries this product.</div>}
+
+      <div style={head}>Supply history ({d?.bill_days || 180} days, newest first)</div>
+      {ev.loading ? null : bills.length ? (
+        <table style={{ borderCollapse: 'collapse', width: '100%' }}>
+          <thead><tr>
+            <th style={POP_TH}>Date</th><th style={{ ...POP_TH, textAlign: 'left' }}>Supplier</th><th style={POP_TH}>Store</th><th style={POP_TH}>GRN</th>
+            <th style={POP_TH}>Qty</th><th style={POP_TH}>Free</th><th style={POP_TH}>Dis%</th><th style={POP_TH}>PTR</th><th style={POP_TH}>Cost</th><th style={POP_TH}>MRP</th>
+          </tr></thead>
+          <tbody>
+            {bills.map((b, k) => {
+              const oldMrp = mrp && b.mrp && Math.abs(b.mrp - mrp) > 0.01 * mrp;
+              const low = h && b.grn_no === h.grn_no && b.store_code === h.store_code;
+              return (
+                <tr key={k} style={{ background: b.at_rate ? 'rgba(34,197,94,0.16)' : k % 2 ? 'var(--sa-stripe)' : undefined, opacity: oldMrp ? 0.6 : 1 }}
+                  title={`${b.at_rate ? 'At the file Low Rate. ' : ''}${low ? 'This is Hist Low. ' : ''}${oldMrp ? 'Other MRP: not compared.' : ''}`}>
+                  <td style={POP_TD}>{dmyOf(b.date)}</td>
+                  <td style={{ ...POP_TD, textAlign: 'left', color: 'var(--sa-supplier)', fontWeight: b.by_supplier ? 800 : 500 }}>{b.supplier}{b.by_supplier ? ' ★' : ''}</td>
+                  <td style={POP_TD}>{b.store_code}</td><td style={POP_TD}>{b.grn_no ?? '-'}</td>
+                  <td style={POP_TD}>{n(b.qty)}</td><td style={POP_TD}>{n(b.free)}</td><td style={POP_TD}>{n(b.disc)}</td>
+                  <td style={POP_TD}>{n(b.ptr)}</td>
+                  <td style={{ ...POP_TD, fontWeight: 800, color: low ? 'var(--sa-good)' : undefined }}>{n(b.cost)}</td>
+                  <td style={{ ...POP_TD, color: oldMrp ? 'var(--sa-bad)' : undefined }}>{n(b.mrp)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : <div style={{ color: 'var(--sa-muted)' }}>No supplier purchase in {d?.bill_days || 180} days (own warehouse/branches left out).</div>}
+      <div style={{ color: 'var(--sa-muted)', marginTop: 6 }}>
+        ★ the file's Low Supplier · green row = at the file Low Rate · faded row = other MRP (not used for Hist Low) · cost = PTR less discount, spread over free qty.
+      </div>
     </div>
   );
 }
@@ -369,7 +429,7 @@ export function StockAnalysisPage() {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [supFilter, setSupFilter] = useState('');
-  const [histPop, setHistPop] = useState(null); // the Hist Low bills popup
+  const [histPop, setHistPop] = useState(null); // the rate quotes + bills popup
   useEffect(() => {
     if (!histPop) return undefined;
     const close = (e) => { if (e.type === 'mousedown' || e.key === 'Escape') setHistPop(null); };
@@ -553,6 +613,7 @@ export function StockAnalysisPage() {
         const chk = rateCheck(r.excel.extra?.[rHead], plans[r.product_code]?.hist_low);
         return !!chk && chk.over > 0.005;
       }
+      if (showFilter === 'rate_doubt') return !!rateCheck(r.excel.extra?.[rHead], plans[r.product_code]?.hist_low)?.doubt;
       const q = Number(r.qty) || 0;
       if (showFilter === 'ordered') return q > 0;
       const ai = plans[r.product_code]?.order_qty;
@@ -569,6 +630,15 @@ export function StockAnalysisPage() {
 
   // One row changed from the latest list (functional, so a quick edit then
   // Enter never works on a stale copy).
+  // The rate popup (quotes + bills) for one row, from Low Rate or Hist Low.
+  function openRates(e, r, i, name) {
+    e.stopPropagation();
+    setSelected(i);
+    const b = e.currentTarget.getBoundingClientRect();
+    setHistPop({ plan: plans[r.product_code], name, code: r.product_code, rate: rHead ? r.excel.extra?.[rHead] : '',
+      supplier: supHead ? supOf(r) : '', x: b.left, y: b.bottom });
+  }
+
   function updateRow(i, patch) {
     setList((cur) => {
       if (!cur?.rows?.[i]) return cur;
@@ -785,7 +855,7 @@ export function StockAnalysisPage() {
         <div ref={setHeaderEl} style={{ flex: '0 0 auto' }} />
         <div style={{ display: 'flex', minHeight: 0, flex: 1 }}>
           <style>{GRID_CSS + SA_THEME_CSS}</style>
-          {histPop ? <div onMouseDown={(e) => e.stopPropagation()}><HistBills pop={histPop} onClose={() => setHistPop(null)} /></div> : null}
+          {histPop ? <div onMouseDown={(e) => e.stopPropagation()}><RatePopup pop={histPop} tenantId={tenantId} storeId={storeId} onClose={() => setHistPop(null)} /></div> : null}
           <div className="ow-screen" style={{ flex: `0 0 ${width || defaultListWidth(cols)}px`, minWidth: 0 }}>
             <div className="ow-grid" ref={gridRef} onKeyDown={onGridKey} tabIndex={0} style={{ outline: 'none' }}>
               <table className="ow-fixed sa-grid"
@@ -863,8 +933,8 @@ export function StockAnalysisPage() {
                             const h = plans[r.product_code]?.hist_low;
                             return (
                               <td key="hist" className="ow-num" title={histText(h)}
-                                style={{ color: INK.rate, fontWeight: 600, cursor: h ? 'pointer' : undefined, textDecoration: h ? 'underline dotted' : undefined }}
-                                onClick={h ? (e) => { e.stopPropagation(); setSelected(i); const b = e.currentTarget.getBoundingClientRect(); setHistPop({ plan: plans[r.product_code], name, x: b.left, y: b.bottom }); } : undefined}>
+                                style={{ color: INK.rate, fontWeight: 600, cursor: missing ? undefined : 'pointer', textDecoration: h ? 'underline dotted' : undefined }}
+                                onClick={missing ? undefined : (e) => openRates(e, r, i, name)}>
                                 {missing ? '-' : plans[r.product_code] ? (h ? n(h.cost) : '-') : '…'}
                               </td>
                             );
@@ -875,9 +945,10 @@ export function StockAnalysisPage() {
                             const h = plans[r.product_code]?.hist_low;
                             const chk = rateCheck(v, h);
                             return (
-                              <td key={c.key} className="ow-num" style={{ color: chk?.ink || inkOf(c), fontWeight: 700 }}
-                                title={chk ? `${v} is ${chk.over > 0 ? `${(chk.over * 100).toFixed(1)}% above` : 'at or below'} the lowest bought.\n${histText(h)}` : String(v)}>
-                                {v}{chk && chk.over > 0.02 ? ' ▲' : ''}
+                              <td key={c.key} className="ow-num" style={{ color: chk?.ink || inkOf(c), fontWeight: 700, cursor: missing ? undefined : 'pointer', textDecoration: missing ? undefined : 'underline dotted' }}
+                                onClick={missing ? undefined : (e) => openRates(e, r, i, name)}
+                                title={chk ? `${v} is ${chk.doubt ? `${(-chk.over * 100).toFixed(0)}% BELOW anything bought -- no bill supports it, check the rate` : chk.over > 0 ? `${(chk.over * 100).toFixed(1)}% above` : 'at or below'} the lowest bought.\n${histText(h)}` : `${v}\nClick for supplier quotes and the supply history.`}>
+                                {v}{chk && chk.over > 0.02 ? ' ▲' : chk?.doubt ? ' ?' : ''}
                               </td>
                             );
                           }

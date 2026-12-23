@@ -1,4 +1,4 @@
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
@@ -62,3 +62,20 @@ def qty_plan(body: QtyPlanRequest, current_user: dict = Depends(get_current_user
     assert_tenant_access(current_user, body.tenant_id)
     return {"plans": qty_engine.qty_plan(body.tenant_id, body.store_id, body.product_codes, body.cover, body.refresh),
             "cover": {**qty_engine.DEFAULT_COVER, **body.cover}}
+
+
+class RateEvidenceRequest(BaseModel):
+    tenant_id: str
+    store_id: str
+    product_code: int
+    supplier: Optional[str] = None
+    rate: Optional[float] = None
+
+
+@router.post("/rate-evidence")
+def rate_evidence(body: RateEvidenceRequest, current_user: dict = Depends(get_current_user)):
+    """Stock Analysis: where a product's Low Rate comes from -- supplier
+    stock-list quotes and the supply history (modules/.../qty_engine)."""
+    from modules.supplier_purchase_analysis import qty_engine
+    assert_tenant_access(current_user, body.tenant_id)
+    return qty_engine.rate_evidence(body.tenant_id, body.store_id, body.product_code, body.supplier, body.rate)

@@ -51,8 +51,9 @@ either way for the rest.
 Lowest rate in history (owner 2026-12-22: "why this rate here, cross check
 the purchase history lowest rate, for all products"): each plan carries
 hist_low, the lowest landed cost (PTR less discount, spread over free qty)
-of any supplier purchase (IV) in HIST_DAYS across the source and every
-matched store -- the chain's own warehouse/branches as supplier left out --
+of any supplier purchase (IV) in HIST_DAYS (45; owner: "his low only 45 days,
+also check MRP") at the current MRP (the newest bill's) across the source and
+every matched store -- the chain's own warehouse/branches as supplier left out --
 with its bill (GRN no, date, qty, free, discount, PTR, MRP), and hist_lows,
 the HIST_TOP cheapest such bills as the evidence ("who supplied it, show the
 bill")."""
@@ -76,8 +77,10 @@ PLAN_TTL = 10 * 60
 BOX_MIN = 10                 # below this the order is kept as it is
 LOT_FAST_UP = 0.25           # a fast mover may go up to the purchase lot by this much
 LOT_NEAR = 0.15              # others snap to the purchase lot within this
-HIST_DAYS = 180
+HIST_DAYS = 45
+BILL_DAYS = 180              # bills read: the current MRP and the Low Rate evidence
 HIST_TOP = 5
+MRP_SAME = 0.01
 
 LABELS = {
     "FAST": "Fast mover",
@@ -366,9 +369,10 @@ def _lots(tenant_id, store_id, codes, today):
     return out
 
 
-def _hist_low(tenant_id, pairs, today, internal_prefix):
-    """{(STORE_ID, code): [bill, ...]}: each pair's supplier purchases in
-    HIST_DAYS, cheapest landed cost first, at most HIST_TOP."""
+def _bills(tenant_id, pairs, since, internal_prefix):
+    """{(STORE_ID, code): [bill, ...]}: each pair's supplier purchases (IV)
+    since the date, newest first; internal marks the chain's own
+    warehouse/branches as supplier."""
     from modules.rate_analysis.service import net_rate
     pairs = sorted({(str(sid), int(c)) for sid, c in pairs})
     if not pairs:
@@ -386,21 +390,31 @@ def _hist_low(tenant_id, pairs, today, internal_prefix):
                  LEFT JOIN sync.Suppliers sp ON sp.store_id = t.store_id AND sp.suppliercode = t.SupplierCode
                 WHERE t.tenant_id = ? AND t.InvoiceSeries = 'IV' AND t.grndate >= ?
                   AND t.purchaseprice > 0 AND t.stockreceived > 0""",
-            tenant_id, today - timedelta(days=HIST_DAYS))
+            tenant_id, since)
         out = {}
         for sid, code, ptr, disc, qty, free, grn, sup, grn_no, mrp in cur.fetchall():
-            if internal_prefix and (sup or "").upper().startswith(internal_prefix):
-                continue
             out.setdefault((sid.upper(), int(code)), []).append({
                 "cost": round(net_rate(ptr, disc, qty, free), 2), "ptr": float(ptr), "disc": float(disc or 0),
                 "qty": float(qty or 0), "free": float(free or 0), "mrp": float(mrp or 0), "grn_no": grn_no,
-                "supplier": sup, "date": grn.strftime("%Y-%m-%d") if grn else None})
+                "supplier": sup, "date": grn.strftime("%Y-%m-%d") if grn else None,
+                "internal": bool(internal_prefix) and (sup or "").upper().startswith(internal_prefix)})
     finally:
         conn.close()
-    for key, bills in out.items():
-        bills.sort(key=lambda b: (b["cost"], b["date"] or ""))
-        del bills[HIST_TOP:]
+    for bills in out.values():
+        bills.sort(key=lambda b: (b["date"] or "", str(b["grn_no"])), reverse=True)
     return out
+
+
+def pick_hist(bills, today):
+    """(current MRP, the HIST_TOP cheapest supplier bills of the last
+    HIST_DAYS at that MRP) from a product's bills (any order)."""
+    newest = max(bills, key=lambda b: (b["date"] or "", str(b["grn_no"])), default=None)
+    mrp = newest["mrp"] if newest else 0.0
+    since = (today - timedelta(days=HIST_DAYS)).strftime("%Y-%m-%d")
+    pool = [b for b in bills if not b["internal"] and (b["date"] or "") >= since
+            and (not mrp or not b["mrp"] or abs(b["mrp"] - mrp) <= MRP_SAME * mrp)]
+    pool.sort(key=lambda b: (b["cost"], b["date"] or ""))
+    return mrp, pool[:HIST_TOP]
 
 
 def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
@@ -441,7 +455,7 @@ def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
         lots = {}
     try:
         from modules.rate_analysis.service import _internal_prefix
-        lows = _hist_low(tenant_id, pairs, date.today(), _internal_prefix(stores))
+        lows = _bills(tenant_id, pairs, date.today() - timedelta(days=BILL_DAYS), _internal_prefix(stores))
     except Exception:
         lows = {}
     code_of = {s["store_id"].upper(): s["store_code"] for s in stores}
@@ -480,10 +494,12 @@ def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
         plan["units_per_pack"] = per_pack
         plan["need_qty"] = plan["order_qty"]
         keys = [(src, c)] + [(sid, int(m["product_code"])) for sid, m in (matches.get(c) or {}).items()]
-        bills = sorted((dict(b, store_code=code_of.get(k[0], "?")) for k in keys for b in lows.get(k, [])),
-                       key=lambda b: (b["cost"], b["date"] or ""))[:HIST_TOP]
+        mrp, bills = pick_hist([dict(b, store_code=code_of.get(k[0], "?")) for k in keys for b in lows.get(k, [])],
+                               date.today())
         plan["hist_low"] = bills[0] if bills else None
         plan["hist_lows"] = bills
+        plan["current_mrp"] = mrp
+        plan["hist_days"] = HIST_DAYS
         if src_is_wh and plan["order_qty"] > 0:
             lot = lots.get(c)
             plan["lot"] = lot
@@ -501,3 +517,74 @@ def qty_plan(tenant_id, source_store_id, codes, cover=None, refresh=False):
             for k in [k for k, (exp, _) in _cache.items() if exp <= now]:
                 _cache.pop(k, None)
     return result
+
+
+def rate_evidence(tenant_id, source_store_id, code, supplier=None, rate=None):
+    """Where a Low Rate can come from (owner 2026-12-23: "current low rate, how
+    can we derive it -- our quote or supply -- also show the history"):
+    quotes = the suppliers' live stock lists (SupplierStock) for this product
+    in every matched store, cheapest landed rate first; bills = supplier
+    purchases (IV) of the last BILL_DAYS, newest first, with the named
+    supplier's and the rate's bills marked."""
+    code = int(code)
+    stores = _stores(tenant_id)
+    src = str(source_store_id).upper()
+    code_of = {s["store_id"].upper(): s["store_code"] for s in stores}
+    others = [s["store_id"] for s in stores if s["store_id"].upper() != src]
+    matches = (matching.resolve_many(tenant_id, source_store_id, [code], others) or {}).get(code) or {}
+    keys = [(src, code)] + [(sid.upper(), int(m["product_code"])) for sid, m in matches.items()]
+    from modules.rate_analysis.service import _internal_prefix
+    today = date.today()
+    found = _bills(tenant_id, keys, today - timedelta(days=BILL_DAYS), _internal_prefix(stores))
+    bills = [dict(b, store_code=code_of.get(k[0], "?")) for k in keys for b in found.get(k, [])]
+    mrp, low = pick_hist(bills, today)
+    bills = [b for b in bills if not b["internal"]]
+    bills.sort(key=lambda b: (b["date"] or "", str(b["grn_no"])), reverse=True)
+    word = (supplier or "").strip().upper().split()
+    word = word[0] if word else ""
+    rate = float(rate) if rate not in (None, "") else None
+    for b in bills:
+        b["by_supplier"] = bool(word) and (b["supplier"] or "").upper().startswith(word)
+        b["at_rate"] = rate is not None and (abs(b["ptr"] - rate) <= 0.005 * rate or abs(b["cost"] - rate) <= 0.005 * rate)
+    return {"product_code": code, "current_mrp": mrp, "hist_low": low[0] if low else None, "hist_days": HIST_DAYS,
+            "bill_days": BILL_DAYS, "quotes": _quotes(tenant_id, [(code_of.get(k[0]), k[1]) for k in keys]),
+            "bills": bills[:30]}
+
+
+def _quotes(tenant_id, store_codes):
+    """Supplier stock-list lines (SupplierStock) for (store code, product)
+    pairs, cheapest landed rate first."""
+    from modules.legacy_order import database as legacy_db
+    pairs = [(sc, str(c)) for sc, c in store_codes if sc]
+    if not pairs:
+        return []
+    where = " OR ".join("(ss.storename = ? AND ss.StoreProductCode = ?)" for _ in pairs)
+    params = [v for pr in pairs for v in pr]
+    token = legacy_db.set_active_tenant(tenant_id)
+    try:
+        conn = legacy_db.get_central_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                f"""SELECT ss.storename, RTRIM(COALESCE(os.SupplierNAME, ss.suppliercode)), ss.supplierproductname,
+                           ss.mrp, ss.ptr, ISNULL(ss.discound, 0), ss.sch, ss.free, ss.stock, ss.packing, ss.transactiondate
+                      FROM SupplierStock ss
+                      LEFT JOIN OrderSuppliers os ON os.suppliercode = ss.suppliercode AND os.storename = ss.storename
+                     WHERE {where}""", *params)
+            rows = cur.fetchall()
+        finally:
+            conn.close()
+    finally:
+        legacy_db.reset_active_tenant(token)
+    out = []
+    for store, sup, name, mrp, ptr, disc, sch, free, stock, packing, when in rows:
+        try:
+            ptr_f = float(ptr or 0)
+            disc_f = float(disc or 0)
+        except (TypeError, ValueError):
+            continue
+        out.append({"store_code": store, "supplier": sup, "product_name": name, "mrp": float(mrp or 0) if str(mrp or "").replace(".", "", 1).isdigit() else mrp,
+                    "ptr": ptr_f, "disc": disc_f, "cost": round(ptr_f * (1 - disc_f / 100), 2), "sch": sch, "free": free,
+                    "stock": stock, "packing": packing, "date": when.strftime("%Y-%m-%d") if when else None})
+    out.sort(key=lambda q: (q["cost"] <= 0, q["cost"]))
+    return out
