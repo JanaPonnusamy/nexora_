@@ -1662,6 +1662,19 @@ def portal_harvest_availability(store_name: str, min_days: int = Query(7, ge=1, 
     return portal_stock_engine.availability(min_days, supplier)
 
 
+@router.get("/orders/{store_name}/portal-check")
+def portal_live_check(store_name: str, name: Optional[str] = Query(None), code: Optional[str] = Query(None),
+                      supplier: Optional[str] = Query(None),
+                      _user: dict = Depends(require_admin_or_store_pm)):
+    """Check in portal: ask every saved supplier portal of the store's tenant
+    (or just `supplier`'s) for one product right now -- stock and availability."""
+    from modules.legacy_order import portal_live_check as live
+    try:
+        return live.check(store_name, name=name, product_code=code, supplier=supplier)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.get("/orders/{store_name}/suppliers/{supplier_code}/match-review")
 def supplier_match_review_get(
     store_name: str, supplier_code: str, _user: dict = Depends(require_admin_or_store_pm),

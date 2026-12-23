@@ -832,6 +832,15 @@ export function legacyDetailsChanges(storeName, since, options) {
   return apiGet(`/api/legacy-order/qty-check/${encodeURIComponent(storeName)}/details-changes${qs({ since })}`, options);
 }
 
+// Check in portal (backend legacy_order/portal_live_check.py): HO signs in to
+// every saved supplier portal of the store's tenant and searches ONE product
+// now -- stock / availability, rate, MRP and offer per supplier. Portals
+// answer in parallel; a slow one is cut off at 45 s, hence the long timeout.
+export function portalCheck(storeName, { name, code, supplier } = {}) {
+  return apiGet(`/api/legacy-order/orders/${encodeURIComponent(storeName)}/portal-check${qs({ name, code, supplier })}`,
+    { timeoutMs: 90000 });
+}
+
 // Not-supplied watch list (backend legacy_order/supply_watch.py): items sent
 // to a supplier but not supplied, checked daily against the supplier stock
 // lists (web portals); the PM orders or removes them once a supplier has them.

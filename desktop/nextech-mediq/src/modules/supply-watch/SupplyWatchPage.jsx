@@ -15,6 +15,7 @@ import {
   legacyStores, supplyWatchAdd, supplyWatchCheck, supplyWatchClose, supplyWatchConfirmMatch, supplyWatchKeep,
   supplyWatchList, supplyWatchProducts,
 } from '../../services/legacyOrderService.js';
+import { PortalCheckButton } from '../../components/portal-check/PortalCheck.jsx';
 import './supplyWatch.css';
 
 const asArray = (v) => (Array.isArray(v) ? v : []);
@@ -261,6 +262,10 @@ function ItemPanel({ store, item, reasons, suppliers, onDone, onError }) {
   return (
     <aside className="sw-panel">
       <h3>{item.product_name}</h3>
+      <div className="sw-portal-check">
+        <PortalCheckButton store={store} name={item.product_name} code={item.product_code} compact />
+        <span className="sw-muted">live from the supplier websites, not last night's lists</span>
+      </div>
       <p className="sw-muted">
         {item.supplier_name ? `Sent to ${item.supplier_name} on ${day(item.ordered_at)}` : 'Added by hand'}
         {item.days_waiting != null ? ` · waiting ${item.days_waiting} days` : ''}

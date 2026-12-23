@@ -63,6 +63,7 @@ import ScreenFitSettings from './ScreenFitSettings.jsx';
 import { useCompactView } from '../../ui/viewFit.js';
 import { PageTitleIcon } from '../../ui/PageTitleIcon.jsx';
 import { PriceMark, PriceSummaryChip, PriceWhyDialog } from './priceCheck.jsx';
+import { PortalCheckButton } from '../../components/portal-check/PortalCheck.jsx';
 import { OwExportCard, OwSupplierPicker, OW_EXPORT_COLUMN_DEFS } from './OwSharedControls.jsx';
 import {
   owDefaultExportSettings, readOwExportSettings, writeOwExportSettings, owExportDateFolder, owSaveExport,
@@ -2121,6 +2122,7 @@ export default function ProcurementWorkspace({ settings, hidden, productScope = 
                           suggestions.data ? `${holding}/${otherStores.length + 1} Stores` : null,
                         ].filter(Boolean).join(' • ')}
                       </span>
+                      <PortalCheckButton store={store} name={pwCleanName(selected.name)} code={selected.key} compact />
                     </div>
                     <OrderWhyCard why={why} finalQty={valueOf(selected)} onOpen={() => setWhyOpen(true)} />
                   </div>
