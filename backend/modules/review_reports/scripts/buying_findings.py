@@ -207,6 +207,8 @@ improve = ["Take an offer only when the lot sells in 45 days at the store's sale
 std_page("offers", t, sub, k, ["Product", "Bill", "Supplier", "Qty + free", "Sale / mo", "Months", "Value", "Free", "Holding"], rws,
          [108, 40, 76, 44, 38, 38, 48, 46, LW - 438], (4, 5, 6, 7, 8), found, improve, top=top)
 _a = G[G.st == "NMA"]; _s = OF[OF.st == "NMS"]
+import pickle as _pk
+_pk.dump({"G": G, "HOW": HOW, "SL": SL, "OF": OF}, open(os.path.join(_env.WORK, "buy_frames.pkl"), "wb"))
 FIGS_OUT = dict(nma_noorder_pct=_a[_a.how == HOW[3]].v.sum() / max(_a.v.sum(), 1) * 100, nma_twice=int(_a.twice.sum()), slow_bulk=SL.over_v.sum(),
                 offer_slow_pct=OF[OF.slow].v.sum() / max(OF.v.sum(), 1) * 100, offer_slow_v=OF[OF.slow].v.sum(),
                 nms_offer_pct=_s[_s.slow].v.sum() / max(_s.v.sum(), 1) * 100, nms_offer_v=_s[_s.slow].v.sum())

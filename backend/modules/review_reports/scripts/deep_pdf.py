@@ -427,6 +427,7 @@ wk = [[P(a, BIGB), P(b, BIG), P(c_, BIG)] for a, b, c_ in C["controls"]]
 tw = table(["When", "Control", "Who"], wk, [96, W - 268, 172])
 doc.page(t, sub, [k, Spacer(1, 8), tb, Spacer(1, 10), P("Daily and weekly controls", H3), tw], key="plan")
 import os
+pickle.dump({"disc": C["disc"]["lines"], "offers": C["offers"]["lines"], "svs": C["svs"]["rows"]}, open(os.path.join(_env.WORK, "deep_frames.pkl"), "wb"))
 FIGS_OUT = dict(disc=C["disc"]["k"]["loss"], disc_worst=C["disc"]["k"]["worst"], offers=C["offers"]["k"]["loss"], svs=C["svs"]["k"]["loss"])
 import json as _json
 _json.dump({k_: (float(v_) if isinstance(v_, (int, float, np.integer, np.floating)) else v_) for k_, v_ in FIGS_OUT.items()},

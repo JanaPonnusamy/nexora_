@@ -633,4 +633,7 @@ FIGS = {k_: float(v_) for k_, v_ in tot.items()}
 FIGS.update(si_eg=SI_EG, ab_top=top_of(abS), ab_top_pct=abS[top_of(abS)] * 100, slow=slow, slow_refill=ov[slow]["refill"], refill=C["summary"]["refill"],
             si_hi=hs, si_cov=float(SI.cov_b.median()), xw=XW, rate=RATE, ex_pct=tot["ex"] / tot["stock"] * 100, ex_top=top_of(exS), prob_pct=tot["prob"] / tot["stock"] * 100, worst=top_of(prS), worst_pct=prS[top_of(prS)] * 100, nm_top=top_of(nmS), er_top=top_of(erS))
 json.dump(FIGS, open(os.path.join(_env.WORK, "allstores_figs.json"), "w"), indent=1)
+# frames for the store focus report (pm_focus.py)
+pickle.dump({"ov": ov, "tot": tot, "SI": SI, "SL": SL, "A": A[A.idle | (A.v_exp_sell > 0)], "xs": xs, "nil": nil, "nps": nps, "ABI": ABI, "AB": AB,
+             "EE": EE, "NN": NN, "PAID": PAID}, open(os.path.join(_env.WORK, "allstores_frames.pkl"), "wb"))
 print(OUT_XLSX)
