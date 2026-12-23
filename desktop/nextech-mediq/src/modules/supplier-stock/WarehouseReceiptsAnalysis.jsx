@@ -103,8 +103,8 @@ const ageDays = (v) => {
 // 2026-12-22). With billing and batches hidden (Stock Analysis default) the
 // sales trend takes their space.
 const gridOf = (show) => ['26px', 'minmax(170px,0.9fr)',
-  show.bills || show.batches ? 'minmax(150px,0.7fr)' : 'minmax(300px,1.6fr)',
-  'minmax(430px,1.9fr)',
+  show.bills || show.batches ? 'minmax(150px,0.7fr)' : 'minmax(330px,2fr)',
+  show.bills || show.batches ? 'minmax(430px,1.9fr)' : 'minmax(400px,1.7fr)',
   show.bills ? 'minmax(210px,1fr)' : null,
   show.batches ? 'minmax(165px,0.7fr)' : null].filter(Boolean).join(' ');
 const SHOW_KEY = 'mediq.storeDetail.show';
@@ -174,7 +174,13 @@ function Trend({ rows, count = 4, wide = false, fit = false }) {
   }, []);
   const W = box.w; const H = box.h - 16; const gw = W / data.length;
   const bw = Math.max(6, Math.min(wide ? 30 : 16, (gw - 12) / 3));
-  const labels = bw >= 13;
+  // Values stay readable on a narrow panel too (owner 2026-12-23: "sales trend
+  // values not view properly"): smaller text, more headroom, and a label that
+  // would sit on its neighbour's is lifted above it.
+  const narrow = bw < 13;
+  const labels = bw >= 8;
+  const fs = narrow ? 9 : 10;
+  const top = narrow ? 28 : 16;
   const monthName = (m) => {
     const [y, mm] = String(m).split('-');
     return `${new Date(Number(y), Number(mm) - 1, 1).toLocaleString('en-US', { month: 'short' })} ${String(y).slice(2)}`;
@@ -196,27 +202,34 @@ function Trend({ rows, count = 4, wide = false, fit = false }) {
         </filter>
       </defs>
       {[0.25, 0.5, 0.75, 1].map((f) => (
-        <line key={f} x1="0" x2={W} y1={H - f * (H - 16)} y2={H - f * (H - 16)} style={{ stroke: 'var(--sa-grid)' }} strokeDasharray="2 3" />
+        <line key={f} x1="0" x2={W} y1={H - f * (H - top)} y2={H - f * (H - top)} style={{ stroke: 'var(--sa-grid)' }} strokeDasharray="2 3" />
       ))}
       <line x1="0" x2={W} y1={H} y2={H} style={{ stroke: 'var(--sa-muted)' }} strokeOpacity="0.45" />
-      {data.map((d, i) => (
+      {data.map((d, i) => {
+        let prevY = null;
+        return (
         <g key={d.m} transform={`translate(${i * gw + (gw - bw * 3) / 2},0)`}>
           {d.b.map((x, j) => {
-            const h = Math.max(x.v ? 2 : 0, (x.v / max) * (H - 16));
+            const h = Math.max(x.v ? 2 : 0, (x.v / max) * (H - top));
+            let ly = H - h - 3;
+            if (x.v && prevY !== null && Math.abs(ly - prevY) < fs + 1) ly = Math.min(ly, prevY) - (fs + 1);
+            ly = Math.max(fs, ly);
+            if (x.v) prevY = ly;
             return (
               <g key={x.t}>
                 <rect x={j * bw + 0.5} y={H - h} width={bw - 2} height={h} rx={Math.min(3, (bw - 2) / 2)}
                   fill={`url(#${uid}${x.k})`} filter={`url(#${uid}glow)`}>
                   <title>{`${monthName(d.m)} ${x.t}: ${n(x.v)}`}</title>
                 </rect>
-                {x.v && labels ? <text x={j * bw + bw / 2} y={H - h - 3} fontSize="10" fontWeight="700" textAnchor="middle"
+                {x.v && labels ? <text x={j * bw + bw / 2} y={ly} fontSize={fs} fontWeight="700" textAnchor="middle"
                   style={{ fill: `var(--sa-bar-${x.k})`, stroke: 'var(--sa-panel)' }} strokeWidth="2.5" paintOrder="stroke">{n(x.v)}</text> : null}
               </g>
             );
           })}
           <text x={(bw * 3) / 2} y={H + 12} fontSize="10" fontWeight="600" textAnchor="middle" style={{ fill: 'var(--sa-muted)' }}>{monthName(d.m)}</text>
         </g>
-      ))}
+        );
+      })}
     </svg>
     </div>
   );
