@@ -9,7 +9,11 @@ interface WhatsAppSendCardProps {
   title: string
   buttonLabel?: string
   defaultCaption: string
-  buildFile: () => Promise<File>
+  buildFile?: () => Promise<File>
+  /** Several files sent one after another (e.g. one image per store). */
+  buildFiles?: () => Promise<File[]>
+  /** Send the files with no caption and don't show the caption box. */
+  hideCaption?: boolean
   /** Pre-select the saved target whose name matches this (e.g. a store's
    *  configured WhatsApp group), so the user isn't asked to recreate the
    *  mapping every send. Falls back to preferredPhone, then the default. */
@@ -23,6 +27,8 @@ export function WhatsAppSendCard({
   buttonLabel = 'Send to WhatsApp',
   defaultCaption,
   buildFile,
+  buildFiles,
+  hideCaption = false,
   preferredTargetName,
   preferredPhone,
 }: WhatsAppSendCardProps) {
@@ -166,14 +172,25 @@ export function WhatsAppSendCard({
     setSending(true)
     setStatus('')
     setError('')
+    let sent = 0
+    let total = 0
     try {
-      const file = await buildFile()
-      const result = selectedTarget
-        ? await whatsappService.sendTargetFile(selectedTarget.target_id, message, file)
-        : await whatsappService.sendFile(profileId, phone, message, file)
-      setStatus(result.message)
+      const files = buildFiles ? await buildFiles() : buildFile ? [await buildFile()] : []
+      total = files.length
+      const caption = hideCaption ? '' : message
+      let lastMessage = ''
+      for (let i = 0; i < files.length; i += 1) {
+        if (files.length > 1) setStatus(`Sending ${i + 1} of ${files.length}...`)
+        const result = selectedTarget
+          ? await whatsappService.sendTargetFile(selectedTarget.target_id, caption, files[i])
+          : await whatsappService.sendFile(profileId, phone, caption, files[i])
+        lastMessage = result.message
+        sent += 1
+      }
+      setStatus(files.length > 1 ? `Sent ${files.length} images.` : lastMessage)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to send this report to WhatsApp.')
+      const reason = err instanceof ApiError ? err.message : 'Unable to send this report to WhatsApp.'
+      setError(total > 1 ? `Sent ${sent} of ${total}, then failed: ${reason}` : reason)
     } finally {
       setSending(false)
     }
@@ -195,7 +212,7 @@ export function WhatsAppSendCard({
           <div className="wa-send__head d-flex justify-content-between align-items-start">
             <div>
               <h3>{title}</h3>
-              <small>Choose a profile, target number, and caption.</small>
+              <small>{hideCaption ? 'Choose a profile and target number.' : 'Choose a profile, target number, and caption.'}</small>
             </div>
             <button
               type="button"
@@ -302,15 +319,17 @@ export function WhatsAppSendCard({
                 </div>
               )}
 
-              <label className="form-label">
-                Caption
-                <textarea
-                  className="form-control"
-                  rows={3}
-                  value={message}
-                  onChange={(event) => setMessage(event.target.value)}
-                />
-              </label>
+              {!hideCaption && (
+                <label className="form-label">
+                  Caption
+                  <textarea
+                    className="form-control"
+                    rows={3}
+                    value={message}
+                    onChange={(event) => setMessage(event.target.value)}
+                  />
+                </label>
+              )}
 
               <div className="wa-send__meta">
                 Mode: {state.capabilities.delivery_mode === 'selenium' ? 'Automated (background)' : 'Manual browser'}

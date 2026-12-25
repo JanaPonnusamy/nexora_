@@ -78,7 +78,7 @@ export const api = {
     method: 'POST',
     body: body === undefined ? undefined : JSON.stringify(body),
   }),
-  upload: (path, form) => call(path, { method: 'POST', body: form }),
+  upload: (path, form, options) => call(path, { method: 'POST', body: form, ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) }),
   put: (path, body) => call(path, {
     method: 'PUT',
     body: body === undefined ? undefined : JSON.stringify(body),

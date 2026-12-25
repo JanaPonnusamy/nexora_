@@ -132,10 +132,17 @@ export const api = {
   // (new, opt-in) additionally allows a timeout and/or retry count.
   get: <T>(path: string, signalOrOptions?: AbortSignal | Pick<RequestOptions, 'signal' | 'timeoutMs' | 'retries'>) =>
     request<T>(path, signalOrOptions instanceof AbortSignal ? { signal: signalOrOptions } : signalOrOptions),
+<<<<<<< HEAD
   post: <T>(path: string, body: unknown) =>
     request<T>(path, { method: 'POST', body: JSON.stringify(body) }),
   upload: <T>(path: string, form: FormData) =>
     request<T>(path, { method: 'POST', body: form }),
+=======
+  post: <T>(path: string, body: unknown, options?: Pick<RequestOptions, 'headers'>) =>
+    request<T>(path, { method: 'POST', body: JSON.stringify(body), ...options }),
+  upload: <T>(path: string, form: FormData, options?: Pick<RequestOptions, 'timeoutMs'>) =>
+    request<T>(path, { method: 'POST', body: form, ...options }),
+>>>>>>> 853e7408 (fix(whatsapp): time report sends images only, no caption; stop send timeouts)
   put: <T>(path: string, body: unknown) =>
     request<T>(path, { method: 'PUT', body: JSON.stringify(body) }),
   patch: <T>(path: string, body: unknown) =>

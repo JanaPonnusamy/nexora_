@@ -120,6 +120,10 @@ export interface WhatsAppMessage {
   captured_at: string
 }
 
+// A file send drives WhatsApp Web on the HO (open chat, attach, wait for the
+// upload), which takes well over the client's 30 s default on a busy HO.
+const WA_SEND_TIMEOUT_MS = 180_000
+
 export const whatsappService = {
   getState() {
     return api.get<WhatsAppState>('/api/whatsapp/state')
@@ -202,7 +206,7 @@ export const whatsappService = {
       mode: string
       url: string
       attachment_path?: string
-    }>('/api/whatsapp/send/file', form)
+    }>('/api/whatsapp/send/file', form, { timeoutMs: WA_SEND_TIMEOUT_MS })
   },
   saveTarget(payload: {
     target_id?: string
@@ -249,7 +253,7 @@ export const whatsappService = {
       mode: string
       url: string
       attachment_path?: string
-    }>('/api/whatsapp/targets/send-file', form)
+    }>('/api/whatsapp/targets/send-file', form, { timeoutMs: WA_SEND_TIMEOUT_MS })
   },
   listChats(profileId: string) {
     return api.get<WhatsAppChatList>(`/api/whatsapp/profiles/${profileId}/chats`)

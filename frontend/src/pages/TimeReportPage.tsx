@@ -215,6 +215,16 @@ export default function TimeReportPage() {
     [date],
   )
 
+  // Daily mode: the top WhatsApp button sends one image per store, no text.
+  const buildAllStoreImageFiles = useCallback(async () => {
+    if (result?.kind !== 'daily') return []
+    const files: File[] = []
+    for (const dept of result.data.departments) {
+      if (dept.dpt_id !== null) files.push(await buildDeptImageFile(String(dept.dpt_id), dept.name))
+    }
+    return files
+  }, [result, buildDeptImageFile])
+
   const def = useMemo(
     () => meta?.reports.find((r) => r.key === reportKey) ?? null,
     [meta, reportKey],
@@ -390,12 +400,23 @@ export default function TimeReportPage() {
         <button className="btn btn-outline-secondary btn-sm" disabled={!hasExport || downloading} onClick={exportXlsx}>
           <i className="bi bi-download" /> {downloading ? 'Exporting…' : 'Excel'}
         </button>
-        <WhatsAppSendCard
-          disabled={!hasExport}
-          title="Send time report to WhatsApp"
-          defaultCaption={`Nexora Time Report | ${def?.label ?? reportKey}`}
-          buildFile={buildWhatsAppFile}
-        />
+        {reportKey === 'daily' ? (
+          <WhatsAppSendCard
+            disabled={!hasExport || result?.kind !== 'daily'}
+            title="Send all store images to WhatsApp"
+            defaultCaption=""
+            hideCaption
+            buildFiles={buildAllStoreImageFiles}
+          />
+        ) : (
+          <WhatsAppSendCard
+            disabled={!hasExport}
+            title="Send time report to WhatsApp"
+            defaultCaption=""
+            hideCaption
+            buildFile={buildWhatsAppFile}
+          />
+        )}
         {reportKey !== 'daily' && (
           <>
             <button className="btn btn-outline-secondary btn-sm" disabled={!hasExport || downloading} onClick={exportImage}>
@@ -405,7 +426,8 @@ export default function TimeReportPage() {
               disabled={!hasExport}
               title="Send report image to WhatsApp"
               buttonLabel="WhatsApp (image)"
-              defaultCaption={`Nexora Time Report | ${def?.label ?? reportKey}`}
+              defaultCaption=""
+              hideCaption
               buildFile={buildWhatsAppImageFile}
             />
           </>
@@ -530,7 +552,8 @@ function DailyView({
                 disabled={dept.dpt_id === null}
                 title={`Send ${dept.name} image to WhatsApp`}
                 buttonLabel="WhatsApp"
-                defaultCaption={`Nexora Time Report | ${dept.name} | ${data.period}`}
+                defaultCaption=""
+                hideCaption
                 buildFile={() => buildDeptImageFile(String(dept.dpt_id), dept.name)}
               />
             </div>

@@ -1078,6 +1078,15 @@ def _wait_chat_opened(page: Any, label: str, timeout_seconds: float) -> bool:
     return False
 
 
+def _goto_app(page: Any, url: str, wait_seconds: int) -> None:
+    """Navigate to a WhatsApp Web URL without waiting for the full "load"
+    event. On a busy HO the app's load event can take well over 30 s and the
+    send failed with "Page.goto: Timeout" although the page was coming up;
+    _ensure_logged_in already polls (up to _BOOT_WAIT_SECONDS) for the chat
+    pane, so the DOM being parsed is enough here."""
+    page.goto(url, wait_until="domcontentloaded", timeout=max(wait_seconds, 60) * 1000)
+
+
 def _open_target_chat(page: Any, target: dict[str, Any], settings: dict[str, Any], message: str = "") -> str:
     wait_seconds = max(int(settings.get("launch_wait_seconds", 15) or 15), 10)
     if target["target_kind"] == "contact":
@@ -1085,7 +1094,7 @@ def _open_target_chat(page: Any, target: dict[str, Any], settings: dict[str, Any
         if not phone:
             raise ValueError("Contact target requires a phone number.")
         url = _whatsapp_url(phone, message)
-        page.goto(url, timeout=wait_seconds * 1000)
+        _goto_app(page, url, wait_seconds)
         _ensure_logged_in(page, settings)
         # send?phone= opens the chat directly; the caller's composer/attach
         # _first_locator polls until it is ready, so a short settle suffices.
@@ -1093,7 +1102,7 @@ def _open_target_chat(page: Any, target: dict[str, Any], settings: dict[str, Any
         return url
 
     if "web.whatsapp.com" not in (page.url or ""):
-        page.goto("https://web.whatsapp.com/", timeout=wait_seconds * 1000)
+        _goto_app(page, "https://web.whatsapp.com/", wait_seconds)
     _ensure_logged_in(page, settings)
     label = target["target_name"] or target["target_ref"]
     query = target["target_ref"] or target["target_name"]
@@ -1273,7 +1282,7 @@ def _send_via_playwright(profile: dict[str, Any], settings: dict[str, Any], phon
         page = _acquire_context(profile, settings, bool(settings.get("headless", True)))
         wait_seconds = max(int(settings.get("launch_wait_seconds", 15) or 15), 10)
         def _open() -> None:
-            page.goto(url, timeout=wait_seconds * 1000)
+            _goto_app(page, url, wait_seconds)
             _ensure_logged_in(page, settings)
             time.sleep(1)
 
